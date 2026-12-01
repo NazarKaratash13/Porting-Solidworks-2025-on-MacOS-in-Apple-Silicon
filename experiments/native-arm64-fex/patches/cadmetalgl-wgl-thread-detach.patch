@@ -1,0 +1,22 @@
+--- a/src/wine/pe/winemetalgl.c
++++ b/src/wine/pe/winemetalgl.c
+@@ -537,10 +537,18 @@
+         break;
+     case DLL_THREAD_DETACH:
+     {
+-        /* A thread's batched calls run before it ends. */
++        /* Finish the PE batch, then release the Unix context's thread ownership.
++         * Use the dispatcher directly so no application debug callback runs
++         * while the loader is delivering DLL_THREAD_DETACH. */
+         struct thread_state *state = thread_state( FALSE );
+         if (!state) break;
+         flush_batch( state, FALSE );
++        if (state->context)
++        {
++            struct wmgl_make_current_params params = {0};
++            if (unix_call_dispatcher( unixlib, unix_wmgl_make_current, &params ) || !params.ret)
++                WMGL_WARN( "failed to release the current context on thread exit\n" );
++        }
+         free( state->batch );
+         free( state->extensions );
+         free( state );
