@@ -1,0 +1,3605 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5930ce9..ee8b1fc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -171,10 +171,14 @@ add_executable(wmgl_host_tests tests/host/main.cpp tests/host/shader_tests.cpp t
+     tests/host/fp64_tests.cpp tests/host/metalfx_tests.cpp tests/host/arb_program_tests.cpp tests/host/log_tests.cpp tests/host/settings_tests.cpp tests/host/version_tests.cpp)
+ target_link_libraries(wmgl_host_tests PRIVATE wmgl_portable)
+ 
+-# GPU tests: drive the core through the driver ABI on pbuffers (Metal, no Wine).
+-file(GLOB WMGL_GPU_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu/*.cpp")
++# GPU tests: drive the core on pbuffers and headless layers (Metal, no Wine).
++file(GLOB WMGL_GPU_TEST_SOURCES CONFIGURE_DEPENDS
++    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu/*.cpp"
++    "${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu/*.mm")
+ add_executable(wmgl_gpu_tests ${WMGL_GPU_TEST_SOURCES})
+ add_dependencies(wmgl_gpu_tests wmgl_generated)
+ target_include_directories(wmgl_gpu_tests PRIVATE
+     "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${WMGL_GEN_DIR}")
+-target_link_libraries(wmgl_gpu_tests PRIVATE winemetalgl_core)
++target_compile_options(wmgl_gpu_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
++target_link_libraries(wmgl_gpu_tests PRIVATE winemetalgl_core
++    "${METAL_FRAMEWORK}" "${QUARTZCORE_FRAMEWORK}" "${FOUNDATION_FRAMEWORK}")
+diff --git a/include/winemetalgl/driver.h b/include/winemetalgl/driver.h
+index 6660c83..765b411 100644
+--- a/include/winemetalgl/driver.h
++++ b/include/winemetalgl/driver.h
+@@ -68,6 +68,9 @@ unsigned int wmgl_get_pixel_formats(struct wmgl_pixel_format *formats, unsigned
+ /* layer is a CAMetalLayer*; width/height are in device pixels. */
+ wmgl_surface *wmgl_surface_create_window(void *layer, int format, int width, int height);
+ wmgl_surface *wmgl_surface_create_pbuffer(int format, int width, int height);
++/* Adds a reference while the caller already owns or protects one.
++ * Optional for older cores. Release each retained reference with destroy. */
++void wmgl_surface_retain(wmgl_surface *surface);
+ void wmgl_surface_destroy(wmgl_surface *surface);
+ void wmgl_surface_flush(wmgl_surface *surface, unsigned int flags, int width, int height, int interval);
+ int wmgl_surface_swap(wmgl_surface *surface);
+diff --git a/src/core/api/draw.mm b/src/core/api/draw.mm
+index 1274636..f744b2d 100644
+--- a/src/core/api/draw.mm
++++ b/src/core/api/draw.mm
+@@ -462,6 +462,16 @@ void MultiDrawElementsBaseVertex(Context& ctx, GLenum mode, const GLsizei* count
+ 
+ void Clear(Context& ctx, GLbitfield mask) { ctx.draw().clear(mask); }
+ 
++void Accum(Context& ctx, GLenum operation, GLfloat value) {
++    if (!ctx.isCompat()) return ctx.setError(GL_INVALID_OPERATION);
++    switch (operation) {
++    case GL_ACCUM: case GL_LOAD: case GL_RETURN: case GL_MULT: case GL_ADD:
++        ctx.draw().accumulate(operation, value);
++        return;
++    default: return ctx.setError(GL_INVALID_ENUM);
++    }
++}
++
+ namespace {
+ 
+ bool checkDrawBuffer(Context& ctx, GLenum buffer, GLint drawbuffer) {
+diff --git a/src/core/api/fixed_attrib.mm b/src/core/api/fixed_attrib.mm
+index efb5d3a..2513b54 100644
+--- a/src/core/api/fixed_attrib.mm
++++ b/src/core/api/fixed_attrib.mm
+@@ -64,6 +64,8 @@ void restore(GLbitfield mask, const ContextState& from, ContextState& to) {
+     if (mask & GL_PIXEL_MODE_BIT) {
+         to.defaultReadBuffer = from.defaultReadBuffer;
+         std::copy(g.pixelZoom, g.pixelZoom + 2, f.pixelZoom);
++        f.mapColor = g.mapColor;
++        f.mapStencil = g.mapStencil;
+     }
+     if (mask & GL_LIGHTING_BIT) {
+         f.lighting = g.lighting;
+@@ -95,6 +97,15 @@ void restore(GLbitfield mask, const ContextState& from, ContextState& to) {
+         to.clearDepth = from.clearDepth;
+     }
+     if (mask & GL_ACCUM_BUFFER_BIT) std::copy(g.accumClear, g.accumClear + 4, f.accumClear);
++    if (mask & GL_EVAL_BIT) {
++        f.evaluators.grid1 = g.evaluators.grid1;
++        f.evaluators.grid2u = g.evaluators.grid2u;
++        f.evaluators.grid2v = g.evaluators.grid2v;
++    }
++    if (mask & (GL_EVAL_BIT | GL_ENABLE_BIT)) {
++        f.evaluators.enabled = g.evaluators.enabled;
++        f.evaluators.autoNormal = g.evaluators.autoNormal;
++    }
+     if (mask & GL_STENCIL_BUFFER_BIT) {
+         to.stencilTest = from.stencilTest;
+         to.stencilFront = from.stencilFront;
+@@ -156,6 +167,8 @@ void restore(GLbitfield mask, const ContextState& from, ContextState& to) {
+         to.primitiveRestart = from.primitiveRestart;
+     }
+     if (mask & GL_COLOR_BUFFER_BIT) {
++        f.indexClear = g.indexClear;
++        f.indexWriteMask = g.indexWriteMask;
+         f.alphaTest = g.alphaTest;
+         f.alphaFunc = g.alphaFunc;
+         f.alphaRef = g.alphaRef;
+diff --git a/src/core/api/fixed_get.mm b/src/core/api/fixed_get.mm
+index 1ec5cba..6e52442 100644
+--- a/src/core/api/fixed_get.mm
++++ b/src/core/api/fixed_get.mm
+@@ -227,7 +227,8 @@ int getFixedState(Context& ctx, GLenum pname, double* values, char& kind) {
+     case GL_RED_BIAS: case GL_GREEN_BIAS: case GL_BLUE_BIAS: case GL_ALPHA_BIAS: case GL_DEPTH_BIAS:
+         return o.floats({0});
+     case GL_INDEX_SHIFT: case GL_INDEX_OFFSET: return o.ints({0});
+-    case GL_MAP_COLOR: case GL_MAP_STENCIL: return o.bools({false});
++    case GL_MAP_COLOR: return o.bools({f.mapColor});
++    case GL_MAP_STENCIL: return o.bools({f.mapStencil});
+     // --- display lists and attribute stacks
+     case GL_LIST_BASE: return o.ints({static_cast<double>(f.listBase)});
+     case GL_LIST_INDEX: return o.ints({static_cast<double>(ctx.listCompiler ? ctx.listCompiler->name : 0)});
+@@ -250,8 +251,16 @@ int getFixedState(Context& ctx, GLenum pname, double* values, char& kind) {
+     case GL_BLEND_DST: return o.ints({static_cast<double>(s.blend[0].dstRGB)});
+     case GL_MAX_CLIP_PLANES: return o.ints({FixedState::kClipPlanes});
+     case GL_MAX_TEXTURE_UNITS: case GL_MAX_TEXTURE_COORDS: return o.ints({FixedState::kTextureUnits});
+-    case GL_MAX_EVAL_ORDER: return o.ints({8});
+-    case GL_MAX_PIXEL_MAP_TABLE: return o.ints({256});
++    case GL_MAX_EVAL_ORDER: return o.ints({EvaluatorState::kMaxOrder});
++    case GL_MAP1_GRID_DOMAIN: return o.floats({f.evaluators.grid1.first, f.evaluators.grid1.last});
++    case GL_MAP1_GRID_SEGMENTS: return o.ints({static_cast<double>(f.evaluators.grid1.divisions)});
++    case GL_MAP2_GRID_DOMAIN:
++        return o.floats({f.evaluators.grid2u.first, f.evaluators.grid2u.last,
++                         f.evaluators.grid2v.first, f.evaluators.grid2v.last});
++    case GL_MAP2_GRID_SEGMENTS:
++        return o.ints({static_cast<double>(f.evaluators.grid2u.divisions),
++                       static_cast<double>(f.evaluators.grid2v.divisions)});
++    case GL_MAX_PIXEL_MAP_TABLE: return o.ints({FixedState::kMaxPixelMapTable});
+     case GL_MAX_NAME_STACK_DEPTH: return o.ints({64});
+     case GL_NAME_STACK_DEPTH: return o.ints({static_cast<double>(f.nameStack.size())});
+     case GL_SELECTION_BUFFER_SIZE: case GL_FEEDBACK_BUFFER_SIZE: return o.ints({0});
+@@ -260,19 +269,27 @@ int getFixedState(Context& ctx, GLenum pname, double* values, char& kind) {
+     // --- framebuffer
+     case GL_RED_BITS: case GL_GREEN_BITS: case GL_BLUE_BITS: case GL_ALPHA_BITS: case GL_DEPTH_BITS: case GL_STENCIL_BITS:
+         return o.ints({static_cast<double>(framebufferBits(ctx, pname))});
+-    case GL_INDEX_BITS: case GL_ACCUM_RED_BITS: case GL_ACCUM_GREEN_BITS: case GL_ACCUM_BLUE_BITS:
+-    case GL_ACCUM_ALPHA_BITS: case GL_AUX_BUFFERS:
+-        return o.ints({0});
++    case GL_INDEX_BITS: case GL_AUX_BUFFERS: return o.ints({0});
++    case GL_ACCUM_RED_BITS: case GL_ACCUM_GREEN_BITS: case GL_ACCUM_BLUE_BITS: case GL_ACCUM_ALPHA_BITS:
++        return o.ints({ctx.drawSurface() && !s.drawFramebuffer
++                           ? static_cast<double>(ctx.drawSurface()->pixelFormat().accum_bits / 4) : 0});
+     case GL_RGBA_MODE: return o.bools({true});
+     case GL_INDEX_MODE: return o.bools({false});
+     case GL_ACCUM_CLEAR_VALUE: return o.colors(f.accumClear, 4);
+-    case GL_INDEX_CLEAR_VALUE: case GL_INDEX_WRITEMASK: return o.ints({0});
++    case GL_INDEX_CLEAR_VALUE: return o.floats({f.indexClear});
++    case GL_INDEX_WRITEMASK: return o.ints({static_cast<double>(static_cast<GLint>(f.indexWriteMask))});
+     // --- hints
+     case GL_PERSPECTIVE_CORRECTION_HINT: return o.ints({static_cast<double>(f.hintPerspective)});
+     case GL_POINT_SMOOTH_HINT: return o.ints({static_cast<double>(f.hintPointSmooth)});
+     case GL_FOG_HINT: return o.ints({static_cast<double>(f.hintFog)});
+     case GL_GENERATE_MIPMAP_HINT: return o.ints({static_cast<double>(s.hintGenerateMipmap)});
+-    default: return 0;
++    default:
++        if (pname >= GL_PIXEL_MAP_I_TO_I_SIZE && pname <= GL_PIXEL_MAP_A_TO_A_SIZE) {
++            const auto* tables = f.pixelMaps.get();
++            const auto* map = tables ? (*tables)[pname - GL_PIXEL_MAP_I_TO_I_SIZE].get() : nullptr;
++            return o.ints({map ? static_cast<double>(map->size()) : 1});
++        }
++        return 0;
+     }
+ }
+ 
+diff --git a/src/core/api/fixed_raster.mm b/src/core/api/fixed_raster.mm
+index 9d23251..836942d 100644
+--- a/src/core/api/fixed_raster.mm
++++ b/src/core/api/fixed_raster.mm
+@@ -346,10 +346,18 @@ void PixelZoom(Context& ctx, GLfloat xfactor, GLfloat yfactor) {
+     ctx.state.fixed.pixelZoom[1] = yfactor;
+ }
+ 
+-// Pixel transfer scale/bias and pixel maps are accepted at their defaults
+-// only (no application seen in the corpus changes them).
++// Pixel maps affect uncompressed transfer. Scale/bias is tracked separately
++// in the coverage report until implemented.
+ void PixelTransferf(Context& ctx, GLenum pname, GLfloat param) {
+     if (!compatOnly(ctx)) return;
++    if (pname == GL_MAP_COLOR) {
++        ctx.state.fixed.mapColor = param != 0;
++        return;
++    }
++    if (pname == GL_MAP_STENCIL) {
++        ctx.state.fixed.mapStencil = param != 0;
++        return;
++    }
+     const bool scale = pname == GL_RED_SCALE || pname == GL_GREEN_SCALE || pname == GL_BLUE_SCALE ||
+                        pname == GL_ALPHA_SCALE || pname == GL_DEPTH_SCALE;
+     if (param != (scale ? 1.0f : 0.0f))
+@@ -374,7 +382,10 @@ void Bitmap(Context& ctx, GLsizei width, GLsizei height, GLfloat xorig, GLfloat
+             PixelStore tight;
+             tight.alignment = 1;
+             list::UnpackScope scope(ctx, tight);
++            // An internal bitmap coverage texture is not a glDrawPixels color transfer.
++            const bool mapColor = std::exchange(ctx.state.fixed.mapColor, false);
+             TexImage2D(ctx, GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, mask.data());
++            ctx.state.fixed.mapColor = mapColor;
+         });
+         const float x0 = std::floor(r.window[0] - xorig), y0 = std::floor(r.window[1] - yorig);
+         drawRectangle(ctx, Blit::Mask, tex, x0, y0, x0 + static_cast<float>(width), y0 + static_cast<float>(height),
+@@ -412,18 +423,21 @@ void DrawPixels(Context& ctx, GLsizei width, GLsizei height, GLenum format, GLen
+     key = hashValue(hashValue(key, unpack.swapBytes), unpack.lsbFirst);
+     bool cacheable = false;
+     {
+-        const size_t bytes = transferLayout(format, type, width, height, 1, pixelStoreParams(unpack, false)).bytesNeeded;
++        const TransferLayout layout = transferLayout(format, type, width, height, 1, pixelStoreParams(unpack, false));
++        if (!layout.datumBytes) return ctx.setError(GL_INVALID_ENUM);
++        if (layout.overflow || !validTransferFormatType(format, type, true))
++            return ctx.setError(GL_INVALID_OPERATION);
+         const uint8_t* source = static_cast<const uint8_t*>(pixels);
+         if (Buffer* pbo = ctx.state.pixelUnpackBuffer.get()) {
+             const uintptr_t offset = reinterpret_cast<uintptr_t>(pixels);
+-            source = nullptr;
+-            if (pbo->mtl && offset <= static_cast<size_t>(pbo->size) && bytes <= static_cast<size_t>(pbo->size) - offset) {
+-                if (pbo->lastWriteSerial) ctx.stream().waitFor(pbo->lastWriteSerial);
+-                source = pbo->contents() + offset;
+-            }
++            if (pbo->mappedNonPersistent() || !pbo->mtl || offset % layout.datumBytes ||
++                !pbo->containsByteRange(offset, layout.bytesNeeded))
++                return ctx.setError(GL_INVALID_OPERATION);
++            if (pbo->lastWriteSerial) ctx.stream().waitFor(pbo->lastWriteSerial);
++            source = pbo->contents() + offset;
+         }
+-        if (source && bytes) {
+-            key = hashBytes(key, source, bytes);
++        if (source && layout.bytesNeeded && !ctx.state.fixed.mapColor && !ctx.state.fixed.mapStencil) {
++            key = hashBytes(key, source, layout.bytesNeeded);
+             cacheable = true;
+         }
+     }
+diff --git a/src/core/api/fixed_state.mm b/src/core/api/fixed_state.mm
+index eb416d2..d6d0b7a 100644
+--- a/src/core/api/fixed_state.mm
++++ b/src/core/api/fixed_state.mm
+@@ -826,11 +826,11 @@ void GetPolygonStipple(Context& ctx, GLubyte* mask) {
+     uint8_t* out = mask;
+     if (Buffer* pbo = ctx.state.pixelPackBuffer.get()) {
+         const uintptr_t offset = reinterpret_cast<uintptr_t>(mask);
+-        if (pbo->mappedNonPersistent() || !pbo->mtl || offset + bitmapBytes(pack, 32, 32) > static_cast<size_t>(pbo->size))
++        if (pbo->mappedNonPersistent() || !pbo->mtl || !pbo->containsByteRange(offset, bitmapBytes(pack, 32, 32)))
+             return ctx.setError(GL_INVALID_OPERATION);
+         ctx.stream().waitFor(pbo->lastUseSerial);
+         out = pbo->contents() + offset;
+-        ++pbo->version;
++        pbo->modifiedOutsideShadow();
+     }
+     if (!out) return;
+     const size_t rowPixels = static_cast<size_t>(pack.rowLength > 0 ? pack.rowLength : 32);
+@@ -892,14 +892,19 @@ bool setFixedCapability(Context& ctx, GLenum cap, bool on) {
+         f.texGen[unit].enabled = on ? (f.texGen[unit].enabled | bit) : (f.texGen[unit].enabled & ~bit);
+         return true;
+     }
+-    case GL_AUTO_NORMAL: case GL_MAP1_VERTEX_3: case GL_MAP1_VERTEX_4: case GL_MAP2_VERTEX_3: case GL_MAP2_VERTEX_4:
++    case GL_AUTO_NORMAL: f.evaluators.autoNormal = on; return true;
+     case GL_INDEX_LOGIC_OP:
+-        return true;  // accepted; evaluators and colour-index mode are not supported
++        return true;  // no colour-index drawable
+     case GL_VERTEX_PROGRAM_TWO_SIDE: f.vertexProgramTwoSide = on; return true;
+     case GL_VERTEX_PROGRAM_ARB: f.vertexProgram = on; return true;
+     case GL_FRAGMENT_PROGRAM_ARB: f.fragmentProgram = on; return true;
+     default: break;
+     }
++    if (const int map = EvaluatorState::index(cap); map >= 0) {
++        const uint32_t bit = 1u << map;
++        f.evaluators.enabled = on ? f.evaluators.enabled | bit : f.evaluators.enabled & ~bit;
++        return true;
++    }
+     if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + FixedState::kLights) {
+         f.lights[cap - GL_LIGHT0].enabled = on;
+         return true;
+@@ -942,7 +947,7 @@ bool getFixedCapability(Context& ctx, GLenum cap, bool& value) {
+     case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q:
+         value = f.texGen[unit].enabled & (1u << (cap - GL_TEXTURE_GEN_S));
+         return true;
+-    case GL_AUTO_NORMAL: case GL_MAP1_VERTEX_3: case GL_MAP1_VERTEX_4: case GL_MAP2_VERTEX_3: case GL_MAP2_VERTEX_4:
++    case GL_AUTO_NORMAL: value = f.evaluators.autoNormal; return true;
+     case GL_INDEX_LOGIC_OP:
+         value = false;
+         return true;
+@@ -951,6 +956,10 @@ bool getFixedCapability(Context& ctx, GLenum cap, bool& value) {
+     case GL_FRAGMENT_PROGRAM_ARB: value = f.fragmentProgram; return true;
+     default: break;
+     }
++    if (const int map = EvaluatorState::index(cap); map >= 0) {
++        value = (f.evaluators.enabled & (1u << map)) != 0;
++        return true;
++    }
+     if (cap >= GL_LIGHT0 && cap < GL_LIGHT0 + FixedState::kLights) {
+         value = f.lights[cap - GL_LIGHT0].enabled;
+         return true;
+diff --git a/src/core/api/fixed_vertex.mm b/src/core/api/fixed_vertex.mm
+index 745115d..322559a 100644
+--- a/src/core/api/fixed_vertex.mm
++++ b/src/core/api/fixed_vertex.mm
+@@ -408,7 +408,10 @@ bool compileArrayDraw(Context& ctx, GLenum mode, const std::vector<uint32_t>& in
+         if (position && fetch(ctx, *position, index, value, type)) batch.vertex(value);
+     }
+     splitBatch(*lc);
+-    lc->list->commands.push_back([batch = std::move(batch)](Context& c) { drawBatch(c, batch, true); });
++    lc->list->commands.push_back([batch = std::move(batch)](Context& c) {
++        if (api::insideBeginEnd(c)) return c.setError(GL_INVALID_OPERATION);
++        drawBatch(c, batch, true);
++    });
+     return lc->mode == GL_COMPILE_AND_EXECUTE;
+ }
+ 
+@@ -505,6 +508,7 @@ void End(Context& ctx) {
+     if (ListCompiler* lc = ctx.listCompiler.get()) {
+         if (lc->inBegin && !lc->split) {
+             lc->list->commands.push_back([batch = std::move(lc->batch)](Context& c) {
++                if (insideBeginEnd(c)) return c.setError(GL_INVALID_OPERATION);
+                 compat::drawBatch(c, batch, true);
+                 applyBatchCurrent(c, batch);
+             });
+diff --git a/src/core/api/framebuffer.mm b/src/core/api/framebuffer.mm
+index c24027e..8c9aa68 100644
+--- a/src/core/api/framebuffer.mm
++++ b/src/core/api/framebuffer.mm
+@@ -2,6 +2,7 @@
+ // (GL 3.3 sections 4.2-4.4).
+ 
+ #include <algorithm>
++#include <climits>
+ #include <cstdio>
+ #include <mutex>
+ #include <set>
+@@ -914,38 +915,47 @@ void ReadPixels(Context& ctx, GLint x, GLint y, GLsizei width, GLsizei height, G
+     const FormatInfo* info = formatInfo(internalFormat);
+     if (!info) return ctx.setError(GL_INVALID_OPERATION);
+ 
+-    const PixelStoreParams ps = pixelStoreParams(ctx.state.pack, false);
++    PixelStoreParams ps = pixelStoreParams(ctx.state.pack, false);
++    if (ctx.isCompat()) ctx.state.fixed.setPixelMapTransfer(ps);
+     Buffer* pbo = ctx.state.pixelPackBuffer.get();
+     uint8_t* destination = static_cast<uint8_t*>(pixels);
++    const int64_t endX = static_cast<int64_t>(x) + width;
++    const int64_t endY = static_cast<int64_t>(y) + height;
++    const bool inside = x >= 0 && y >= 0 && endX <= levelWidth && endY <= levelHeight;
++    const auto offset = reinterpret_cast<uintptr_t>(pixels);
++    const TransferLayout layout = pbo ? transferLayout(format, type, width, height, 1, ps) : TransferLayout{};
++    if (pbo && (pbo->mappedNonPersistent() || !pbo->mtl || layout.overflow || !layout.datumBytes ||
++                offset % layout.datumBytes ||
++                !pbo->containsByteRange(offset, layout.bytesNeeded)))
++        return ctx.setError(GL_INVALID_OPERATION);
+     // Into a pack buffer, texels already in the requested layout are copied
+     // by the GPU in command order, without waiting for it (asynchronous
+     // readback, as engines use pack buffers for): a colour region inside the
+     // source, in the alignment Metal's copies need.
+-    if (pbo && pbo->mtl && !pbo->mappedNonPersistent() && !ps.swapBytes && !depth && !stencil && !depthStencil && width > 0 && height > 0 &&
+-        x >= 0 && y >= 0 && x + width <= levelWidth && y + height <= levelHeight && storedLayout(format, type, *info) &&
++    if (pbo && pbo->mtl && !pbo->mappedNonPersistent() && !ps.swapBytes && !ps.mapColor && !depth && !stencil && !depthStencil && width > 0 && height > 0 &&
++        inside && storedLayout(format, type, *info) &&
+         (ctx.state.clampReadColorMode == GL_FALSE || info->type == ComponentType::UnsignedNormalized ||
+          (ctx.state.clampReadColorMode == GL_FIXED_ONLY && info->type != ComponentType::SignedNormalized))) {
+-        const TransferLayout layout = transferLayout(format, type, width, height, 1, ps);
+         const size_t texelBytes = storageBytes(info->storage);
+-        const uintptr_t start = reinterpret_cast<uintptr_t>(pixels) + layout.skipBytes;
+-        if (start % 4 == 0 && start % texelBytes == 0 && layout.rowStride % texelBytes == 0 && layout.rowStride % 4 == 0 &&
+-            start <= static_cast<size_t>(pbo->size) && layout.bytesNeeded - layout.skipBytes <= static_cast<size_t>(pbo->size) - start) {
++        const uintptr_t start = offset + layout.skipBytes;
++        if (start % 4 == 0 && start % texelBytes == 0 && layout.rowStride % texelBytes == 0 && layout.rowStride % 4 == 0) {
+             const bool is3D = source.textureType == MTLTextureType3D;
+-            [ctx.stream().blit() copyFromTexture:source sourceSlice:is3D ? 0 : slice sourceLevel:level
++            id<MTLBlitCommandEncoder> encoder = ctx.stream().blit();
++            if (!encoder) return ctx.setError(GL_OUT_OF_MEMORY);
++            [encoder copyFromTexture:source sourceSlice:is3D ? 0 : slice sourceLevel:level
+                                     sourceOrigin:MTLOriginMake(x, y, is3D ? slice : 0)
+                                       sourceSize:MTLSizeMake(width, height, 1) toBuffer:pbo->mtl destinationOffset:start
+                           destinationBytesPerRow:layout.rowStride destinationBytesPerImage:layout.rowStride * height];
+             pbo->lastUseSerial = pbo->lastWriteSerial = ctx.stream().serial();
+-            pbo->shadowValid = false;
+-            ++pbo->version;
++            pbo->modifiedOutsideShadow();
+             stats::count(&stats::Frame::readsAsync);
+             return;
+         }
+     }
+     // GL_BGRA bytes of RGBA8 texels into a pack buffer: swizzled by a kernel
+     // in command order (a blit copies bytes as they are), also without waiting.
+-    if (pbo && pbo->mtl && !pbo->mappedNonPersistent() && !ps.swapBytes && !depth && !stencil && !depthStencil && width > 0 &&
+-        height > 0 && x >= 0 && y >= 0 && x + width <= levelWidth && y + height <= levelHeight && format == GL_BGRA &&
++    if (pbo && pbo->mtl && !pbo->mappedNonPersistent() && !ps.swapBytes && !ps.mapColor && !depth && !stencil && !depthStencil && width > 0 &&
++        height > 0 && inside && format == GL_BGRA &&
+         (type == GL_UNSIGNED_BYTE || type == GL_UNSIGNED_INT_8_8_8_8_REV) && info->storage == Storage::RGBA8Unorm &&
+         source.textureType == MTLTextureType2D && source.sampleCount == 1 && (source.usage & MTLTextureUsageShaderRead) &&
+         (source.pixelFormat == MTLPixelFormatRGBA8Unorm || source.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB)) {
+@@ -957,11 +967,10 @@ void ReadPixels(Context& ctx, GLint x, GLint y, GLsizei width, GLsizei height, G
+             if (!state) WMGL_ERR(Pipeline, "BGRA pack pipeline failed: %s", error.localizedDescription.UTF8String);
+             return state;
+         }();
+-        const TransferLayout layout = transferLayout(format, type, width, height, 1, ps);
+-        const uintptr_t start = reinterpret_cast<uintptr_t>(pixels) + layout.skipBytes;
+-        if (pipeline && start % 4 == 0 && layout.rowStride % 4 == 0 && start <= static_cast<size_t>(pbo->size) &&
+-            layout.bytesNeeded - layout.skipBytes <= static_cast<size_t>(pbo->size) - start) {
++        const uintptr_t start = offset + layout.skipBytes;
++        if (pipeline && start % 4 == 0 && layout.rowStride % 4 == 0) {
+             id<MTLComputeCommandEncoder> encoder = ctx.stream().compute(!ctx.stream().pendingClearUses(source));
++            if (!encoder) return ctx.setError(GL_OUT_OF_MEMORY);
+             const uint32_t params[4] = {static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(width),
+                                         static_cast<uint32_t>(height)};
+             const uint32_t rowWords = static_cast<uint32_t>(layout.rowStride / 4);
+@@ -969,6 +978,7 @@ void ReadPixels(Context& ctx, GLint x, GLint y, GLsizei width, GLsizei height, G
+             id<MTLTexture> texels = source.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB
+                                         ? [source newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm]
+                                         : source;
++            if (!texels) return ctx.setError(GL_OUT_OF_MEMORY);
+             [encoder setComputePipelineState:pipeline];
+             [encoder setTexture:texels atIndex:0];
+             [encoder setBuffer:pbo->mtl offset:start atIndex:0];
+@@ -977,8 +987,7 @@ void ReadPixels(Context& ctx, GLint x, GLint y, GLsizei width, GLsizei height, G
+             [encoder dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(width), static_cast<NSUInteger>(height), 1)
+                threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+             pbo->lastUseSerial = pbo->lastWriteSerial = ctx.stream().serial();
+-            pbo->shadowValid = false;
+-            ++pbo->version;
++            pbo->modifiedOutsideShadow();
+             stats::count(&stats::Frame::readsAsync);
+             return;
+         }
+@@ -997,21 +1006,24 @@ void ReadPixels(Context& ctx, GLint x, GLint y, GLsizei width, GLsizei height, G
+                          format, type, pbo ? "a pack buffer" : "client memory", static_cast<int>(info->storage));
+     }
+     if (pbo) {
+-        const TransferLayout layout = transferLayout(format, type, width, height, 1, ps);
+-        const uintptr_t offset = reinterpret_cast<uintptr_t>(pixels);
+-        if (pbo->mappedNonPersistent() || !pbo->mtl || offset > static_cast<size_t>(pbo->size) ||
+-            layout.bytesNeeded > static_cast<size_t>(pbo->size) - offset)
+-            return ctx.setError(GL_INVALID_OPERATION);
+         ctx.stream().waitFor(pbo->lastUseSerial);
+         destination = pbo->contents() + offset;
+-        ++pbo->version;
+     }
+     if (!destination || width == 0 || height == 0) return;
+     // Clip to the source; pixels outside are left untouched.
+     const int x0 = std::max(0, x), y0 = std::max(0, y);
+-    const int x1 = std::min(levelWidth, x + width), y1 = std::min(levelHeight, y + height);
++    const int x1 = static_cast<int>(std::min<int64_t>(levelWidth, endX));
++    const int y1 = static_cast<int>(std::min<int64_t>(levelHeight, endY));
+     if (x1 <= x0 || y1 <= y0) return;
+     const int w = x1 - x0, h = y1 - y0;
++    PixelStoreParams region = ps;
++    const int64_t columns = static_cast<int64_t>(ps.skipPixels) + x0 - x;
++    const int64_t rows = static_cast<int64_t>(ps.skipRows) + y0 - y;
++    if (columns > INT_MAX || rows > INT_MAX) return ctx.setError(GL_INVALID_OPERATION);
++    region.skipPixels = static_cast<int>(columns);
++    region.skipRows = static_cast<int>(rows);
++    if (region.rowLength == 0) region.rowLength = width;
++    if (transferLayout(format, type, w, h, 1, region).overflow) return ctx.setError(GL_INVALID_OPERATION);
+     // Copy the region to CPU-visible memory.
+     Storage storage = info->storage;
+     MTLBlitOption option = MTLBlitOptionNone;
+@@ -1033,7 +1045,9 @@ void ReadPixels(Context& ctx, GLint x, GLint y, GLsizei width, GLsizei height, G
+         const size_t rowBytes = static_cast<size_t>(w) * bytes;
+         id<MTLBuffer> staging = [Device::get().mtl() newBufferWithLength:rowBytes * static_cast<size_t>(h)
+                                                                  options:MTLResourceStorageModeShared];
++        if (!staging) return staging;
+         id<MTLBlitCommandEncoder> blit = ctx.stream().blit();
++        if (!blit) return (id<MTLBuffer>)nil;
+         // A 3D texture's layer is a depth plane, addressed through the origin.
+         const bool is3D = source.textureType == MTLTextureType3D;
+         [blit copyFromTexture:source sourceSlice:is3D ? 0 : slice sourceLevel:level
+@@ -1049,6 +1063,7 @@ void ReadPixels(Context& ctx, GLint x, GLint y, GLsizei width, GLsizei height, G
+     if (depthStencil && storage == Storage::Depth32Float_Stencil8) {
+         id<MTLBuffer> d = readRegion(MTLBlitOptionDepthFromDepthStencil, 4);
+         id<MTLBuffer> s = readRegion(MTLBlitOptionStencilFromDepthStencil, 1);
++        if (!d || !s) return ctx.setError(GL_OUT_OF_MEMORY);
+         texels.resize(static_cast<size_t>(w) * h * 8);
+         for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
+             std::memcpy(&texels[i * 8], static_cast<uint8_t*>(d.contents) + i * 4, 4);
+@@ -1056,17 +1071,15 @@ void ReadPixels(Context& ctx, GLint x, GLint y, GLsizei width, GLsizei height, G
+         }
+     } else {
+         id<MTLBuffer> staging = readRegion(option, texelBytes);
++        if (!staging) return ctx.setError(GL_OUT_OF_MEMORY);
+         texels.assign(static_cast<uint8_t*>(staging.contents),
+                       static_cast<uint8_t*>(staging.contents) + texelBytes * static_cast<size_t>(w) * h);
+     }
+-    PixelStoreParams region = ps;
+-    region.skipPixels += x0 - x;
+-    region.skipRows += y0 - y;
+-    if (region.rowLength == 0) region.rowLength = width;
+     const bool clampColor = ctx.state.clampReadColorMode == GL_TRUE ||
+                             (ctx.state.clampReadColorMode == GL_FIXED_ONLY &&
+                              (info->type == ComponentType::UnsignedNormalized || info->type == ComponentType::SignedNormalized));
+     packPixels(texels.data(), readInfo, w, h, 1, format, type, region, clampColor, destination);
++    if (pbo) pbo->modifiedOutsideShadow();
+ }
+ 
+ // ------------------------------------------------------------ sample positions
+diff --git a/src/core/api/robustness.mm b/src/core/api/robustness.mm
+index 7d2884a..94c723d 100644
+--- a/src/core/api/robustness.mm
++++ b/src/core/api/robustness.mm
+@@ -28,12 +28,12 @@
+ 
+ // glReadnPixels and friends: a client buffer too small for the result is
+ // INVALID_OPERATION and nothing is written (KHR_robustness section 4.3.2).
+-bool fits(Context& ctx, size_t needed, GLsizei bufSize) {
++bool fits(Context& ctx, size_t needed, GLsizei bufSize, bool usePackBufferBounds = false) {
+     if (bufSize < 0) {
+         ctx.setError(GL_INVALID_VALUE);
+         return false;
+     }
+-    if (ctx.state.pixelPackBuffer) return true;  // the buffer object bounds apply instead
++    if (usePackBufferBounds && ctx.state.pixelPackBuffer) return true;
+     if (needed > static_cast<size_t>(bufSize)) {
+         ctx.setError(GL_INVALID_OPERATION);
+         return false;
+@@ -58,43 +58,44 @@ GLenum GetGraphicsResetStatus(Context& ctx) {
+ void ReadnPixels(Context& ctx, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type,
+                  GLsizei bufSize, void* data) {
+     if (width < 0 || height < 0) return ctx.setError(GL_INVALID_VALUE);
+-    if (!fits(ctx, imageBytes(ctx, format, type, width, height, 1, false), bufSize)) return;
++    if (!fits(ctx, imageBytes(ctx, format, type, width, height, 1, false), bufSize, true)) return;
+     ReadPixels(ctx, x, y, width, height, format, type, data);
+ }
+ 
+ void GetnUniformfv(Context& ctx, GLuint program, GLint location, GLsizei bufSize, GLfloat* params) {
++    if (bufSize < 0) return ctx.setError(GL_INVALID_VALUE);
+     const int n = uniformComponents(ctx, program, location);
+     if (n < 0) return GetUniformfv(ctx, program, location, params);  // reports the error
+-    if (static_cast<size_t>(n) * sizeof(GLfloat) > static_cast<size_t>(std::max(bufSize, 0)))
+-        return ctx.setError(GL_INVALID_OPERATION);
++    if (!fits(ctx, static_cast<size_t>(n) * sizeof(GLfloat), bufSize)) return;
+     GetUniformfv(ctx, program, location, params);
+ }
+ 
+ void GetnUniformiv(Context& ctx, GLuint program, GLint location, GLsizei bufSize, GLint* params) {
++    if (bufSize < 0) return ctx.setError(GL_INVALID_VALUE);
+     const int n = uniformComponents(ctx, program, location);
+     if (n < 0) return GetUniformiv(ctx, program, location, params);
+-    if (static_cast<size_t>(n) * sizeof(GLint) > static_cast<size_t>(std::max(bufSize, 0)))
+-        return ctx.setError(GL_INVALID_OPERATION);
++    if (!fits(ctx, static_cast<size_t>(n) * sizeof(GLint), bufSize)) return;
+     GetUniformiv(ctx, program, location, params);
+ }
+ 
+ void GetnUniformuiv(Context& ctx, GLuint program, GLint location, GLsizei bufSize, GLuint* params) {
++    if (bufSize < 0) return ctx.setError(GL_INVALID_VALUE);
+     const int n = uniformComponents(ctx, program, location);
+     if (n < 0) return GetUniformuiv(ctx, program, location, params);
+-    if (static_cast<size_t>(n) * sizeof(GLuint) > static_cast<size_t>(std::max(bufSize, 0)))
+-        return ctx.setError(GL_INVALID_OPERATION);
++    if (!fits(ctx, static_cast<size_t>(n) * sizeof(GLuint), bufSize)) return;
+     GetUniformuiv(ctx, program, location, params);
+ }
+ 
+ void GetnUniformdv(Context& ctx, GLuint program, GLint location, GLsizei bufSize, GLdouble* params) {
++    if (bufSize < 0) return ctx.setError(GL_INVALID_VALUE);
+     const int n = uniformComponents(ctx, program, location);
+     if (n < 0) return GetUniformdv(ctx, program, location, params);
+-    if (static_cast<size_t>(n) * sizeof(GLdouble) > static_cast<size_t>(std::max(bufSize, 0)))
+-        return ctx.setError(GL_INVALID_OPERATION);
++    if (!fits(ctx, static_cast<size_t>(n) * sizeof(GLdouble), bufSize)) return;
+     GetUniformdv(ctx, program, location, params);
+ }
+ 
+ void GetnTexImage(Context& ctx, GLenum target, GLint level, GLenum format, GLenum type, GLsizei bufSize, void* pixels) {
++    if (bufSize < 0) return ctx.setError(GL_INVALID_VALUE);
+     GLint w = 0, h = 0, d = 0;
+     const GLenum before = ctx.takeError();
+     GetTexLevelParameteriv(ctx, target, level, GL_TEXTURE_WIDTH, &w);
+@@ -106,66 +107,25 @@ void GetnTexImage(Context& ctx, GLenum target, GLint level, GLenum format, GLenu
+     if (!fits(ctx, imageBytes(ctx, format, type, w, h, d,
+                               target == GL_TEXTURE_3D || target == GL_TEXTURE_2D_ARRAY ||
+                                   target == GL_TEXTURE_CUBE_MAP_ARRAY),
+-             bufSize)) return;
++             bufSize, true)) return;
+     GetTexImage(ctx, target, level, format, type, pixels);
+ }
+ 
+ void GetnCompressedTexImage(Context& ctx, GLenum target, GLint lod, GLsizei bufSize, void* pixels) {
++    if (bufSize < 0) return ctx.setError(GL_INVALID_VALUE);
+     GLint size = 0;
+     const GLenum before = ctx.takeError();
+     GetTexLevelParameteriv(ctx, target, lod, GL_TEXTURE_COMPRESSED_IMAGE_SIZE, &size);
+     const GLenum error = ctx.takeError();
+     if (before) ctx.setError(before);
+     if (error) return GetCompressedTexImage(ctx, target, lod, pixels);
+-    if (!fits(ctx, static_cast<size_t>(std::max(size, 0)), bufSize)) return;
++    if (!fits(ctx, static_cast<size_t>(std::max(size, 0)), bufSize, true)) return;
+     GetCompressedTexImage(ctx, target, lod, pixels);
+ }
+ 
+-// Compatibility-profile queries. Evaluators, pixel maps beyond their
+-// defaults and the imaging subset are not implemented (GL_ARB_imaging is not
+-// advertised), so these report what the unextended state holds.
+-void GetnMapdv(Context& ctx, GLenum, GLenum, GLsizei, GLdouble*) { ctx.setError(GL_INVALID_ENUM); }
+-void GetnMapfv(Context& ctx, GLenum, GLenum, GLsizei, GLfloat*) { ctx.setError(GL_INVALID_ENUM); }
+-void GetnMapiv(Context& ctx, GLenum, GLenum, GLsizei, GLint*) { ctx.setError(GL_INVALID_ENUM); }
+-
+-namespace {
+-
+-bool validPixelMap(GLenum map) { return map >= GL_PIXEL_MAP_I_TO_I && map <= GL_PIXEL_MAP_A_TO_A; }
+-
+-// Every pixel map holds its initial single entry, 0.
+-template <class T>
+-void getPixelMap(Context& ctx, GLenum map, GLsizei bufSize, T* values) {
+-    if (!ctx.isCompat()) return ctx.setError(GL_INVALID_OPERATION);
+-    if (!validPixelMap(map)) return ctx.setError(GL_INVALID_ENUM);
+-    if (Buffer* pbo = ctx.state.pixelPackBuffer.get()) {
+-        // `values` is an offset into the pixel pack buffer.
+-        const uintptr_t offset = reinterpret_cast<uintptr_t>(values);
+-        if (pbo->mappedNonPersistent() || !pbo->mtl || offset > static_cast<uintptr_t>(pbo->size) ||
+-            static_cast<uintptr_t>(pbo->size) - offset < sizeof(T))
+-            return ctx.setError(GL_INVALID_OPERATION);
+-        if (pbo->lastUseSerial) ctx.stream().waitFor(pbo->lastUseSerial);
+-        const T zero = 0;
+-        std::memcpy(pbo->contents() + offset, &zero, sizeof(T));
+-        ++pbo->version;
+-        return;
+-    }
+-    if (bufSize < static_cast<GLsizei>(sizeof(T))) return ctx.setError(GL_INVALID_OPERATION);
+-    if (values) values[0] = 0;
+-}
+-
+-}  // namespace
+-
+-void GetPixelMapfv(Context& ctx, GLenum map, GLfloat* values) { getPixelMap(ctx, map, sizeof(GLfloat), values); }
+-void GetPixelMapuiv(Context& ctx, GLenum map, GLuint* values) { getPixelMap(ctx, map, sizeof(GLuint), values); }
+-void GetPixelMapusv(Context& ctx, GLenum map, GLushort* values) { getPixelMap(ctx, map, sizeof(GLushort), values); }
+-void GetnPixelMapfv(Context& ctx, GLenum map, GLsizei bufSize, GLfloat* values) { getPixelMap(ctx, map, bufSize, values); }
+-void GetnPixelMapuiv(Context& ctx, GLenum map, GLsizei bufSize, GLuint* values) { getPixelMap(ctx, map, bufSize, values); }
+-void GetnPixelMapusv(Context& ctx, GLenum map, GLsizei bufSize, GLushort* values) { getPixelMap(ctx, map, bufSize, values); }
+-
+ void GetnPolygonStipple(Context& ctx, GLsizei bufSize, GLubyte* pattern) {
+-    // The pack state decides how many bytes the 32x32 pattern spans.
+-    if (!ctx.state.pixelPackBuffer && (bufSize < 0 || static_cast<size_t>(bufSize) < bitmapBytes(ctx.state.pack, 32, 32)))
+-        return ctx.setError(GL_INVALID_OPERATION);
++    // GL 4.6 Compatibility 14.6.2.1 applies bufSize to either destination.
++    if (!fits(ctx, bitmapBytes(ctx.state.pack, 32, 32), bufSize)) return;
+     GetPolygonStipple(ctx, pattern);
+ }
+ 
+diff --git a/src/core/api/state.mm b/src/core/api/state.mm
+index deaae34..6bb77c1 100644
+--- a/src/core/api/state.mm
++++ b/src/core/api/state.mm
+@@ -377,6 +377,25 @@ void ClearColorIuiEXT(Context& ctx, GLuint r, GLuint g, GLuint b, GLuint a) {
+ void ClearDepthf(Context& ctx, GLfloat depth) { ClearDepth(ctx, depth); }
+ void ClearStencil(Context& ctx, GLint s) { ctx.state.clearStencil = s; }
+ 
++void ClearAccum(Context& ctx, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) {
++    if (!ctx.isCompat()) return ctx.setError(GL_INVALID_OPERATION);
++    auto& clear = ctx.state.fixed.accumClear;
++    clear[0] = std::clamp(red, -1.0f, 1.0f);
++    clear[1] = std::clamp(green, -1.0f, 1.0f);
++    clear[2] = std::clamp(blue, -1.0f, 1.0f);
++    clear[3] = std::clamp(alpha, -1.0f, 1.0f);
++}
++
++void ClearIndex(Context& ctx, GLfloat index) {
++    if (!ctx.isCompat()) return ctx.setError(GL_INVALID_OPERATION);
++    ctx.state.fixed.indexClear = index;
++}
++
++void IndexMask(Context& ctx, GLuint mask) {
++    if (!ctx.isCompat()) return ctx.setError(GL_INVALID_OPERATION);
++    ctx.state.fixed.indexWriteMask = mask;
++}
++
+ void CullFace(Context& ctx, GLenum mode) {
+     if (mode != GL_FRONT && mode != GL_BACK && mode != GL_FRONT_AND_BACK) return ctx.setError(GL_INVALID_ENUM);
+     ctx.state.cullFaceMode = mode;
+diff --git a/src/core/api/texture.mm b/src/core/api/texture.mm
+index 9ea42a8..b386128 100644
+--- a/src/core/api/texture.mm
++++ b/src/core/api/texture.mm
+@@ -219,7 +219,7 @@ bool unpackSource(Context& ctx, const void* pixels, size_t bytesNeeded, size_t a
+     if (!pbo) return true;
+     const uintptr_t offset = reinterpret_cast<uintptr_t>(pixels);
+     if (pbo->mappedNonPersistent()) return ctx.setError(GL_INVALID_OPERATION), false;
+-    if (offset > static_cast<size_t>(pbo->size) || bytesNeeded > static_cast<size_t>(pbo->size) - offset)
++    if (!pbo->containsByteRange(offset, bytesNeeded))
+         return ctx.setError(GL_INVALID_OPERATION), false;
+     if (alignment > 1 && offset % alignment) return ctx.setError(GL_INVALID_OPERATION), false;
+     if (!pbo->mtl) {
+@@ -238,7 +238,7 @@ bool packDestination(Context& ctx, void* pixels, size_t bytesNeeded, size_t alig
+     if (!pbo) return true;
+     const uintptr_t offset = reinterpret_cast<uintptr_t>(pixels);
+     if (pbo->mappedNonPersistent()) return ctx.setError(GL_INVALID_OPERATION), false;
+-    if (offset > static_cast<size_t>(pbo->size) || bytesNeeded > static_cast<size_t>(pbo->size) - offset)
++    if (!pbo->containsByteRange(offset, bytesNeeded))
+         return ctx.setError(GL_INVALID_OPERATION), false;
+     if (alignment > 1 && offset % alignment) return ctx.setError(GL_INVALID_OPERATION), false;
+     if (!pbo->mtl) {
+@@ -247,7 +247,7 @@ bool packDestination(Context& ctx, void* pixels, size_t bytesNeeded, size_t alig
+     }
+     ctx.stream().waitFor(pbo->lastUseSerial);
+     out = pbo->contents() + offset;
+-    ++pbo->version;
++    pbo->modifiedOutsideShadow();
+     return true;
+ }
+ 
+@@ -314,6 +314,7 @@ void uploadRegion(Context& ctx, Texture& tex, int face, int level, int x, int y,
+     const size_t bytes = static_cast<size_t>(w) * h * d * texel;
+     PixelStoreParams ps = pixelStoreParams(ctx.state.unpack, threeDTarget(tex.target));
+     ps.clampFloatDepth = ctx.isEs();
++    if (ctx.isCompat()) ctx.state.fixed.setPixelMapTransfer(ps);
+     if (!imageHasStorage(ctx, tex, face, level)) {
+         // A whole 2D image or cube face waits for storage of its format
+         // (the base image is re-specified after it); other contents are lost.
+@@ -358,15 +359,18 @@ bool uploadFromUnpackBuffer(Context& ctx, Texture& tex, int face, int level, int
+     TextureImage& image = tex.image(face, level);
+     if (!image.format || image.format->compressed || tex.target == GL_TEXTURE_1D_ARRAY) return false;
+     PixelStoreParams ps = pixelStoreParams(ctx.state.unpack, threeD);
+-    if (ps.swapBytes || (ctx.isEs() && image.format->isDepth()) || !storedLayout(format, type, *image.format)) return false;
++    if (ps.swapBytes || (ctx.isEs() && image.format->isDepth()) ||
++        (ctx.isCompat() && (ctx.state.fixed.mapColor || ctx.state.fixed.mapStencil)) ||
++        !storedLayout(format, type, *image.format)) return false;
+     if (!imageHasStorage(ctx, tex, face, level) || !tex.mtl || tex.mtl.pixelFormat == MTLPixelFormatDepth32Float_Stencil8)
+         return false;
+     const TransferLayout l = transferLayout(format, type, w, h, d, ps);
+     const size_t texel = storageBytes(image.format->storage);
+-    const uintptr_t offset = reinterpret_cast<uintptr_t>(pixels), start = offset + l.skipBytes;
+-    const size_t size = static_cast<size_t>(pbo->size);
+-    if (offset % typeSize(type) || start % texel || start % 4 || l.rowStride % texel || l.rowStride % 4 ||
+-        l.imageStride % l.rowStride || offset > size || l.bytesNeeded > size - offset)
++    const uintptr_t offset = reinterpret_cast<uintptr_t>(pixels);
++    if (l.overflow || offset % typeSize(type) || !pbo->containsByteRange(offset, l.bytesNeeded))
++        return false;
++    const uintptr_t start = offset + l.skipBytes;  // bounded by the validated nonempty transfer
++    if (start % texel || start % 4 || l.rowStride % texel || l.rowStride % 4 || l.imageStride % l.rowStride)
+         return false;
+     uploadFromBuffer(ctx, tex, face, level, x, y, z, w, h, d, pbo->mtl, start, l.rowStride, l.imageStride, true);
+     pbo->lastUseSerial = ctx.stream().serial();
+@@ -772,6 +776,10 @@ bool copySource(Context& ctx, bool depth, CopySource& out, bool stencil = false)
+     id<MTLBuffer> staging = [Device::get().mtl() newBufferWithLength:std::max<size_t>(1, imageBytes * d)
+                                                              options:MTLResourceStorageModeShared];
+     id<MTLBlitCommandEncoder> blit = ctx.stream().blit();
++    if (!staging || !blit) {
++        ctx.setError(GL_OUT_OF_MEMORY);
++        return {};
++    }
+     if (texture.textureType == MTLTextureType3D) {
+         [blit copyFromTexture:texture sourceSlice:0 sourceLevel:level sourceOrigin:MTLOriginMake(x, y, z)
+                    sourceSize:MTLSizeMake(w, h, d) toBuffer:staging destinationOffset:0 destinationBytesPerRow:rowBytes
+@@ -795,8 +803,10 @@ bool copySource(Context& ctx, bool depth, CopySource& out, bool stencil = false)
+     if (storage == Storage::Depth32Float_Stencil8) {
+         std::vector<uint8_t> depth = readRegion(ctx, texture, level, slice, x, y, z, w, h, d, 4,
+                                                 MTLBlitOptionDepthFromDepthStencil);
++        if (depth.empty()) return {};
+         std::vector<uint8_t> stencil = readRegion(ctx, texture, level, slice, x, y, z, w, h, d, 1,
+                                                   MTLBlitOptionStencilFromDepthStencil);
++        if (stencil.empty()) return {};
+         const size_t count = static_cast<size_t>(w) * h * d;
+         std::vector<uint8_t> out(count * 8, 0);
+         for (size_t i = 0; i < count; ++i) {
+@@ -855,6 +865,7 @@ void copyRegion(Context& ctx, Texture& tex, int face, int level, int dx, int dy,
+     // Format conversion through the canonical texel.
+     std::vector<uint8_t> texels = readImageTexels(ctx, src.texture, src.info->storage, src.level, srcSlice, x0, y0,
+                                                   static_cast<int>(srcZ), cw, ch, 1);
++    if (texels.empty()) return;
+     const size_t inBytes = storageBytes(src.info->storage), outBytes = storageBytes(image.format->storage);
+     std::vector<uint8_t> converted(static_cast<size_t>(cw) * ch * outBytes);
+     for (size_t i = 0; i < static_cast<size_t>(cw) * ch; ++i) {
+@@ -1109,6 +1120,13 @@ void texParameter(Context& ctx, GLenum target, GLenum pname, const ParamValues&
+         return;
+     }
+     switch (pname) {
++    case GL_TEXTURE_PRIORITY: {
++        if (!ctx.isCompat() || multisample || v.kind == ParamValues::PureInt || v.kind == ParamValues::PureUint)
++            return ctx.setError(GL_INVALID_ENUM);
++        const double value = v.kind == ParamValues::Int ? v.f[0] / 2147483647.0 : v.f[0];
++        tex->priority = static_cast<GLfloat>(std::clamp(value, 0.0, 1.0));
++        break;
++    }
+     case GL_TEXTURE_BASE_LEVEL:
+     case GL_TEXTURE_MAX_LEVEL: {
+         // OpenGL ES rounds fractional levels (section 8.10); desktop GL rejects them.
+@@ -1243,6 +1261,18 @@ void getTexParameter(Context& ctx, GLenum target, GLenum pname, T* params, Param
+     }
+     v.kind = ParamValues::Int;
+     switch (pname) {
++    case GL_TEXTURE_PRIORITY:
++    case GL_TEXTURE_RESIDENT:
++        if (!ctx.isCompat() || multisample || (call != ParamValues::Int && call != ParamValues::Float))
++            return ctx.setError(GL_INVALID_ENUM);
++        if (pname == GL_TEXTURE_PRIORITY) {
++            v.kind = ParamValues::Float;
++            v.f[0] = tex->priority;
++        } else {
++            v.i[0] = 1;
++            v.f[0] = 1;
++        }
++        return writeParam(v, pname, params, call);
+     case GL_TEXTURE_BASE_LEVEL: v.i[0] = tex->baseLevel; break;
+     case GL_TEXTURE_MAX_LEVEL: v.i[0] = tex->maxLevel; break;
+     case GL_TEXTURE_SWIZZLE_R: case GL_TEXTURE_SWIZZLE_G: case GL_TEXTURE_SWIZZLE_B: case GL_TEXTURE_SWIZZLE_A:
+@@ -1560,6 +1590,36 @@ GLboolean IsTexture(Context& ctx, GLuint texture) {
+     return ctx.share().textures.exists(texture) ? GL_TRUE : GL_FALSE;
+ }
+ 
++GLboolean AreTexturesResident(Context& ctx, GLsizei n, const GLuint* textures, GLboolean*) {
++    if (!ctx.isCompat()) {
++        ctx.setError(GL_INVALID_OPERATION);
++        return GL_FALSE;
++    }
++    if (n < 0) {
++        ctx.setError(GL_INVALID_VALUE);
++        return GL_FALSE;
++    }
++    ShareLock lock(ctx);
++    for (GLsizei i = 0; i < n; ++i) {
++        if (!ctx.share().textures.exists(textures[i])) {
++            ctx.setError(GL_INVALID_VALUE);
++            return GL_FALSE;
++        }
++    }
++    // Metal manages its working set. GL permits no distinct working set,
++    // in which case the result array is untouched when every name is valid.
++    return GL_TRUE;
++}
++
++void PrioritizeTextures(Context& ctx, GLsizei n, const GLuint* textures, const GLfloat* priorities) {
++    if (!ctx.isCompat()) return ctx.setError(GL_INVALID_OPERATION);
++    if (n < 0) return ctx.setError(GL_INVALID_VALUE);
++    ShareLock lock(ctx);
++    for (GLsizei i = 0; i < n; ++i)
++        if (Texture* texture = ctx.share().textures.get(textures[i]))
++            texture->priority = std::clamp(priorities[i], 0.0f, 1.0f);
++}
++
+ void BindTexture(Context& ctx, GLenum target, GLuint name) {
+     if (!targetSupported(ctx, target)) return ctx.setError(GL_INVALID_ENUM);
+     const int index = textureTargetIndex(target);
+@@ -2291,7 +2351,7 @@ MTLPixelFormat linearCompressedFormat(Storage storage) {
+ 
+ // Decodes one 2D slice of a compressed image into float RGBA texels: a
+ // layer, or for a 3D texture (BPTC) the image at depth `slice`.
+-void decodeCompressedSlice(Context& ctx, Texture& tex, Storage storage, NSUInteger level, NSUInteger slice, int width,
++bool decodeCompressedSlice(Context& ctx, Texture& tex, Storage storage, NSUInteger level, NSUInteger slice, int width,
+                            int height, float* out) {
+     static id<MTLComputePipelineState> pipeline = [] {
+         NSError* error = nil;
+@@ -2300,7 +2360,8 @@ void decodeCompressedSlice(Context& ctx, Texture& tex, Storage storage, NSUInteg
+         if (!state) WMGL_ERR(Pipeline, "texel decode pipeline failed: %s", error.localizedDescription.UTF8String);
+         return state;
+     }();
+-    if (!pipeline || width <= 0 || height <= 0) return;
++    if (width <= 0 || height <= 0) return true;
++    if (!pipeline) return ctx.setError(GL_OUT_OF_MEMORY), false;
+     id<MTLTexture> view = nil;
+     if (tex.mtl.textureType == MTLTextureType3D) {
+         // Metal makes only 3D views of a 3D texture: the image is copied
+@@ -2312,8 +2373,9 @@ void decodeCompressedSlice(Context& ctx, Texture& tex, Storage storage, NSUInteg
+         desc.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+         desc.storageMode = MTLStorageModePrivate;
+         id<MTLTexture> image = [Device::get().mtl() newTextureWithDescriptor:desc];
+-        if (!image) return;
+-        [ctx.stream().blit() copyFromTexture:tex.mtl sourceSlice:0 sourceLevel:level sourceOrigin:MTLOriginMake(0, 0, slice)
++        id<MTLBlitCommandEncoder> blit = image ? ctx.stream().blit() : nil;
++        if (!blit) return ctx.setError(GL_OUT_OF_MEMORY), false;
++        [blit copyFromTexture:tex.mtl sourceSlice:0 sourceLevel:level sourceOrigin:MTLOriginMake(0, 0, slice)
+                                   sourceSize:MTLSizeMake(static_cast<NSUInteger>(width), static_cast<NSUInteger>(height), 1)
+                                    toTexture:image destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+         view = [image newTextureViewWithPixelFormat:linearCompressedFormat(storage)];
+@@ -2325,9 +2387,10 @@ void decodeCompressedSlice(Context& ctx, Texture& tex, Storage storage, NSUInteg
+     }
+     const size_t bytes = static_cast<size_t>(width) * height * 16;
+     id<MTLBuffer> buffer = [Device::get().mtl() newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+-    if (!view || !buffer) return;
++    if (!view || !buffer) return ctx.setError(GL_OUT_OF_MEMORY), false;
+     const uint32_t size[2] = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+     id<MTLComputeCommandEncoder> encoder = ctx.stream().compute();
++    if (!encoder) return ctx.setError(GL_OUT_OF_MEMORY), false;
+     [encoder setComputePipelineState:pipeline];
+     [encoder setTexture:view atIndex:0];
+     [encoder setBuffer:buffer offset:0 atIndex:0];
+@@ -2336,6 +2399,7 @@ void decodeCompressedSlice(Context& ctx, Texture& tex, Storage storage, NSUInteg
+        threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+     ctx.stream().finish();
+     std::memcpy(out, buffer.contents, bytes);
++    return true;
+ }
+ 
+ }  // namespace
+@@ -2374,6 +2438,7 @@ void GetTexImage(Context& ctx, GLenum target, GLint level, GLenum format, GLenum
+         id<MTLBuffer> staging = [Device::get().mtl() newBufferWithLength:std::max<size_t>(1, imageBytes * image.depth)
+                                                                  options:MTLResourceStorageModeShared];
+         id<MTLBlitCommandEncoder> blit = ctx.stream().blit();
++        if (!staging || !blit) return ctx.setError(GL_OUT_OF_MEMORY);
+         for (int layer = 0; layer < image.depth; ++layer)
+             [blit copyFromTexture:t.tex->mtl
+                       sourceSlice:static_cast<NSUInteger>(t.tex->target == GL_TEXTURE_CUBE_MAP ? t.face : layer)
+@@ -2392,15 +2457,18 @@ void GetTexImage(Context& ctx, GLenum target, GLint level, GLenum format, GLenum
+     if (info.compressed) {
+         // S3TC, BPTC, ETC2 and EAC are decoded by the GPU.
+         std::vector<float> rgba(static_cast<size_t>(image.width) * image.height * image.depth * 4);
+-        for (int layer = 0; layer < image.depth; ++layer)
+-            decodeCompressedSlice(ctx, *t.tex, info.storage, static_cast<NSUInteger>(level),
+-                                  static_cast<NSUInteger>(t.tex->target == GL_TEXTURE_CUBE_MAP ? t.face : layer), image.width,
+-                                  image.height, rgba.data() + static_cast<size_t>(layer) * image.width * image.height * 4);
++        for (int layer = 0; layer < image.depth; ++layer) {
++            if (!decodeCompressedSlice(ctx, *t.tex, info.storage, static_cast<NSUInteger>(level),
++                                       static_cast<NSUInteger>(t.tex->target == GL_TEXTURE_CUBE_MAP ? t.face : layer),
++                                       image.width, image.height,
++                                       rgba.data() + static_cast<size_t>(layer) * image.width * image.height * 4)) return;
++        }
+         packPixels(rgba.data(), *formatInfo(GL_RGBA32F), image.width, image.height, image.depth, format, type, ps, false, dst);
+         return;
+     }
+     std::vector<uint8_t> texels =
+         readImageTexels(ctx, t.tex->mtl, info.storage, static_cast<uint32_t>(level), slice, x, y, z, w, h, d);
++    if (texels.empty()) return;
+     packPixels(texels.data(), info, image.width, image.height, image.depth, format, type, ps, false, dst);
+ }
+ 
+@@ -2425,6 +2493,7 @@ void GetCompressedTexImage(Context& ctx, GLenum target, GLint level, void* img)
+                                                              options:MTLResourceStorageModeShared];
+     id<MTLBlitCommandEncoder> blit = ctx.stream().blit();
+     const int layers = image.depth;
++    if (!staging || !blit) return ctx.setError(GL_OUT_OF_MEMORY);
+     const bool volume = t.tex->target == GL_TEXTURE_3D;  // z is a depth, not a slice
+     for (int layer = 0; layer < layers; ++layer) {
+         const NSUInteger slice = static_cast<NSUInteger>(t.tex->target == GL_TEXTURE_CUBE_MAP ? t.face : volume ? 0 : layer);
+@@ -2502,14 +2571,20 @@ uint32_t subImageSlice(const Texture& tex, int z) {
+                                 int height) {
+     std::vector<float> rgba(static_cast<size_t>(width) * height * 4);
+     if (!isRgtcStorage(info.storage)) {
+-        decodeCompressedSlice(ctx, tex, info.storage, static_cast<NSUInteger>(level), slice, width, height, rgba.data());
++        if (!decodeCompressedSlice(ctx, tex, info.storage, static_cast<NSUInteger>(level), slice, width, height, rgba.data()))
++            return {};
+         return rgba;
+     }
+     const size_t rowBytes = ((static_cast<size_t>(width) + 3) / 4) * storageBytes(info.storage);
+     const size_t imageBytes = rowBytes * ((static_cast<size_t>(height) + 3) / 4);
+     id<MTLBuffer> staging = [Device::get().mtl() newBufferWithLength:std::max<size_t>(1, imageBytes)
+                                                              options:MTLResourceStorageModeShared];
+-    [ctx.stream().blit() copyFromTexture:tex.mtl sourceSlice:slice sourceLevel:static_cast<NSUInteger>(level)
++    id<MTLBlitCommandEncoder> blit = staging ? ctx.stream().blit() : nil;
++    if (!blit) {
++        ctx.setError(GL_OUT_OF_MEMORY);
++        return {};
++    }
++    [blit copyFromTexture:tex.mtl sourceSlice:slice sourceLevel:static_cast<NSUInteger>(level)
+                             sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(width, height, 1) toBuffer:staging
+                        destinationOffset:0 destinationBytesPerRow:rowBytes destinationBytesPerImage:imageBytes];
+     ctx.stream().finish();
+@@ -2555,6 +2630,7 @@ void GetTextureSubImage(Context& ctx, GLuint texture, GLint level, GLint xoffset
+             // A 3D texture's image is chosen by its depth (decodeCompressedSlice).
+             const uint32_t z = tex.target == GL_TEXTURE_3D ? static_cast<uint32_t>(zoffset + k) : subImageSlice(tex, zoffset + k);
+             const std::vector<float> slice = decodedSlice(ctx, tex, info, level, z, image.width, image.height);
++            if (slice.empty()) return;
+             for (int row = 0; row < height; ++row)
+                 std::memcpy(&rgba[((static_cast<size_t>(k) * height + row) * width) * 4],
+                             &slice[((static_cast<size_t>(yoffset) + row) * image.width + xoffset) * 4],
+@@ -2573,6 +2649,7 @@ void GetTextureSubImage(Context& ctx, GLuint texture, GLint level, GLint xoffset
+         texels = readImageTexels(ctx, tex.mtl, info.storage, static_cast<uint32_t>(level), static_cast<uint32_t>(z), x, y, 0, w,
+                                  h, d);
+     }
++    if (texels.empty()) return;
+     packPixels(texels.data(), info, width, height, depth, format, type, ps, false, dst);
+ }
+ 
+@@ -2609,6 +2686,7 @@ void GetCompressedTextureSubImage(Context& ctx, GLuint texture, GLint level, GLi
+     id<MTLBuffer> staging = [Device::get().mtl() newBufferWithLength:std::max<size_t>(1, size)
+                                                              options:MTLResourceStorageModeShared];
+     id<MTLBlitCommandEncoder> blit = ctx.stream().blit();
++    if (!staging || !blit) return ctx.setError(GL_OUT_OF_MEMORY);
+     for (int k = 0; k < depth; ++k) {
+         const bool volume = tex.target == GL_TEXTURE_3D;
+         [blit copyFromTexture:tex.mtl sourceSlice:volume ? 0 : subImageSlice(tex, zoffset + k)
+diff --git a/src/core/compat/display_list.h b/src/core/compat/display_list.h
+index 77f0213..54accc9 100644
+--- a/src/core/compat/display_list.h
++++ b/src/core/compat/display_list.h
+@@ -39,6 +39,7 @@ struct Pixels {
+     std::vector<uint8_t> bytes;
+     PixelStore unpack;
+     bool null = true;
++    bool invalidSource = false;
+     const void* data() const { return null ? nullptr : bytes.data(); }
+ };
+ // `threeD`: a three-dimensional image (IMAGE_HEIGHT and SKIP_IMAGES apply).
+@@ -61,6 +62,7 @@ size_t callListsBytes(GLsizei n, GLenum type);
+ // `emitsVertices`: the command can add vertices to a primitive (glCallList),
+ // so inside a compiled glBegin it must run between the vertices around it.
+ bool record(Context& ctx, std::function<void(Context&)> command, bool emitsVertices = false);
++void recordInvalidOperation(Context& ctx);
+ 
+ }  // namespace list
+ }  // namespace wmgl
+diff --git a/src/core/compat/display_list.mm b/src/core/compat/display_list.mm
+index 7e68bcc..a879849 100644
+--- a/src/core/compat/display_list.mm
++++ b/src/core/compat/display_list.mm
+@@ -30,10 +30,13 @@ int pnameCount(GLenum pname) {
+ namespace {
+ 
+ // The client pointer, or the unpack buffer's contents at that offset.
+-const uint8_t* source(Context& ctx, const void* data, size_t bytes) {
++const uint8_t* source(Context& ctx, Pixels& captured, const void* data, size_t bytes, size_t alignment) {
+     if (Buffer* pbo = ctx.state.pixelUnpackBuffer.get()) {
+         const uintptr_t offset = reinterpret_cast<uintptr_t>(data);
+-        if (!pbo->mtl || offset + bytes > static_cast<size_t>(pbo->size)) return nullptr;
++        if (pbo->mappedNonPersistent() || !pbo->mtl || offset % alignment || !pbo->containsByteRange(offset, bytes)) {
++            captured.invalidSource = true;
++            return nullptr;
++        }
+         if (pbo->lastWriteSerial) ctx.stream().waitFor(pbo->lastWriteSerial);
+         return pbo->contents() + offset;
+     }
+@@ -50,7 +53,11 @@ Pixels capturePixels(Context& ctx, const void* data, GLenum format, GLenum type,
+     const TransferLayout l = transferLayout(format, type, std::max(width, 0), std::max(height, 1), std::max(depth, 1),
+                                             pixelStoreParams(ctx.state.unpack, threeD));
+     if (!l.groupBytes) return p;  // invalid format/type: the command reports it when the list runs
+-    if (const uint8_t* src = source(ctx, data, l.bytesNeeded)) {
++    if (l.overflow) {
++        p.invalidSource = true;
++        return p;
++    }
++    if (const uint8_t* src = source(ctx, p, data, l.bytesNeeded, l.datumBytes)) {
+         p.bytes.assign(src, src + l.bytesNeeded);
+         p.null = false;
+     }
+@@ -63,7 +70,7 @@ Pixels captureBitmap(Context& ctx, const void* data, GLsizei width, GLsizei heig
+     if (!data && !ctx.state.pixelUnpackBuffer) return p;
+     const size_t bytes = api::bitmapBytes(ctx.state.unpack, width, height);
+     if (!bytes) return p;
+-    if (const uint8_t* src = source(ctx, data, bytes)) {
++    if (const uint8_t* src = source(ctx, p, data, bytes, 1)) {
+         p.bytes.assign(src, src + bytes);
+         p.null = false;
+     }
+@@ -74,7 +81,7 @@ Pixels captureBytes(Context& ctx, const void* data, GLsizei size) {
+     Pixels p;
+     p.unpack = ctx.state.unpack;
+     if ((!data && !ctx.state.pixelUnpackBuffer) || size < 0) return p;
+-    if (const uint8_t* src = source(ctx, data, static_cast<size_t>(size))) {
++    if (const uint8_t* src = source(ctx, p, data, static_cast<size_t>(size), 1)) {
+         p.bytes.assign(src, src + size);
+         p.null = false;
+     }
+@@ -118,6 +125,11 @@ bool record(Context& ctx, std::function<void(Context&)> command, bool emitsVerti
+     return compat::listExecutes(ctx);
+ }
+ 
++void recordInvalidOperation(Context& ctx) {
++    compat::recordCommand(ctx, [](Context& replay) { replay.setError(GL_INVALID_OPERATION); });
++    if (compat::listExecutes(ctx)) ctx.setError(GL_INVALID_OPERATION);
++}
++
+ }  // namespace list
+ 
+ namespace api {
+diff --git a/src/core/compat/fixed_function.mm b/src/core/compat/fixed_function.mm
+index 951815d..c4cef95 100644
+--- a/src/core/compat/fixed_function.mm
++++ b/src/core/compat/fixed_function.mm
+@@ -4,6 +4,8 @@
+ #include <atomic>
+ #include <cmath>
+ #include <cstring>
++#include <string_view>
++#include <type_traits>
+ 
+ #include "core/compat/arb_programs.h"
+ #include "core/compat/fixed_state.h"
+@@ -242,29 +244,15 @@ float normalScale(const Mat4& mvInv) {
+     uint8_t wideLines = 0, stipple = 0;
+     UnitKey units[FixedState::kTextureUnits];
+ 
+-    std::string bytes() const {
+-        std::string out;
+-        auto put = [&](uint8_t v) { out.push_back(static_cast<char>(v)); };
+-        for (uint8_t v : {lighting, twoSide, localViewer, separateSpecular, normalize, rescale, colorMaterialMode,
+-                          colorMaterialFace, lights, positional, spot, clipPlanes, fog, fogMode, fogFromCoord, pointSize,
+-                          flat, colorSum, wideLines, stipple})
+-            put(v);
+-        for (const UnitKey& u : units) {
+-            for (uint8_t v : {u.target, u.format, u.shadow, u.mode, u.combineRGB, u.combineAlpha, u.scaleRGB, u.scaleAlpha,
+-                              u.texgen, u.coordReplace, u.coordOut})
+-                put(v);
+-            for (int i = 0; i < 3; ++i) {
+-                put(u.srcRGB[i]);
+-                put(u.srcAlpha[i]);
+-                put(u.opRGB[i]);
+-                put(u.opAlpha[i]);
+-            }
+-            for (uint8_t m : u.texgenMode) put(m);
+-        }
+-        return out;
++    std::string_view bytes() const noexcept {
++        return {reinterpret_cast<const char*>(this), sizeof(*this)};
+     }
+ };
+ 
++// Program keys are local to the process. Their padding-free representation
++// is usable directly for lookups, with a separately owned copy on insertion.
++static_assert(std::has_unique_object_representations_v<Key>);
++
+ uint8_t formatClass(GLenum baseFormat) {
+     switch (baseFormat) {
+     case GL_ALPHA: return kFmtAlpha;
+@@ -811,7 +799,8 @@ void fixedFunctionStage(Context& ctx, GLenum mode, bool vertex, const FixedStage
+             k.fog = 1;
+             k.fogFromCoord = f.fogCoordSource == GL_FOG_COORD;
+         }
+-        key = "v" + k.bytes();
++        key.assign(1, 'v');
++        key.append(k.bytes());
+         if (source) *source = vertexSource(k);
+     } else {
+         k.flat = full.flat;
+@@ -825,7 +814,8 @@ void fixedFunctionStage(Context& ctx, GLenum mode, bool vertex, const FixedStage
+             k.units[u].texgen = 0;
+             std::fill(std::begin(k.units[u].texgenMode), std::end(k.units[u].texgenMode), 0);
+         }
+-        key = "f" + k.bytes();
++        key.assign(1, 'f');
++        key.append(k.bytes());
+         if (source) *source = fragmentSource(k);
+     }
+ }
+@@ -860,7 +850,7 @@ bool fixedFunctionWritesPointSize(Context& ctx) {
+ 
+ Program* fixedFunctionProgram(Context& ctx, GLenum mode) {
+     const Key key = buildKey(ctx, mode);
+-    const std::string bytes = key.bytes();
++    const std::string_view bytes = key.bytes();
+     auto& cache = ctx.share().fixedFunctionPrograms;
+     auto it = cache.find(bytes);
+     if (it != cache.end()) return it->second.get();
+@@ -875,7 +865,7 @@ bool fixedFunctionWritesPointSize(Context& ctx) {
+         WMGL_TRACE(Shader, "fixed-function program %zu built", cache.size() + 1);
+     }
+     Program* raw = program.get();
+-    cache.emplace(bytes, std::move(program));  // failures are cached too (logged once)
++    cache.emplace(std::string(bytes), std::move(program));  // failures are cached too (logged once)
+     return raw;
+ }
+ 
+diff --git a/src/core/compat/fixed_state.h b/src/core/compat/fixed_state.h
+index 8ddf4d7..43946bb 100644
+--- a/src/core/compat/fixed_state.h
++++ b/src/core/compat/fixed_state.h
+@@ -12,10 +12,13 @@
+ #include <cstdint>
+ #include <vector>
+ 
++#include "core/compat/evaluators.h"
+ #include "core/gl/types.h"
+ 
+ namespace wmgl {
+ 
++struct PixelStoreParams;
++
+ struct Mat4 {
+     float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // column major
+     static Mat4 identity() { return Mat4(); }
+@@ -137,9 +140,17 @@ struct FixedState {
+         float distance = 0;
+     } rasterPos;
+     float pixelZoom[2] = {1, 1};
++    static constexpr GLsizei kMaxPixelMapTable = 256;
++    using PixelMaps = std::array<std::shared_ptr<const std::vector<double>>, 10>;
++    std::shared_ptr<const PixelMaps> pixelMaps;
++    bool mapColor = false, mapStencil = false;
++    void setPixelMapTransfer(PixelStoreParams& params) const;
++    EvaluatorState evaluators;
+ 
+     GLenum hintPerspective = GL_DONT_CARE, hintPointSmooth = GL_DONT_CARE, hintFog = GL_DONT_CARE;
+     float accumClear[4] = {0, 0, 0, 0};
++    GLfloat indexClear = 0;
++    GLuint indexWriteMask = ~0u;
+     GLuint listBase = 0;
+     // Selection and feedback (glRenderMode): modes are tracked, hit and
+     // feedback records are not produced (nothing is drawn outside GL_RENDER).
+diff --git a/src/core/draw.h b/src/core/draw.h
+index 37e84e2..8d583e2 100644
+--- a/src/core/draw.h
++++ b/src/core/draw.h
+@@ -63,6 +63,7 @@ public:
+     // GL_DEPTH, GL_STENCIL or GL_DEPTH_STENCIL. Colour values are converted
+     // to the attachment's type.
+     void clearBuffer(GLenum buffer, GLint drawbuffer, const double color[4], double depth, GLint stencil);
++    void accumulate(GLenum operation, GLfloat value);
+ 
+     // The executable that draws use: the current program's, else the bound
+     // program pipeline's (GL_ARB_separate_shader_objects), else (in the
+@@ -307,6 +308,8 @@ private:
+     // The clamp-to-border emulation variant the textures and samplers bound
+     // for stage `stage`'s samplers need (shader::borderVariantId; 0: none).
+     uint16_t borderVariant(LinkedProgram& program, int stage);
++    std::vector<shader::BorderSlot> borderSlots_;
++    shader::RecentBorderVariants recentBorderVariants_;
+     std::pair<Program*, size_t> imageSource(LinkedProgram& program, size_t index);
+     // The view image slot `index` reads (GL 4.2), or a dummy image.
+     id<MTLTexture> imageBinding(LinkedProgram& program, size_t index);
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index 895a90c..8200d78 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -1627,7 +1627,7 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+ }
+ 
+ uint16_t DrawState::borderVariant(LinkedProgram& program, int stage) {
+-    std::vector<shader::BorderSlot> slots;
++    borderSlots_.clear();
+     for (size_t i = 0; i < program.link.samplers.size(); ++i) {
+         const shader::SamplerSlotInfo& slot = program.link.samplers[i];
+         const int index = slot.stageTexture[stage];
+@@ -1664,10 +1664,9 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+         }
+         border.clampReference = clampReference;
+         border.texture = static_cast<uint32_t>(index);
+-        slots.push_back(border);
++        borderSlots_.push_back(border);
+     }
+-    return slots.empty() ? 0
+-                         : shader::borderVariantId(shader::borderDefinitions(slots, stage == static_cast<int>(Stage::Fragment)));
++    return recentBorderVariants_.id(borderSlots_, stage == static_cast<int>(Stage::Fragment));
+ }
+ 
+ void DrawState::prepareSamplerStorage(LinkedProgram& program) {
+@@ -2217,6 +2216,7 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+ bool DrawState::issue(GLenum mode, GLint first, GLsizei count, GLsizei instances, const uint32_t* indexData,
+                       id<MTLBuffer> indexBuffer, NSUInteger indexOffset, MTLIndexType indexType, GLint baseVertex,
+                       GLint minVertex, GLsizei vertexSpan, bool listed, const IndirectSource* indirect) {
++    stats::DrawSample sample;
+     queriesCountPrimitives(ctx_, mode, count, instances);
+     stats::count(&stats::Frame::draws);
+     LinkedProgram* current = executable();
+@@ -4596,6 +4596,135 @@ void scanIndexRange(const uint8_t* p, GLsizei count, uint32_t& lo, uint32_t& hi)
+ 
+ // ----------------------------------------------------------------- clears
+ 
++namespace {
++
++id<MTLComputePipelineState> accumulationComputePipeline(bool color) {
++    static std::mutex mutex;
++    static id<MTLComputePipelineState> shaders[2];
++    std::lock_guard<std::mutex> lock(mutex);
++    auto& pipeline = shaders[color];
++    if (!pipeline) {
++        id<MTLFunction> fn = [Device::get().utilityLibrary()
++            newFunctionWithName:color ? @"wmgl_accum_color" : @"wmgl_accum_arithmetic"];
++        if (fn) {
++            NSError* error = nil;
++            pipeline = [Device::get().mtl() newComputePipelineStateWithFunction:fn error:&error];
++            if (!pipeline) WMGL_ERR(Pipeline, "accumulation compute pipeline: %s", error.localizedDescription.UTF8String);
++        }
++    }
++    return pipeline;
++}
++
++id<MTLRenderPipelineState> accumulationReturnPipeline(MTLPixelFormat format, MTLColorWriteMask mask) {
++    static std::mutex mutex;
++    static std::unordered_map<uint64_t, id<MTLRenderPipelineState>> cache;
++    const uint64_t key = (static_cast<uint64_t>(format) << 8) | mask;
++    std::lock_guard<std::mutex> lock(mutex);
++    if (const auto it = cache.find(key); it != cache.end()) return it->second;
++    id<MTLLibrary> lib = Device::get().utilityLibrary();
++    MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
++    desc.vertexFunction = [lib newFunctionWithName:@"wmgl_clear_vs"];
++    desc.fragmentFunction = [lib newFunctionWithName:@"wmgl_accum_return"];
++    desc.colorAttachments[0].pixelFormat = format;
++    desc.colorAttachments[0].writeMask = mask;
++    if (!desc.vertexFunction || !desc.fragmentFunction) return nil;
++    NSError* error = nil;
++    id<MTLRenderPipelineState> pipeline = [Device::get().mtl() newRenderPipelineStateWithDescriptor:desc error:&error];
++    if (pipeline) cache.emplace(key, pipeline);
++    else WMGL_ERR(Pipeline, "accumulation return pipeline: %s", error.localizedDescription.UTF8String);
++    return pipeline;
++}
++
++}  // namespace
++
++void DrawState::accumulate(GLenum operation, GLfloat value) {
++    const ContextState& st = ctx_.state;
++    Surface* surface = ctx_.drawSurface();
++    const bool clear = operation == GL_ACCUM_BUFFER_BIT;
++    if (!surface || !surface->pixelFormat().accum_bits || st.drawFramebuffer ||
++        (!clear && st.readFramebuffer)) {
++        if (!clear) ctx_.setError(GL_INVALID_OPERATION);
++        return;
++    }
++    const bool sampleColor = operation == GL_ACCUM || operation == GL_LOAD;
++    Surface* read = ctx_.readSurface();
++    if (sampleColor && (!read || st.defaultReadBuffer == GL_NONE)) return ctx_.setError(GL_INVALID_OPERATION);
++    if (st.rasterizerDiscard || !conditionalRenderAllows(ctx_)) return;
++    if (operation == GL_RETURN && st.defaultDrawBuffer == GL_NONE) return;
++    id<MTLTexture> buffer = surface->accumulationBuffer();
++    if (!buffer) return ctx_.setError(GL_OUT_OF_MEMORY);
++
++    id<MTLTexture> source = nil;
++    int64_t x0 = 0, y0 = 0, x1 = buffer.width, y1 = buffer.height;
++    if (sampleColor) {
++        read->resolveForRead(ctx_.stream());
++        source = read->resolvedColor();
++        if (!st.framebufferSRGB && source.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB)
++            source = read->samples() == 1 ? read->linearColor()
++                                         : [source newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];
++        if (!source) return ctx_.setError(GL_INVALID_OPERATION);
++        x1 = std::min<int64_t>(x1, source.width);
++        y1 = std::min<int64_t>(y1, source.height);
++    }
++    if (st.scissorTests & 1u) {
++        const GLint* s = st.scissors[0];
++        x0 = std::max<int64_t>(x0, s[0]);
++        y0 = std::max<int64_t>(y0, s[1]);
++        x1 = std::min<int64_t>(x1, static_cast<int64_t>(s[0]) + s[2]);
++        y1 = std::min<int64_t>(y1, static_cast<int64_t>(s[1]) + s[3]);
++    }
++    if (x0 >= x1 || y0 >= y1) return;
++    auto& stream = ctx_.stream();
++    if (operation == GL_RETURN) {
++        RenderTargetDesc target;
++        TargetFormats formats;
++        if (!drawTarget(target, formats) || !target.color[0].texture) return;
++        target.depth = target.stencil = {};
++        const auto& m = st.colorMask[0];
++        const auto mask = (m[0] ? MTLColorWriteMaskRed : MTLColorWriteMaskNone) |
++                          (m[1] ? MTLColorWriteMaskGreen : MTLColorWriteMaskNone) |
++                          (m[2] ? MTLColorWriteMaskBlue : MTLColorWriteMaskNone) |
++                          (m[3] ? MTLColorWriteMaskAlpha : MTLColorWriteMaskNone);
++        if (!mask) return;
++        id<MTLRenderPipelineState> pipeline = accumulationReturnPipeline(formats.color[0],
++                                                                       static_cast<MTLColorWriteMask>(mask));
++        if (!pipeline) return ctx_.setError(GL_OUT_OF_MEMORY);
++        id<MTLRenderCommandEncoder> encoder = stream.render(target);
++        if (!encoder) return ctx_.setError(GL_OUT_OF_MEMORY);
++        queriesSuspendVisibility(ctx_, encoder);
++        const float depth[4] = {0, 0, 0, 0};
++        [encoder setRenderPipelineState:pipeline];
++        [encoder setViewport:MTLViewport{0, 0, static_cast<double>(target.width), static_cast<double>(target.height), 0, 1}];
++        [encoder setScissorRect:MTLScissorRect{static_cast<NSUInteger>(x0), static_cast<NSUInteger>(y0),
++                                             static_cast<NSUInteger>(x1 - x0), static_cast<NSUInteger>(y1 - y0)}];
++        [encoder setCullMode:MTLCullModeNone];
++        [encoder setTriangleFillMode:MTLTriangleFillModeFill];
++        [encoder setVertexBytes:depth length:sizeof(depth) atIndex:0];
++        [encoder setFragmentTexture:buffer atIndex:0];
++        [encoder setFragmentBytes:&value length:sizeof(value) atIndex:0];
++        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++        stream.noteDraw();
++        stream.endEncoder();
++        return;
++    }
++
++    id<MTLComputePipelineState> pipeline = accumulationComputePipeline(sampleColor);
++    if (!pipeline) return ctx_.setError(GL_OUT_OF_MEMORY);
++    id<MTLComputeCommandEncoder> encoder = stream.compute();
++    if (!encoder) return ctx_.setError(GL_OUT_OF_MEMORY);
++    const uint32_t mode = sampleColor ? (operation == GL_ACCUM) : clear ? 0 : operation == GL_MULT ? 1 : 2;
++    const uint32_t origin[2] = {static_cast<uint32_t>(x0), static_cast<uint32_t>(y0)};
++    const float rgba[4] = {value, value, value, value};
++    [encoder setComputePipelineState:pipeline];
++    [encoder setTexture:buffer atIndex:0];
++    if (sampleColor) [encoder setTexture:source atIndex:1];
++    [encoder setBytes:&mode length:sizeof(mode) atIndex:0];
++    [encoder setBytes:origin length:sizeof(origin) atIndex:1];
++    [encoder setBytes:clear ? st.fixed.accumClear : rgba length:sizeof(rgba) atIndex:2];
++    [encoder dispatchThreads:MTLSizeMake(x1 - x0, y1 - y0, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
++    stream.endEncoder();
++}
++
+ void DrawState::clear(GLbitfield mask) {
+     if (mask & ~(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | (ctx_.isCompat() ? GL_ACCUM_BUFFER_BIT : 0u))) {
+         ctx_.setError(GL_INVALID_VALUE);
+@@ -4607,6 +4736,7 @@ void scanIndexRange(const uint8_t* p, GLsizei count, uint32_t& lo, uint32_t& hi)
+     TargetFormats formats;
+     if (!drawTarget(target, formats)) return;
+     if (!conditionalRenderAllows(ctx_)) return;
++    if (mask & GL_ACCUM_BUFFER_BIT) accumulate(GL_ACCUM_BUFFER_BIT, 0);
+     PendingClear clear;
+     bool fullMasks = true;
+     if (mask & GL_COLOR_BUFFER_BIT) {
+diff --git a/src/core/driver.mm b/src/core/driver.mm
+index 2af9626..991d963 100644
+--- a/src/core/driver.mm
++++ b/src/core/driver.mm
+@@ -209,6 +209,10 @@ WMGL_EXPORT unsigned int wmgl_get_pixel_formats(struct wmgl_pixel_format* format
+     return reinterpret_cast<wmgl_surface*>(surface);
+ }
+ 
++WMGL_EXPORT void wmgl_surface_retain(wmgl_surface* surface) {
++    if (surface) asSurface(surface)->retain();
++}
++
+ WMGL_EXPORT void wmgl_surface_destroy(wmgl_surface* surface) {
+     CallPool pool;  // see CallPool (context.h)
+     if (!surface) return;
+diff --git a/src/core/format/pixel_transfer.cpp b/src/core/format/pixel_transfer.cpp
+index 494a686..a4e7400 100644
+--- a/src/core/format/pixel_transfer.cpp
++++ b/src/core/format/pixel_transfer.cpp
+@@ -617,6 +617,11 @@ TransferLayout transferLayout(GLenum format, GLenum type, int width, int height,
+     TransferLayout l;
+     l.groupBytes = groupBytes(format, type);
+     if (!l.groupBytes) return l;
++    if (width < 0 || height < 0 || depth < 0) {
++        l.overflow = true;
++        l.bytesNeeded = SIZE_MAX;
++        return l;
++    }
+     // Packed types are one element of their full size; others are n
+     // components of sizeof(type) (GL 3.3 section 3.7.4).
+     PackedLayout packedInfo;
+@@ -624,6 +629,7 @@ TransferLayout transferLayout(GLenum format, GLenum type, int width, int height,
+                         type == GL_UNSIGNED_INT_5_9_9_9_REV || type == GL_UNSIGNED_INT_24_8 ||
+                         type == GL_FLOAT_32_UNSIGNED_INT_24_8_REV;
+     const size_t s = packed ? l.groupBytes : typeBytes(type);
++    l.datumBytes = s;
+     const size_t n = packed ? 1 : static_cast<size_t>(formatComponents(format));
+     const size_t a = static_cast<size_t>(std::max(1, ps.alignment));
+     const size_t rowLength = static_cast<size_t>(ps.rowLength > 0 ? ps.rowLength : width);
+@@ -631,12 +637,23 @@ TransferLayout transferLayout(GLenum format, GLenum type, int width, int height,
+     if (s < a) rowElements = (a / s) * ((s * n * rowLength + a - 1) / a);
+     l.rowStride = rowElements * s;
+     const size_t imageHeight = static_cast<size_t>(ps.imageHeight > 0 ? ps.imageHeight : height);
+-    l.imageStride = l.rowStride * imageHeight;
+-    l.skipBytes = static_cast<size_t>(ps.skipImages) * l.imageStride + static_cast<size_t>(ps.skipRows) * l.rowStride +
+-                  static_cast<size_t>(ps.skipPixels) * l.groupBytes;
+-    if (width > 0 && height > 0 && depth > 0)
+-        l.bytesNeeded = l.skipBytes + static_cast<size_t>(depth - 1) * l.imageStride +
+-                        static_cast<size_t>(height - 1) * l.rowStride + static_cast<size_t>(width) * l.groupBytes;
++    size_t skipImages, skipRows, skipPixels, endImages, endRows, endPixels;
++    if (__builtin_mul_overflow(l.rowStride, imageHeight, &l.imageStride) ||
++        __builtin_mul_overflow(static_cast<size_t>(ps.skipImages), l.imageStride, &skipImages) ||
++        __builtin_mul_overflow(static_cast<size_t>(ps.skipRows), l.rowStride, &skipRows) ||
++        __builtin_mul_overflow(static_cast<size_t>(ps.skipPixels), l.groupBytes, &skipPixels) ||
++        __builtin_add_overflow(skipImages, skipRows, &l.skipBytes) ||
++        __builtin_add_overflow(l.skipBytes, skipPixels, &l.skipBytes)) {
++        l.overflow = true;
++    } else if (width > 0 && height > 0 && depth > 0) {
++        l.overflow = __builtin_mul_overflow(static_cast<size_t>(depth - 1), l.imageStride, &endImages) ||
++                     __builtin_mul_overflow(static_cast<size_t>(height - 1), l.rowStride, &endRows) ||
++                     __builtin_mul_overflow(static_cast<size_t>(width), l.groupBytes, &endPixels) ||
++                     __builtin_add_overflow(l.skipBytes, endImages, &l.bytesNeeded) ||
++                     __builtin_add_overflow(l.bytesNeeded, endRows, &l.bytesNeeded) ||
++                     __builtin_add_overflow(l.bytesNeeded, endPixels, &l.bytesNeeded);
++    }
++    if (l.overflow) l.bytesNeeded = SIZE_MAX;
+     return l;
+ }
+ 
+@@ -827,15 +844,42 @@ bool storedLayout(GLenum format, GLenum type, const FormatInfo& info) {
+            (identityTransfer(format, type, info) || rawTransfer(format, type, info.storage));
+ }
+ 
++namespace {
++
++bool usesPixelMaps(const PixelStoreParams& ps, const FormatInfo& info) {
++    return (ps.mapColor && !info.isInteger() && !info.isDepthOrStencil()) || (ps.mapStencil && info.stencilBits);
++}
++
++void applyPixelMaps(const PixelStoreParams& ps, const FormatInfo& info, Texel& texel) {
++    if (ps.mapColor && !info.isInteger() && !info.isDepthOrStencil()) {
++        for (int c = 0; c < 4; ++c) {
++            const auto table = ps.colorMaps[c];
++            const double value = std::isnan(texel.c[c]) ? 0 : std::clamp(texel.c[c], 0.0, 1.0);
++            texel.c[c] = table.empty() ? 0 : table[static_cast<size_t>(std::round(value * (table.size() - 1)))];
++        }
++    }
++    if (ps.mapStencil && info.stencilBits) {
++        const auto table = ps.stencilMap;
++        const double value = table.empty() ? 0 : table[texel.stencil & (table.size() - 1)];
++        constexpr double modulus = 4294967296.0;
++        const double wrapped = std::isfinite(value) ? std::fmod(value, modulus) : 0;
++        texel.stencil = static_cast<uint32_t>(wrapped < 0 ? wrapped + modulus : wrapped);
++    }
++}
++
++}  // namespace
++
+ void unpackPixels(const void* src, GLenum format, GLenum type, int width, int height, int depth,
+                   const PixelStoreParams& ps, const FormatInfo& info, void* out) {
+     const TransferLayout l = transferLayout(format, type, width, height, depth, ps);
++    if (l.overflow) return;
+     const size_t texelBytes = storageBytes(info.storage);
+     const bool integerDest = info.isInteger();
+     const bool clampDepth = info.isDepth() && (info.type != ComponentType::Float || ps.clampFloatDepth);
+     auto* dst = static_cast<uint8_t*>(out);
+     const auto* base = static_cast<const uint8_t*>(src) + l.skipBytes;
+     const bool swap = ps.swapBytes && typeBytes(type) > 1;
++    const bool applyMaps = usesPixelMaps(ps, info);
+     Texel t;
+     // Rows that need no conversion are copied whole; BGRA bytes into RGBA8
+     // swap two bytes per texel; RGB bytes into RGBA8 gain an opaque alpha.
+@@ -846,13 +890,13 @@ void unpackPixels(const void* src, GLenum format, GLenum type, int width, int he
+     const bool rgba8 = info.storage == Storage::RGBA8Unorm || info.storage == Storage::RGBA8Unorm_sRGB;
+     const size_t rowBytes = static_cast<size_t>(width) * texelBytes;
+     auto rowAt = [&](int z, int y) { return base + static_cast<size_t>(z) * l.imageStride + static_cast<size_t>(y) * l.rowStride; };
+-    if (!swap && l.groupBytes == texelBytes && !(ps.clampFloatDepth && info.isDepth()) &&
++    if (!applyMaps && !swap && l.groupBytes == texelBytes && !(ps.clampFloatDepth && info.isDepth()) &&
+         (identityTransfer(format, byteType, info) || rawTransfer(format, type, info.storage))) {
+         for (int z = 0; z < depth; ++z)
+             for (int y = 0; y < height; ++y, dst += rowBytes) std::memcpy(dst, rowAt(z, y), rowBytes);
+         return;
+     }
+-    if (!swap && format == GL_BGRA && byteType == GL_UNSIGNED_BYTE && l.groupBytes == 4 && rgba8 &&
++    if (!applyMaps && !swap && format == GL_BGRA && byteType == GL_UNSIGNED_BYTE && l.groupBytes == 4 && rgba8 &&
+         info.baseFormat == GL_RGBA) {
+         for (int z = 0; z < depth; ++z)
+             for (int y = 0; y < height; ++y) {
+@@ -866,7 +910,7 @@ void unpackPixels(const void* src, GLenum format, GLenum type, int width, int he
+             }
+         return;
+     }
+-    if (format == GL_RGB && type == GL_UNSIGNED_BYTE && l.groupBytes == 3 && rgba8 && info.baseFormat == GL_RGB) {
++    if (!applyMaps && format == GL_RGB && type == GL_UNSIGNED_BYTE && l.groupBytes == 3 && rgba8 && info.baseFormat == GL_RGB) {
+         // Four texels a step as one byte shuffle (pshufb, tbl), while 16
+         // bytes can be read within the row; the rest one at a time.
+         typedef uint8_t Bytes16 __attribute__((ext_vector_type(16)));
+@@ -890,7 +934,7 @@ void unpackPixels(const void* src, GLenum format, GLenum type, int width, int he
+             }
+         return;
+     }
+-    if (!swap && rgba8 && (info.baseFormat == GL_RGB || info.baseFormat == GL_RGBA)) {
++    if (!applyMaps && !swap && rgba8 && (info.baseFormat == GL_RGB || info.baseFormat == GL_RGBA)) {
+         // Other byte groups into RGBA8: a byte shuffle (8-bit normalized
+         // values convert exactly), with an opaque alpha where the group has
+         // none or the internal format drops it.
+@@ -919,7 +963,7 @@ void unpackPixels(const void* src, GLenum format, GLenum type, int width, int he
+             return;
+         }
+     }
+-    if (!swap && type == GL_FLOAT && info.storage == Storage::RGBA16Float &&
++    if (!applyMaps && !swap && type == GL_FLOAT && info.storage == Storage::RGBA16Float &&
+         ((format == GL_RGBA && info.baseFormat == GL_RGBA && !info.storedAlphaIsOne) ||
+          (format == GL_RGB && info.baseFormat == GL_RGB)) && l.groupBytes == groupBytes(format, type)) {
+         // Floats into half floats, as encodeStorage converts them.
+@@ -939,7 +983,8 @@ void unpackPixels(const void* src, GLenum format, GLenum type, int width, int he
+             }
+         return;
+     }
+-    const bool raw = rawTransfer(format, type, info.storage) && l.groupBytes == texelBytes && !(ps.clampFloatDepth && info.isDepth());
++    const bool raw = !applyMaps && rawTransfer(format, type, info.storage) && l.groupBytes == texelBytes &&
++                     !(ps.clampFloatDepth && info.isDepth());
+     const size_t rawComponent = type == GL_BYTE ? 1 : type == GL_HALF_FLOAT || type == GL_SHORT ? 2 : 4;
+     for (int z = 0; z < depth; ++z)
+         for (int y = 0; y < height; ++y) {
+@@ -963,6 +1008,7 @@ void unpackPixels(const void* src, GLenum format, GLenum type, int width, int he
+                     // Conversion to RGB: L is copied into R, G and B (GL 2.1 section 3.6.5).
+                     t.c[1] = t.c[2] = t.c[0];
+                 }
++                if (applyMaps) applyPixelMaps(ps, info, t);
+                 if (clampDepth) t.depth = std::clamp(t.depth, 0.0, 1.0);
+                 if (info.type == ComponentType::UnsignedNormalized && !info.isDepthOrStencil())
+                     for (double& c : t.c) c = std::clamp(c, 0.0, 1.0);
+@@ -976,11 +1022,13 @@ void unpackPixels(const void* src, GLenum format, GLenum type, int width, int he
+ void packPixels(const void* storage, const FormatInfo& info, int width, int height, int depth, GLenum format,
+                 GLenum type, const PixelStoreParams& ps, bool clampColor, void* out) {
+     const TransferLayout l = transferLayout(format, type, width, height, depth, ps);
++    if (l.overflow) return;
+     const size_t texelBytes = storageBytes(info.storage);
+     const bool integerSource = info.isInteger();
+     const auto* src = static_cast<const uint8_t*>(storage);
+     auto* base = static_cast<uint8_t*>(out) + l.skipBytes;
+     const bool swap = ps.swapBytes && typeBytes(type) > 1;
++    const bool applyMaps = usesPixelMaps(ps, info);
+     Texel t;
+     // The fast paths of unpackPixels, reversed: rows in the stored layout
+     // are copied whole (unsigned normalized and integer texels need no
+@@ -989,13 +1037,13 @@ void packPixels(const void* storage, const FormatInfo& info, int width, int heig
+                                                                                                            : type;
+     const size_t rowBytes = static_cast<size_t>(width) * texelBytes;
+     auto rowAt = [&](int z, int y) { return base + static_cast<size_t>(z) * l.imageStride + static_cast<size_t>(y) * l.rowStride; };
+-    if (!swap && l.groupBytes == texelBytes && !(ps.clampFloatDepth && info.isDepth()) &&
++    if (!applyMaps && !swap && l.groupBytes == texelBytes && !(ps.clampFloatDepth && info.isDepth()) &&
+         (identityTransfer(format, byteType, info) || rawTransfer(format, type, info.storage))) {
+         for (int z = 0; z < depth; ++z)
+             for (int y = 0; y < height; ++y, src += rowBytes) std::memcpy(rowAt(z, y), src, rowBytes);
+         return;
+     }
+-    if (!swap && format == GL_BGRA && byteType == GL_UNSIGNED_BYTE && l.groupBytes == 4 && info.baseFormat == GL_RGBA &&
++    if (!applyMaps && !swap && format == GL_BGRA && byteType == GL_UNSIGNED_BYTE && l.groupBytes == 4 && info.baseFormat == GL_RGBA &&
+         (info.storage == Storage::RGBA8Unorm || info.storage == Storage::RGBA8Unorm_sRGB)) {
+         for (int z = 0; z < depth; ++z)
+             for (int y = 0; y < height; ++y) {
+@@ -1009,7 +1057,7 @@ void packPixels(const void* storage, const FormatInfo& info, int width, int heig
+             }
+         return;
+     }
+-    const bool raw = rawTransfer(format, type, info.storage) && l.groupBytes == texelBytes;
++    const bool raw = !applyMaps && rawTransfer(format, type, info.storage) && l.groupBytes == texelBytes;
+     const size_t rawComponent = type == GL_BYTE ? 1 : type == GL_HALF_FLOAT || type == GL_SHORT ? 2 : 4;
+     for (int z = 0; z < depth; ++z)
+         for (int y = 0; y < height; ++y) {
+@@ -1028,6 +1076,7 @@ void packPixels(const void* storage, const FormatInfo& info, int width, int heig
+                 decodeStorage(info.storage, src, t);
+                 src += texelBytes;
+                 storedToRgba(info, t);
++                if (applyMaps) applyPixelMaps(ps, info, t);
+                 // Read colour clamping (GL 3.3 section 4.3.2) clamps to [0, 1] for every format.
+                 if (clampColor && !integerSource)
+                     for (double& c : t.c) c = std::clamp(c, 0.0, 1.0);
+diff --git a/src/core/format/pixel_transfer.h b/src/core/format/pixel_transfer.h
+index 07f0acf..c7aa334 100644
+--- a/src/core/format/pixel_transfer.h
++++ b/src/core/format/pixel_transfer.h
+@@ -7,6 +7,7 @@
+ 
+ #include <cstddef>
+ #include <cstdint>
++#include <span>
+ 
+ #include "core/format/formats.h"
+ 
+@@ -24,6 +25,8 @@ struct PixelStoreParams {
+     // OpenGL ES clamps unpacked depth to [0, 1] for floating-point depth
+     // formats too (desktop GL keeps DEPTH_COMPONENT32F values as they are).
+     bool clampFloatDepth = false;
++    bool mapColor = false, mapStencil = false;
++    std::span<const double> colorMaps[4], stencilMap;
+ };
+ 
+ // True if (format, type) is a valid client pixel combination in GL 3.3.
+@@ -36,10 +39,12 @@ size_t groupBytes(GLenum format, GLenum type);
+ 
+ struct TransferLayout {
+     size_t groupBytes = 0;
++    size_t datumBytes = 0;     // packed pixel size or individual component size
+     size_t rowStride = 0;      // bytes between rows
+     size_t imageStride = 0;    // bytes between images (3D)
+     size_t skipBytes = 0;      // offset of the first group
+     size_t bytesNeeded = 0;    // last byte touched + 1 (for PBO bounds checks)
++    bool overflow = false;
+ };
+ TransferLayout transferLayout(GLenum format, GLenum type, int width, int height, int depth, const PixelStoreParams& ps);
+ 
+diff --git a/src/core/metal/queue.mm b/src/core/metal/queue.mm
+index 6b3362a..37eb1d6 100644
+--- a/src/core/metal/queue.mm
++++ b/src/core/metal/queue.mm
+@@ -2,6 +2,11 @@
+ 
+ #include <atomic>
+ #include <chrono>
++#include <cstdlib>
++#include <cstring>
++#include <pthread.h>
++#include <time.h>
++#include <unistd.h>
+ 
+ #include "core/metal/device.h"
+ #include "core/stats.h"
+@@ -11,6 +16,22 @@
+ 
+ namespace {
+ 
++void traceQueue(const Queue* queue, const char* operation, uint64_t serial, uint64_t result = 0) {
++    static const bool enabled = [] {
++        const char* value = std::getenv("WINEMETALGL_WAIT_TRACE");
++        return value && std::strcmp(value, "1") == 0;
++    }();
++    if (!enabled) return;
++
++    uint64_t thread = 0;
++    pthread_threadid_np(nullptr, &thread);
++    logRawFormat(LogCategory::Gpu, "CADGPU %llu %u %llx %s %llx %llx %llx",
++                 static_cast<unsigned long long>(clock_gettime_nsec_np(CLOCK_MONOTONIC)),
++                 static_cast<unsigned int>(getpid()), static_cast<unsigned long long>(thread), operation,
++                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(queue)),
++                 static_cast<unsigned long long>(serial), static_cast<unsigned long long>(result));
++}
++
+ const char* commandBufferErrorName(NSInteger code) {
+     switch (code) {
+     case MTLCommandBufferErrorInternal: return "internal error";
+@@ -78,7 +99,11 @@ void logFailure(id<MTLCommandBuffer> done, uint64_t serial) {
+     } else {
+         buffer = [queue_ commandBuffer];
+     }
+-    if (!buffer) logOnce(LogLevel::Error, LogCategory::Gpu, "no-command-buffer", "Metal gave no command buffer");
++    if (!buffer) {
++        *serial = 0;
++        logOnce(LogLevel::Error, LogCategory::Gpu, "no-command-buffer", "Metal gave no command buffer");
++        return nil;
++    }
+     std::lock_guard<std::mutex> lock(mutex_);
+     *serial = next_++;
+     reserved_.insert(*serial);
+@@ -91,12 +116,14 @@ void logFailure(id<MTLCommandBuffer> done, uint64_t serial) {
+         reserved_.erase(serial);
+         inflight_.insert(serial);
+     }
++    traceQueue(this, "submit", serial);
+     [buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+         if (stats::g_enabled && done.GPUEndTime > done.GPUStartTime) {
+             stats::addGpuNanos(static_cast<uint64_t>((done.GPUEndTime - done.GPUStartTime) * 1e9));
+             stats::addGpuInterval(done.GPUStartTime, done.GPUEndTime);
+         }
+         if (done.status == MTLCommandBufferStatusError) logFailure(done, serial);
++        traceQueue(this, "complete", serial, done.status);
+         // Notify under the lock: once a waiter sees the queue idle it may
+         // destroy the queue, so nothing may touch it after the unlock.
+         std::lock_guard<std::mutex> lock(mutex_);
+@@ -107,6 +134,7 @@ void logFailure(id<MTLCommandBuffer> done, uint64_t serial) {
+ }
+ 
+ void Queue::abandon(uint64_t serial) {
++    traceQueue(this, "abandon", serial);
+     std::lock_guard<std::mutex> lock(mutex_);
+     reserved_.erase(serial);
+     completed_.notify_all();  // fence waiters (waitSignaled) stop waiting for it
+@@ -128,8 +156,11 @@ void logFailure(id<MTLCommandBuffer> done, uint64_t serial) {
+ }
+ 
+ void Queue::wait(uint64_t serial) {
++    traceQueue(this, "wait", serial);
+     std::unique_lock<std::mutex> lock(mutex_);
+     completed_.wait(lock, [&] { return !inflight_.count(serial); });
++    lock.unlock();
++    traceQueue(this, "end", serial, 1);
+ }
+ 
+ namespace {
+@@ -152,20 +183,31 @@ bool waitUpTo(std::condition_variable& cv, std::unique_lock<std::mutex>& lock, u
+ }  // namespace
+ 
+ bool Queue::wait(uint64_t serial, uint64_t timeoutNs) {
++    traceQueue(this, "wait", serial);
+     std::unique_lock<std::mutex> lock(mutex_);
+     auto done = [&] { return !inflight_.count(serial); };
+-    return waitUpTo(completed_, lock, timeoutNs, done);
++    const bool complete = waitUpTo(completed_, lock, timeoutNs, done);
++    lock.unlock();
++    traceQueue(this, "end", serial, complete);
++    return complete;
+ }
+ 
+ bool Queue::waitSignaled(uint64_t serial, uint64_t timeoutNs) {
++    traceQueue(this, "wait", serial);
+     std::unique_lock<std::mutex> lock(mutex_);
+     auto done = [&] { return !inflight_.count(serial) && !reserved_.count(serial); };
+-    return waitUpTo(completed_, lock, timeoutNs, done);
++    const bool complete = waitUpTo(completed_, lock, timeoutNs, done);
++    lock.unlock();
++    traceQueue(this, "end", serial, complete);
++    return complete;
+ }
+ 
+ void Queue::waitIdle() {
++    traceQueue(this, "wait-idle", 0);
+     std::unique_lock<std::mutex> lock(mutex_);
+     completed_.wait(lock, [&] { return inflight_.empty(); });
++    lock.unlock();
++    traceQueue(this, "end", 0, 1);
+ }
+ 
+ uint64_t Queue::lastSerial() {
+diff --git a/src/core/metal/utility_shaders.h b/src/core/metal/utility_shaders.h
+index 0e0d67c..d90b733 100644
+--- a/src/core/metal/utility_shaders.h
++++ b/src/core/metal/utility_shaders.h
+@@ -32,6 +32,32 @@ fragment float4 wmgl_copy_fs(FullscreenOut in [[stage_in]], texture2d<float> sou
+     return source.sample(s, in.uv);
+ }
+ 
++kernel void wmgl_accum_arithmetic(texture2d<float, access::read_write> accum [[texture(0)]],
++                                  constant uint& operation [[buffer(0)]],
++                                  constant uint2& origin [[buffer(1)]],
++                                  constant float4& value [[buffer(2)]],
++                                  uint2 offset [[thread_position_in_grid]]) {
++    uint2 p = origin + offset;
++    if (operation == 0)
++        accum.write(value, p);
++    else if (operation == 1)
++        accum.write(accum.read(p) * value, p);
++    else
++        accum.write(accum.read(p) + value, p);
++}
++
++kernel void wmgl_accum_color(texture2d<float, access::read_write> accum [[texture(0)]],
++                             texture2d<float, access::read> color [[texture(1)]],
++                             constant uint& add [[buffer(0)]],
++                             constant uint2& origin [[buffer(1)]],
++                             constant float4& value [[buffer(2)]],
++                             uint2 offset [[thread_position_in_grid]]) {
++    uint2 p = origin + offset;
++    float4 next = color.read(p) * value;
++    if (add) next += accum.read(p);
++    accum.write(next, p);
++}
++
+ // Clear one colour attachment to a value (used for clears that cannot be a load action).
+ struct ClearOut {
+     float4 position [[position]];
+@@ -42,6 +68,10 @@ vertex ClearOut wmgl_clear_vs(uint vid [[vertex_id]], constant float4& depth [[b
+     out.position = float4(p * 2.0 - 1.0, depth.x, 1.0);
+     return out;
+ }
++fragment float4 wmgl_accum_return(ClearOut in [[stage_in]], texture2d<float, access::read> accum [[texture(0)]],
++                                  constant float& scale [[buffer(0)]]) {
++    return clamp(accum.read(uint2(in.position.xy)) * scale, 0.0, 1.0);
++}
+ struct ClearColors {
+     float4 c0 [[color(0)]]; float4 c1 [[color(1)]]; float4 c2 [[color(2)]]; float4 c3 [[color(3)]];
+     float4 c4 [[color(4)]]; float4 c5 [[color(5)]]; float4 c6 [[color(6)]]; float4 c7 [[color(7)]];
+diff --git a/src/core/objects.h b/src/core/objects.h
+index d2a8bc7..72c0fe5 100644
+--- a/src/core/objects.h
++++ b/src/core/objects.h
+@@ -84,6 +84,14 @@ public:
+     std::vector<uint8_t> shadow;
+     bool shadowValid = false;
+     bool shadowCurrent() const { return shadowValid && shadow.size() == static_cast<size_t>(size); }
++    bool containsByteRange(uintptr_t offset, size_t bytes) const {
++        const size_t extent = static_cast<size_t>(size);
++        return offset <= extent && bytes <= extent - offset;
++    }
++    void modifiedOutsideShadow() {
++        shadowValid = false;
++        ++version;
++    }
+     // Starts the shadow from the contents, when they are current: no GPU
+     // writes pending (small, unmapped buffers only).
+     void startShadow() {
+@@ -216,6 +224,7 @@ public:
+     // images[face][level]; face is 0 except for cube maps.
+     std::array<std::array<TextureImage, kMaxLevels>, 6> images{};
+     SamplerParams sampler;
++    GLfloat priority = 1.0f;  // GL_TEXTURE_PRIORITY, independent of sampler objects
+     // Bound to an image unit (GL 4.2): storage is (re)allocated with
+     // shader write (and, for 32-bit integer formats, atomic) usage.
+     bool shaderWrite = false;
+diff --git a/src/core/shader/border.cpp b/src/core/shader/border.cpp
+index d076cd2..e122085 100644
+--- a/src/core/shader/border.cpp
++++ b/src/core/shader/border.cpp
+@@ -1,10 +1,12 @@
+ #include "core/shader/border.h"
+ 
++#include <bit>
+ #include <cstdio>
+ #include <cstring>
+ #include <map>
+ #include <mutex>
+ #include <set>
++#include <tuple>
+ 
+ namespace wmgl::shader {
+ namespace {
+@@ -475,10 +477,22 @@ void addDefaultBorderMacros(std::string& msl) {
+     else msl.insert(at + anchor.size(), defines);
+ }
+ 
++bool BorderSlot::operator==(const BorderSlot& other) const noexcept {
++    return std::tie(texture, kind, axes, wrap, magLinear, minLinear, mip, rect, compare, always, emulate, clampReference) ==
++           std::tie(other.texture, other.kind, other.axes, other.wrap, other.magLinear, other.minLinear,
++                    other.mip, other.rect, other.compare, other.always, other.emulate, other.clampReference) &&
++           std::bit_cast<uint32_t>(minLod) == std::bit_cast<uint32_t>(other.minLod) &&
++           std::bit_cast<uint32_t>(maxLod) == std::bit_cast<uint32_t>(other.maxLod) &&
++           std::bit_cast<uint32_t>(lodBias) == std::bit_cast<uint32_t>(other.lodBias) &&
++           std::memcmp(border, other.border, sizeof(border)) == 0;
++}
++
+ std::string borderDefinitions(const std::vector<BorderSlot>& slots, bool fragment) {
+     std::string out = fragment ? "#define WMGL_BORDER_FRAGMENT 1\n" : "#define WMGL_BORDER_FRAGMENT 0\n";
+     for (const BorderSlot& s : slots) {
+         const std::string n = std::to_string(s.texture);
++        if (s.clampReference) out += "#define wmgl_bcr_" + n + "(r, rc) (rc)\n";
++        if (!s.emulate) continue;
+         const uint32_t filter = (s.magLinear ? 1u : 0u) | (s.minLinear ? 2u : 0u) | (s.mip == 1 ? 4u : s.mip == 2 ? 8u : 0u) |
+                                 (s.rect ? 16u : 0u) | (s.always ? 32u : 0u);
+         char params[192];
+@@ -491,8 +505,6 @@ std::string borderDefinitions(const std::vector<BorderSlot>& slots, bool fragmen
+         for (int k = 0; k < 4; ++k)
+             border += (k ? ", " : "") + std::string("as_type<") + element + ">(" + hexBits(s.border[k]) + ")";
+         border += ")";
+-        if (s.clampReference) out += "#define wmgl_bcr_" + n + "(r, rc) (rc)\n";
+-        if (!s.emulate) continue;
+         const std::string d = s.clampReference ? "saturate(d)" : "d";
+         out += "constant wmgl_bp wmgl_bp_" + n + " = " + p + ";\n";
+         out += "#define wmgl_bcs_" + n + kSampleArgs + " wmgl_border_sample(r, t, s, c, wmgl_off(o), lk, la, wmgl_f3(gx), "
+@@ -543,4 +555,18 @@ std::string borderVariantDefinitions(uint16_t id) {
+     return id && id <= variants.size() ? variants[id - 1] : std::string();
+ }
+ 
++uint16_t RecentBorderVariants::id(const std::vector<BorderSlot>& slots, bool fragment) {
++    if (slots.empty()) return 0;
++    for (const Entry& entry : entries_)
++        if (entry.fragment == fragment && entry.slots == slots) return entry.id;
++
++    Entry& entry = entries_[next_];
++    const uint16_t variant = borderVariantId(borderDefinitions(slots, fragment));
++    entry.slots = slots;
++    entry.fragment = fragment;
++    entry.id = variant;
++    next_ = (next_ + 1) % entries_.size();
++    return variant;
++}
++
+ }  // namespace wmgl::shader
+diff --git a/src/core/shader/border.h b/src/core/shader/border.h
+index f056a3f..6f24517 100644
+--- a/src/core/shader/border.h
++++ b/src/core/shader/border.h
+@@ -24,6 +24,7 @@
+ 
+ #include <spirv_msl.hpp>
+ 
++#include <array>
+ #include <cstdint>
+ #include <string>
+ #include <unordered_map>
+@@ -66,6 +67,8 @@ struct BorderSlot {
+     uint32_t border[4] = {};  // the GL border colour after the texture's swizzle (bits)
+     bool emulate = true;      // the border or LOD bias is emulated (false: only clampReference)
+     bool clampReference = false;  // comparisons against a fixed-point depth format: the reference clamped to [0, 1]
++
++    bool operator==(const BorderSlot& other) const noexcept;
+ };
+ 
+ // The macro definitions a draw's border textures need in one stage
+@@ -81,4 +84,20 @@ std::string mslWithBorders(const std::string& msl, const std::string& definition
+ uint16_t borderVariantId(const std::string& definitions);
+ std::string borderVariantDefinitions(uint16_t id);
+ 
++// Draws usually revisit a small set of border configurations. Keep the slot
++// lists so they can reuse IDs without formatting MSL or locking the registry.
++class RecentBorderVariants {
++public:
++    uint16_t id(const std::vector<BorderSlot>& slots, bool fragment);
++
++private:
++    struct Entry {
++        std::vector<BorderSlot> slots;
++        bool fragment = false;
++        uint16_t id = 0;
++    };
++    std::array<Entry, 4> entries_;
++    size_t next_ = 0;
++};
++
+ }  // namespace wmgl::shader
+diff --git a/src/core/share_group.h b/src/core/share_group.h
+index 0122e51..0938c67 100644
+--- a/src/core/share_group.h
++++ b/src/core/share_group.h
+@@ -3,9 +3,11 @@
+ 
+ #include <atomic>
+ 
++#include <functional>
+ #include <map>
+ #include <mutex>
+ #include <string>
++#include <string_view>
+ #include <unordered_map>
+ #include <unordered_set>
+ 
+@@ -20,6 +22,14 @@ namespace wmgl {
+ class PipelineCache;
+ 
+ class ShareGroup : public RefCounted {
++    struct ProgramKeyHash {
++        using is_transparent = void;
++
++        size_t operator()(std::string_view key) const noexcept {
++            return std::hash<std::string_view>{}(key);
++        }
++    };
++
+ public:
+     ShareGroup();
+     ~ShareGroup() override;
+@@ -55,7 +65,7 @@ public:
+ 
+     // Compatibility profile: generated fixed-function programs by state key
+     // (core/compat/fixed_function.h), and display lists (compat/display_list.h).
+-    std::unordered_map<std::string, RefPtr<Program>> fixedFunctionPrograms;
++    std::unordered_map<std::string, RefPtr<Program>, ProgramKeyHash, std::equal_to<>> fixedFunctionPrograms;
+     std::map<GLuint, RefPtr<DisplayList>> displayLists;
+     // ARB assembly program objects (their own name space) and the generated
+     // programs that run them (compat/arb_programs.h).
+diff --git a/src/core/stats.h b/src/core/stats.h
+index e2a3e1b..a379138 100644
+--- a/src/core/stats.h
++++ b/src/core/stats.h
+@@ -122,6 +122,17 @@ Frame& frame();
+ // allocations), in `value`; false for an unknown name.
+ bool counter(const char* name, uint64_t& value);
+ uint64_t nowNanos();
++extern const bool g_drawProfiling;
++Frame* sampledDrawFrame();
++
++// Sample the normal DrawState::issue path without enabling full GL stats.
++class DrawSample {
++public:
++    DrawSample();
++    ~DrawSample();
++private:
++    uint64_t start_ = 0;
++};
+ 
+ inline void count(uint64_t Frame::*field, uint64_t n = 1) {
+     if (__builtin_expect(g_enabled, 0)) frame().*field += n;
+@@ -138,15 +149,17 @@ void repeatIndirectCpu();
+ // Adds the scope's duration to `field` (when enabled).
+ class Timer {
+ public:
+-    explicit Timer(uint64_t Frame::*field) : field_(field), start_(g_enabled ? nowNanos() : 0) {}
++    explicit Timer(uint64_t Frame::*field)
++        : field_(field), target_(g_enabled ? &frame() : g_drawProfiling ? sampledDrawFrame() : nullptr),
++          start_(target_ ? nowNanos() : 0) {}
+     ~Timer() {
+-        if (start_) frame().*field_ += nowNanos() - start_;
++        if (target_) target_->*field_ += nowNanos() - start_;
+     }
+     // Ends the current field's time and goes on timing into `field`.
+     void switchTo(uint64_t Frame::*field) {
+-        if (start_) {
++        if (target_) {
+             const uint64_t now = nowNanos();
+-            frame().*field_ += now - start_;
++            target_->*field_ += now - start_;
+             start_ = now;
+         }
+         field_ = field;
+@@ -154,6 +167,7 @@ public:
+ 
+ private:
+     uint64_t Frame::*field_;
++    Frame* target_;
+     uint64_t start_;
+ };
+ 
+diff --git a/src/core/stats.mm b/src/core/stats.mm
+index 122fe07..f4032d0 100644
+--- a/src/core/stats.mm
++++ b/src/core/stats.mm
+@@ -51,10 +51,55 @@ os_log_t signpostLog() {
+ 
+ const bool g_reporting = enabledFromEnvironment();
+ bool g_enabled = g_reporting;
++const bool g_drawProfiling = [] {
++    const char* value = std::getenv("CADMETALGL_PROFILE");
++    return value && value[0] == '1' && !value[1] && !g_reporting;
++}();
+ std::atomic<uint64_t> g_pipelinesPredicted{0}, g_pipelinesArchived{0}, g_predictNanos{0};
+ 
+ Frame& frame() { return thread().frame; }
+ 
++namespace {
++struct DrawProfile {
++    Frame totals;
++    uint64_t elapsed = 0;
++    unsigned samples = 0, countdown = 0, seed = 0;
++    bool active = false;
++};
++thread_local DrawProfile drawProfile;
++}
++
++Frame* sampledDrawFrame() { return drawProfile.active ? &drawProfile.totals : nullptr; }
++
++DrawSample::DrawSample() {
++    if (!g_drawProfiling || drawProfile.active) return;
++    auto& profile = drawProfile;
++    if (profile.countdown && --profile.countdown) return;
++    profile.seed = 1664525u * profile.seed + 1013904223u;
++    profile.countdown = 32 + (profile.seed >> 26);
++    profile.active = true;
++    start_ = nowNanos();
++}
++
++DrawSample::~DrawSample() {
++    if (!start_) return;
++    auto& profile = drawProfile;
++    profile.elapsed += nowNanos() - start_;
++    profile.active = false;
++    if (++profile.samples != 128) return;
++    const Frame& f = profile.totals;
++    std::fprintf(stderr, "cadmetalgl-draw samples=%u issue_ns=%llu vertex_ns=%llu sampler_ns=%llu "
++                 "prepare_ns=%llu encoder_ns=%llu pipeline_ns=%llu bind_ns=%llu encode_ns=%llu\n",
++                 profile.samples, static_cast<unsigned long long>(profile.elapsed),
++                 static_cast<unsigned long long>(f.drawVertexNanos), static_cast<unsigned long long>(f.drawSamplersNanos),
++                 static_cast<unsigned long long>(f.drawPrepareNanos), static_cast<unsigned long long>(f.prepareEncoderNanos),
++                 static_cast<unsigned long long>(f.drawPipelineNanos), static_cast<unsigned long long>(f.drawBindNanos),
++                 static_cast<unsigned long long>(f.drawEncodeNanos));
++    profile.samples = 0;
++    profile.elapsed = 0;
++    profile.totals = {};
++}
++
+ uint64_t nowNanos() {
+     static mach_timebase_info_data_t timebase = [] {
+         mach_timebase_info_data_t t;
+diff --git a/src/core/surface.h b/src/core/surface.h
+index ea7d362..d613e74 100644
+--- a/src/core/surface.h
++++ b/src/core/surface.h
+@@ -59,6 +59,7 @@ public:
+     id<MTLTexture> color() const { return color_; }          // what draws render into (MSAA if samples > 1)
+     id<MTLTexture> resolvedColor() const { return resolve_ ? resolve_ : color_; }
+     id<MTLTexture> depthStencil() const { return depthStencil_; }
++    id<MTLTexture> accumulationBuffer();
+     // Non-sRGB view of the colour buffer, for rendering with GL_FRAMEBUFFER_SRGB disabled.
+     id<MTLTexture> linearColor();
+     bool hasDepth() const { return pixelFormat().depth_bits > 0; }
+@@ -92,6 +93,7 @@ private:
+     void allocate();
+     struct Mailbox;
+     bool swapMailbox(CommandStream& stream);
++    void presentMailbox(Mailbox& box);
+     void stopMailbox();
+     // WINEMETALGL_MAX_FRAME_RATE: waits until the next frame's time (see surface.mm).
+     void limitFrameRate();
+@@ -107,6 +109,7 @@ private:
+     uint32_t samples_ = 1;
+     int interval_ = 1;
+     id<MTLTexture> color_ = nil, resolve_ = nil, depthStencil_ = nil, depthResolve_ = nil, linearColor_ = nil;
++    id<MTLTexture> accumulation_ = nil;
+     std::mutex pipelineMutex_;
+     id<MTLRenderPipelineState> presentPipeline_ = nil;
+     id<MTLSamplerState> presentSampler_ = nil;
+diff --git a/src/core/surface.mm b/src/core/surface.mm
+index b650495..b24e654 100644
+--- a/src/core/surface.mm
++++ b/src/core/surface.mm
+@@ -10,6 +10,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <string>
++#include <system_error>
+ 
+ #include "core/metal/command_stream.h"
+ #include "core/metal/device.h"
+@@ -74,6 +75,7 @@ float windowUpscale() {
+         struct DepthStencil { int depth, stencil; };
+         const DepthStencil depthStencil[] = {{24, 8}, {24, 0}, {32, 8}, {0, 0}, {16, 0}};
+         const int samples[] = {0, 2, 4};
++        const bool accumulation = Device::get().mtl().readWriteTextureSupport == MTLReadWriteTextureTier2;
+         // Window formats first (win32u requires on-screen formats to precede the rest).
+         for (int pbuffer = 0; pbuffer < 2; ++pbuffer) {
+             for (int srgb = 0; srgb < 2; ++srgb)
+@@ -116,6 +118,16 @@ float windowUpscale() {
+                 f.max_pbuffer_pixels = 16384 * 16384;
+                 list.push_back(f);
+             }
++            // Keep ordinary formats first. Allocate accumulation storage
++            // only if an application requests this visual and uses the buffer.
++            if (accumulation) {
++                const auto start = std::find_if(list.begin(), list.end(), [&](const wmgl_pixel_format& f) {
++                    return f.draw_to_pbuffer == pbuffer;
++                });
++                wmgl_pixel_format f = *start;
++                f.accum_bits = 128;  // RGBA32Float
++                list.push_back(f);
++            }
+         }
+         return list;
+     }();
+@@ -160,6 +172,13 @@ unsigned onscreenPixelFormatCount() {
+     bool stop = false;
+     id<MTLCommandQueue> queue = nil;
+     std::thread thread;
++
++    void complete(int slot, State result) {
++        // A waiter can destroy the mailbox after the unlock.
++        std::lock_guard<std::mutex> lock(mutex);
++        state[slot] = result;
++        changed.notify_all();
++    }
+ };
+ 
+ Surface::~Surface() { stopMailbox(); }
+@@ -237,6 +256,7 @@ unsigned onscreenPixelFormatCount() {
+     const int oldWidth = width_, oldHeight = height_;
+     width_ = width;
+     height_ = height;
++    accumulation_ = nil;  // resize leaves the accumulation buffer undefined
+     sizeDrawable();
+     allocate();
+     // Keep the overlapping contents: Wine reports a resize right before the
+@@ -269,6 +289,20 @@ unsigned onscreenPixelFormatCount() {
+     return linearColor_;
+ }
+ 
++id<MTLTexture> Surface::accumulationBuffer() {
++    if (!pixelFormat().accum_bits) return nil;
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (!accumulation_) {
++        MTLTextureDescriptor* desc =
++            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float
++                                                               width:width_ height:height_ mipmapped:NO];
++        desc.storageMode = MTLStorageModePrivate;
++        desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
++        accumulation_ = [Device::get().mtl() newTextureWithDescriptor:desc];
++    }
++    return accumulation_;
++}
++
+ void Surface::describe(RenderTargetDesc& target) const {
+     target = RenderTargetDesc();
+     target.color[0].texture = color_;
+@@ -520,7 +554,9 @@ void dumpFrame(CommandStream& stream, id<MTLTexture> color, int width, int heigh
+         stream.flush();
+         return false;
+     }
+-    encodePresent(stream.commandBuffer(), resolvedColor(), drawable);
++    id<MTLCommandBuffer> commandBuffer = stream.commandBuffer();
++    if (!commandBuffer) return false;
++    encodePresent(commandBuffer, resolvedColor(), drawable);
+     stream.present(drawable);
+     stream.flush();
+     limitFrameRate();
+@@ -554,62 +590,89 @@ void dumpFrame(CommandStream& stream, id<MTLTexture> color, int width, int heigh
+     nextFrameTime_ += interval;
+ }
+ 
++void Surface::presentMailbox(Mailbox& box) {
++    raiseThreadQos("present");
++    CAMetalLayer* layer = layer_;
++    for (;;) {
++        int slot = -1;
++        {
++            std::unique_lock<std::mutex> lock(box.mutex);
++            box.changed.wait(lock, [&] {
++                if (box.stop) return true;
++                for (Mailbox::State state : box.state)
++                    if (state == Mailbox::Ready) return true;
++                return false;
++            });
++            if (box.stop) return;
++            // Keep the newest finished frame and release earlier ones.
++            for (int i = 0; i < Mailbox::kSlots; ++i)
++                if (box.state[i] == Mailbox::Ready && (slot < 0 || box.sequence[i] > box.sequence[slot])) slot = i;
++            for (int i = 0; i < Mailbox::kSlots; ++i)
++                if (i != slot && box.state[i] == Mailbox::Ready) box.state[i] = Mailbox::Free;
++            box.state[slot] = Mailbox::Presenting;
++        }
++        box.changed.notify_all();
++        @autoreleasepool {
++            id<CAMetalDrawable> drawable = [layer nextDrawable];
++            id<MTLCommandBuffer> commandBuffer = drawable ? [box.queue commandBuffer] : nil;
++            if (!commandBuffer) {
++                if (drawable) logOnce(LogLevel::Error, LogCategory::Gpu, "mailbox-no-present-buffer",
++                                      "Metal gave no command buffer for a queued present");
++                box.complete(slot, Mailbox::Free);
++                continue;
++            }
++            encodePresent(commandBuffer, box.slots[slot], drawable);
++            [commandBuffer presentDrawable:drawable];
++            Mailbox* mailbox = &box;
++            [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
++                mailbox->complete(slot, Mailbox::Free);
++            }];
++            [commandBuffer commit];
++        }
++    }
++}
++
+ bool Surface::swapMailbox(CommandStream& stream) {
+     id<MTLTexture> source = resolvedColor();
++    if (!source) {
++        logOnce(LogLevel::Error, LogCategory::Surface, "mailbox-no-source", "Mailbox has no source texture");
++        stream.flush();
++        return false;
++    }
+     if (mailbox_ && (mailbox_->slots[0].width != source.width || mailbox_->slots[0].height != source.height ||
+                      mailbox_->slots[0].pixelFormat != source.pixelFormat))
+         stopMailbox();
+     if (!mailbox_) {
+-        mailbox_ = std::make_unique<Mailbox>();
+-        Mailbox* box = mailbox_.get();
++        auto pendingMailbox = std::make_unique<Mailbox>();
++        Mailbox* box = pendingMailbox.get();
+         MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:source.pixelFormat
+                                                                                          width:source.width
+                                                                                         height:source.height
+                                                                                      mipmapped:NO];
+         desc.storageMode = MTLStorageModePrivate;
+         desc.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+-        for (int i = 0; i < Mailbox::kSlots; ++i) box->slots[i] = [Device::get().mtl() newTextureWithDescriptor:desc];
+-        box->queue = [Device::get().mtl() newCommandQueue];
+-        CAMetalLayer* layer = layer_;
+-        box->thread = std::thread([this, box, layer] {
+-            raiseThreadQos("present");  // the render thread waits for its slots
+-            for (;;) {
+-                int slot = -1;
+-                {
+-                    std::unique_lock<std::mutex> lock(box->mutex);
+-                    box->changed.wait(lock, [&] {
+-                        if (box->stop) return true;
+-                        for (int i = 0; i < Mailbox::kSlots; ++i)
+-                            if (box->state[i] == Mailbox::Ready) return true;
+-                        return false;
+-                    });
+-                    if (box->stop) return;
+-                    // The newest finished frame; older finished ones are dropped.
+-                    for (int i = 0; i < Mailbox::kSlots; ++i)
+-                        if (box->state[i] == Mailbox::Ready && (slot < 0 || box->sequence[i] > box->sequence[slot])) slot = i;
+-                    for (int i = 0; i < Mailbox::kSlots; ++i)
+-                        if (i != slot && box->state[i] == Mailbox::Ready) box->state[i] = Mailbox::Free;
+-                    box->state[slot] = Mailbox::Presenting;
+-                }
+-                box->changed.notify_all();
+-                @autoreleasepool {
+-                    id<CAMetalDrawable> drawable = [layer nextDrawable];
+-                    id<MTLCommandBuffer> commandBuffer = [box->queue commandBuffer];
+-                    if (drawable) {
+-                        encodePresent(commandBuffer, box->slots[slot], drawable);
+-                        [commandBuffer presentDrawable:drawable];
+-                    }
+-                    [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+-                        // Notify under the lock: once it is released, stopMailbox()
+-                        // may see no work left and free the mailbox.
+-                        std::lock_guard<std::mutex> lock(box->mutex);
+-                        box->state[slot] = Mailbox::Free;
+-                        box->changed.notify_all();
+-                    }];
+-                    [commandBuffer commit];
+-                }
++        for (int i = 0; i < Mailbox::kSlots; ++i) {
++            box->slots[i] = [Device::get().mtl() newTextureWithDescriptor:desc];
++            if (!box->slots[i]) {
++                logOnce(LogLevel::Error, LogCategory::Surface, "mailbox-no-slot", "Metal could not allocate a mailbox texture");
++                stream.flush();
++                return false;
+             }
+-        });
++        }
++        box->queue = [Device::get().mtl() newCommandQueue];
++        if (!box->queue) {
++            logOnce(LogLevel::Error, LogCategory::Gpu, "mailbox-no-queue", "Metal could not create a mailbox command queue");
++            stream.flush();
++            return false;
++        }
++        try {
++            box->thread = std::thread([this, box] { presentMailbox(*box); });
++        } catch (const std::system_error& error) {
++            WMGL_ERR(Surface, "could not start mailbox presenter: %s", error.what());
++            stream.flush();
++            return false;
++        }
++        mailbox_ = std::move(pendingMailbox);
+     }
+     Mailbox* box = mailbox_.get();
+     int slot = -1;
+@@ -631,15 +694,18 @@ void dumpFrame(CommandStream& stream, id<MTLTexture> color, int width, int heigh
+         box->sequence[slot] = box->nextSequence++;
+     }
+     id<MTLBlitCommandEncoder> blit = stream.blit();
++    if (!blit) {
++        logOnce(LogLevel::Error, LogCategory::Gpu, "mailbox-no-copy-encoder", "Metal could not encode the mailbox copy");
++        box->complete(slot, Mailbox::Free);
++        stream.flush();
++        return false;
++    }
+     [blit copyFromTexture:source sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                sourceSize:MTLSizeMake(source.width, source.height, 1) toTexture:box->slots[slot] destinationSlice:0
+          destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+     stream.endEncoder();
+-    [stream.commandBuffer() addCompletedHandler:^(id<MTLCommandBuffer>) {
+-        // Notify under the lock (see the present handler).
+-        std::lock_guard<std::mutex> lock(box->mutex);
+-        box->state[slot] = Mailbox::Ready;
+-        box->changed.notify_all();
++    [stream.commandBuffer() addCompletedHandler:^(id<MTLCommandBuffer> done) {
++        box->complete(slot, done.status == MTLCommandBufferStatusCompleted ? Mailbox::Ready : Mailbox::Free);
+     }];
+     stream.flush();
+     return true;
+diff --git a/src/core/util/crash.cpp b/src/core/util/crash.cpp
+index 62d3e19..9698f8d 100644
+--- a/src/core/util/crash.cpp
++++ b/src/core/util/crash.cpp
+@@ -277,10 +277,9 @@ void writeReport(const Text& title, bool ours, const uintptr_t* frames, int fram
+ 
+ void chain(int sig, siginfo_t* info, void* context) {
+     const struct sigaction& previous = g_previous[sig];
+-    if (previous.sa_flags & SA_SIGINFO) {
+-        if (previous.sa_sigaction) previous.sa_sigaction(sig, info, context);
+-        return;
+-    }
++    // SIG_DFL and SIG_IGN describe the disposition even if the saved action
++    // carries SA_SIGINFO. Returning to a synchronous fault with our handler
++    // still installed would deliver the same signal again indefinitely.
+     if (previous.sa_handler == SIG_IGN) return;
+     if (previous.sa_handler == SIG_DFL || !previous.sa_handler) {
+         // The default action: the faulting instruction runs again and kills
+@@ -292,7 +291,8 @@ void chain(int sig, siginfo_t* info, void* context) {
+         if (!info || info->si_code == SI_USER || sig == SIGABRT) raise(sig);
+         return;
+     }
+-    previous.sa_handler(sig);
++    if (previous.sa_flags & SA_SIGINFO) previous.sa_sigaction(sig, info, context);
++    else previous.sa_handler(sig);
+ }
+ 
+ void onSignal(int sig, siginfo_t* info, void* context) {
+diff --git a/src/wine/pe/wgl_formats.c b/src/wine/pe/wgl_formats.c
+index c227bc6..0e4cc14 100644
+--- a/src/wine/pe/wgl_formats.c
++++ b/src/wine/pe/wgl_formats.c
+@@ -753,6 +753,13 @@ INT WINAPI wglDescribePixelFormat( HDC hdc, int index, UINT size, PIXELFORMATDES
+     if (index <= 0 || index > num_onscreen_formats) return 0;
+ 
+     *ppfd = formats[index - 1].pfd;
++    if (wmgl_wgl_diagnostics)
++    {
++        DWORD error = GetLastError();
++        fprintf( stderr, "cadmetalgl-wgl pixel index=%d flags=%lx color=%u depth=%u stencil=%u\n",
++                 index, (unsigned long)ppfd->dwFlags, ppfd->cColorBits, ppfd->cDepthBits, ppfd->cStencilBits );
++        SetLastError( error );
++    }
+ 
+     return num_onscreen_formats;
+ }
+@@ -760,8 +767,8 @@ INT WINAPI wglDescribePixelFormat( HDC hdc, int index, UINT size, PIXELFORMATDES
+ /***********************************************************************
+  *		wglGetPixelFormatAttribivARB (OPENGL32.@)
+  */
+-BOOL WINAPI wglGetPixelFormatAttribivARB( HDC hdc, int index, int plane, UINT count,
+-                                          const int *attributes, int *values )
++static BOOL get_pixel_format_attribs( HDC hdc, int index, int plane, UINT count,
++                                      const int *attributes, int *values )
+ {
+     static const DWORD invalid_data_error = 0xC007000D;
+     struct wgl_pixel_format *formats;
+@@ -804,6 +811,27 @@ BOOL WINAPI wglGetPixelFormatAttribivARB( HDC hdc, int index, int plane, UINT co
+     return TRUE;
+ }
+ 
++BOOL WINAPI wglGetPixelFormatAttribivARB( HDC hdc, int index, int plane, UINT count,
++                                          const int *attributes, int *values )
++{
++    BOOL success = get_pixel_format_attribs( hdc, index, plane, count, attributes, values );
++    if (wmgl_wgl_diagnostics)
++    {
++        DWORD error = GetLastError();
++        if (success)
++        {
++            for (UINT i = 0; i < count; ++i)
++                fprintf( stderr, "cadmetalgl-wgl attrib index=%d plane=%d attr=0x%x value=%d\n",
++                         index, plane, (unsigned)attributes[i], values[i] );
++        }
++        else
++            fprintf( stderr, "cadmetalgl-wgl attrib-failure index=%d plane=%d error=%lu\n",
++                     index, plane, (unsigned long)error );
++        SetLastError( error );
++    }
++    return success;
++}
++
+ /***********************************************************************
+  *		wglGetPixelFormatAttribfvARB (OPENGL32.@)
+  */
+diff --git a/src/wine/pe/winemetalgl.c b/src/wine/pe/winemetalgl.c
+index daa9ea1..cbb2c64 100644
+--- a/src/wine/pe/winemetalgl.c
++++ b/src/wine/pe/winemetalgl.c
+@@ -5,6 +5,8 @@
+ #include "wmgl_pe.h"
+ 
+ int wmgl_log_max;
++BOOL wmgl_pe_profiling;
++static LARGE_INTEGER profile_frequency;
+ 
+ static HINSTANCE module;
+ static unixlib_handle_t unixlib;
+@@ -13,6 +15,7 @@ static DWORD tls_index = TLS_OUT_OF_INDEXES;
+ static char *wgl_extensions;
+ /* Messages go to winemetalgl.so once it answers (init_pixel_formats). */
+ static BOOL log_ready;
++BOOL wmgl_wgl_diagnostics;
+ static char upscale_setting[32];  /* WINEMETALGL_UPSCALE as the unix side found it */
+ 
+ void wmgl_log( int level, const char *format, ... )
+@@ -47,6 +50,15 @@ struct batch
+     BYTE data[BATCH_BYTES] __attribute__((aligned(16)));
+ };
+ 
++struct pe_profile
++{
++    struct wmgl_pe_sample *active;
++    UINT samples, batches, batch_samples;
++    LONGLONG wrapper, packing, dispatch, batch_dispatch;
++    UINT64 batch_bytes;
++};
++static __thread UINT profile_countdown, profile_seed;
++
+ /* The thread's current context and DCs (wglGetCurrent*), and its batch. */
+ struct thread_state
+ {
+@@ -55,6 +67,7 @@ struct thread_state
+     HGLRC extensions_context;  /* the context `extensions` lists the GL extensions of */
+     char *extensions;
+     struct batch *batch;
++    struct pe_profile profile;
+ };
+ 
+ static struct thread_state *thread_state( BOOL create )
+@@ -64,6 +77,55 @@ static struct thread_state *thread_state( BOOL create )
+     return state;
+ }
+ 
++static inline LONGLONG profile_clock(void)
++{
++    LARGE_INTEGER ticks;
++    QueryPerformanceCounter( &ticks );
++    return ticks.QuadPart;
++}
++
++static UINT64 profile_ns( LONGLONG duration )
++{
++    return (UINT64)((double)duration * 1e9 / profile_frequency.QuadPart);
++}
++
++void wmgl_pe_sample_start( struct wmgl_pe_sample *sample )
++{
++    if (profile_countdown && --profile_countdown) return;
++    profile_seed = 1664525u * profile_seed + 1013904223u;
++    profile_countdown = 128 + (profile_seed >> 24);
++    DWORD error = GetLastError();
++    struct thread_state *state = thread_state( TRUE );
++    SetLastError( error );
++    if (!state || state->profile.active) return;
++    struct pe_profile *profile = &state->profile;
++    sample->owner = profile;
++    profile->active = sample;
++    sample->start = profile_clock();
++}
++
++void wmgl_pe_sample_end( struct wmgl_pe_sample *sample )
++{
++    const LONGLONG total = profile_clock() - sample->start;
++    struct pe_profile *profile = sample->owner;
++    profile->active = NULL;
++    profile->packing += sample->packing;
++    profile->dispatch += sample->dispatch;
++    profile->wrapper += total - sample->packing - sample->dispatch;
++    if (++profile->samples == 512)
++    {
++        DWORD error = GetLastError();
++        fprintf( stderr, "cadmetalgl-pe tid=%lu samples=%u wrapper_ns=%llu pack_ns=%llu dispatch_ns=%llu\n",
++                 (unsigned long)GetCurrentThreadId(), profile->samples,
++                 (unsigned long long)profile_ns( profile->wrapper ),
++                 (unsigned long long)profile_ns( profile->packing ),
++                 (unsigned long long)profile_ns( profile->dispatch ) );
++        profile->samples = 0;
++        profile->wrapper = profile->packing = profile->dispatch = 0;
++        SetLastError( error );
++    }
++}
++
+ static void deliver_debug_messages(void)
+ {
+     char message[4096];
+@@ -118,12 +180,45 @@ static void note_call( unsigned int code, const void *args )
+ static void flush_batch( struct thread_state *state, BOOL deliver )
+ {
+     struct wmgl_batch_params params;
++    NTSTATUS status;
+ 
+     if (!state || !state->batch || !state->batch->used) return;
+     params.data = (UINT64)(ULONG_PTR)state->batch->data;
+     params.size = state->batch->used;
+     state->batch->used = 0;
+-    if (unix_call_dispatcher( unixlib, unix_wmgl_batch, &params ) == WMGL_STATUS_DEBUG_MESSAGES && deliver)
++    if (__builtin_expect( wmgl_pe_profiling, 0 ))
++    {
++        struct pe_profile *profile = &state->profile;
++        struct wmgl_pe_sample *sample = profile->active;
++        const BOOL sample_batch = !(++profile->batches % 64);
++        const LONGLONG start = (sample || sample_batch) ? profile_clock() : 0;
++        status = unix_call_dispatcher( unixlib, unix_wmgl_batch, &params );
++        if (start)
++        {
++            const LONGLONG elapsed = profile_clock() - start;
++            if (sample) sample->dispatch += elapsed;
++            if (sample_batch)
++            {
++                profile->batch_dispatch += elapsed;
++                profile->batch_bytes += params.size;
++                if (++profile->batch_samples == 32)
++                {
++                    DWORD error = GetLastError();
++                    fprintf( stderr, "cadmetalgl-pe-batch buffer=%llx seq=%u samples=32 bytes=%llu dispatch_ns=%llu\n",
++                             (unsigned long long)params.data, profile->batches,
++                             (unsigned long long)profile->batch_bytes,
++                             (unsigned long long)profile_ns( profile->batch_dispatch ) );
++                    profile->batch_samples = 0;
++                    profile->batch_dispatch = 0;
++                    profile->batch_bytes = 0;
++                    SetLastError( error );
++                }
++            }
++        }
++    }
++    else
++        status = unix_call_dispatcher( unixlib, unix_wmgl_batch, &params );
++    if (status == WMGL_STATUS_DEBUG_MESSAGES && deliver)
+         deliver_debug_messages();
+ }
+ 
+@@ -140,6 +235,8 @@ BOOL append_batch( struct thread_state *state, unsigned int code, const void *ar
+     if (record_size > BATCH_BYTES) return FALSE;
+     if (!state->batch && !(state->batch = calloc( 1, sizeof(*state->batch) ))) return FALSE;
+     if (state->batch->used + record_size > BATCH_BYTES) flush_batch( state, TRUE );
++    struct wmgl_pe_sample *sample = wmgl_pe_profiling ? state->profile.active : NULL;
++    const LONGLONG start = sample ? profile_clock() : 0;
+     at = state->batch->data + state->batch->used;
+     record.code = code;
+     record.size = (UINT)record_size;
+@@ -153,6 +250,7 @@ BOOL append_batch( struct thread_state *state, unsigned int code, const void *ar
+         memcpy( at + sizeof(record) + pointer_offset, &copy, sizeof(copy) );
+     }
+     state->batch->used += (UINT)record_size;
++    if (sample) sample->packing += profile_clock() - start;
+     return TRUE;
+ }
+ 
+@@ -202,7 +300,11 @@ NTSTATUS wmgl_unix_call( unsigned int code, void *args )
+     /* Batched calls run first, in order. */
+     flush_batch( TlsGetValue( tls_index ), TRUE );
+     note_call( code, args );
++    struct thread_state *state = wmgl_pe_profiling ? TlsGetValue( tls_index ) : NULL;
++    struct wmgl_pe_sample *sample = state ? state->profile.active : NULL;
++    const LONGLONG start = sample ? profile_clock() : 0;
+     status = unix_call_dispatcher( unixlib, code, args );
++    if (sample) sample->dispatch += profile_clock() - start;
+     if (status == WMGL_STATUS_DEBUG_MESSAGES)
+     {
+         deliver_debug_messages();
+@@ -414,6 +516,9 @@ BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, LPVOID reserved )
+     case DLL_PROCESS_ATTACH:
+         module = instance;
+         wmgl_log_max = getenv( "WINEMETALGL_WINE_DEBUG" ) ? 3 : 0;
++        wmgl_wgl_diagnostics = getenv( "SWV3_WMGL_DIAGNOSTICS" ) != NULL;
++        const char *profile = getenv( "CADMETALGL_PROFILE" );
++        wmgl_pe_profiling = profile && !strcmp( profile, "1" ) && QueryPerformanceFrequency( &profile_frequency );
+         if (getenv( "WINEMETALGL_BATCH" ) && !strcmp( getenv( "WINEMETALGL_BATCH" ), "0" )) batching = batching_allowed = FALSE;
+         const char *copy_vertex = getenv( "SWV3_WMGL_BATCH_VERTEX3FV" );
+         batch_vertex3fv = copy_vertex && !strcmp( copy_vertex, "1" );
+@@ -1039,12 +1144,26 @@ static const char *extensions_string(void)
+ 
+ const char *WINAPI wglGetExtensionsStringARB( HDC hdc )
+ {
+-    return extensions_string();
++    const char *result = extensions_string();
++    if (wmgl_wgl_diagnostics)
++    {
++        DWORD error = GetLastError();
++        fprintf( stderr, "cadmetalgl-wgl extensions-arb %s\n", result );
++        SetLastError( error );
++    }
++    return result;
+ }
+ 
+ const char *WINAPI wglGetExtensionsStringEXT(void)
+ {
+-    return extensions_string();
++    const char *result = extensions_string();
++    if (wmgl_wgl_diagnostics)
++    {
++        DWORD error = GetLastError();
++        fprintf( stderr, "cadmetalgl-wgl extensions-ext %s\n", result );
++        SetLastError( error );
++    }
++    return result;
+ }
+ 
+ /* --------------------------------------------------------- proc addresses */
+@@ -1147,7 +1266,20 @@ static BOOL context_has_any_extension( const char *names )
+     return FALSE;
+ }
+ 
+-PROC WINAPI wglGetProcAddress( LPCSTR name )
++/* EXT_gpu_shader4's entry points have identical GL 3.0 aliases. The
++ * desktop core commands can be used under either spelling. Legacy GLSL
++ * still has extension-specific features, so this does not add an extension
++ * string or expose these names on an OpenGL ES context. */
++static BOOL context_supports_promoted_command( const char *source )
++{
++    const GLubyte *version;
++
++    if (strcmp( source, "GL_EXT_gpu_shader4" )) return FALSE;
++    version = glGetString( GL_VERSION );
++    return version && version[0] >= '3' && version[0] <= '9' && version[1] == '.';
++}
++
++static PROC find_proc_address( LPCSTR name )
+ {
+     unsigned int lo = 0, hi = wmgl_proc_count, i;
+ 
+@@ -1174,7 +1306,8 @@ PROC WINAPI wglGetProcAddress( LPCSTR name )
+             /* Commands of a GL version (every context is the newest) always,
+              * extension commands when the context offers the extension. */
+             if (proc->source[0] >= '0' && proc->source[0] <= '9') return proc->proc;
+-            if (context_has_any_extension( proc->source )) return proc->proc;
++            if (context_supports_promoted_command( proc->source ) || context_has_any_extension( proc->source ))
++                return proc->proc;
+             WMGL_INFO( "wglGetProcAddress(%s): NULL, not offered (%s)\n", name, proc->source );
+             return NULL;
+         }
+@@ -1185,6 +1318,18 @@ PROC WINAPI wglGetProcAddress( LPCSTR name )
+     return NULL;
+ }
+ 
++PROC WINAPI wglGetProcAddress( LPCSTR name )
++{
++    PROC result = find_proc_address( name );
++    if (wmgl_wgl_diagnostics)
++    {
++        DWORD error = GetLastError();
++        fprintf( stderr, "cadmetalgl-wgl proc %s available=%d\n", name ? name : "(null)", result != NULL );
++        SetLastError( error );
++    }
++    return result;
++}
++
+ PROC WINAPI wglGetDefaultProcAddress( LPCSTR name )
+ {
+     return NULL;
+diff --git a/src/wine/pe/wmgl_pe.h b/src/wine/pe/wmgl_pe.h
+index c69f270..d5ecb61 100644
+--- a/src/wine/pe/wmgl_pe.h
++++ b/src/wine/pe/wmgl_pe.h
+@@ -67,6 +67,21 @@ BOOL wmgl_batch( unsigned int code, const void *args, size_t size, const void *d
+  * them all). FALSE: nothing is batched (the caller makes the call). */
+ BOOL wmgl_batch_last( unsigned int code, const void *args, size_t size );
+ BOOL wmgl_batch_vertex3fv( const GLfloat *v );
++struct wmgl_pe_sample
++{
++    LONGLONG start;
++    LONGLONG packing;
++    LONGLONG dispatch;
++    void *owner;
++};
++extern BOOL wmgl_pe_profiling;
++extern BOOL wmgl_wgl_diagnostics;
++void wmgl_pe_sample_start( struct wmgl_pe_sample *sample );
++void wmgl_pe_sample_end( struct wmgl_pe_sample *sample );
++static inline void wmgl_pe_sample_cleanup( struct wmgl_pe_sample *sample )
++{
++    if (__builtin_expect( sample->owner != NULL, 0 )) wmgl_pe_sample_end( sample );
++}
+ #define WMGL_CALL(name, args) wmgl_unix_call( unix_##name, (args) )
+ 
+ struct wmgl_proc
+diff --git a/src/wine/unix/unix_main.c b/src/wine/unix/unix_main.c
+index abc9648..51dda9f 100644
+--- a/src/wine/unix/unix_main.c
++++ b/src/wine/unix/unix_main.c
+@@ -6,6 +6,7 @@
+ 
+ #include <dlfcn.h>
+ #include <libgen.h>
++#include <time.h>
+ 
+ #include "wmgl_unix.h"
+ 
+@@ -14,6 +15,11 @@
+ 
+ struct wmgl_core wmgl;
+ static void *core_handle;
++static void (*batch_begin)(void), (*batch_end)(void);
++static BOOL batch_profiling;
++#ifdef _WIN64
++static int (*vertex_span)(const void *, size_t, size_t);
++#endif
+ /* What the PE side tells about the process (wmgl_unix_init), for the log. */
+ static char program[3 * 1024], host_version[256];
+ 
+@@ -69,6 +75,7 @@ static BOOL load_core(void)
+     LOAD(max_versions, "wmgl_max_versions");
+ #undef LOAD
+     *(void **)&wmgl.version = dlsym( handle, "wmgl_version" );
++    *(void **)&wmgl.surface_retain = dlsym( handle, "wmgl_surface_retain" );
+     *(void **)&wmgl.surface_set_output = dlsym( handle, "wmgl_surface_set_output" );
+     if (!dlsym( handle, "wmgl_log_write" ))
+         WMGL_ERR( "this WineMetalGL core is older than the module (it has no log): messages go to stderr\n" );
+@@ -90,6 +97,16 @@ static BOOL core_loaded;
+ static void load_core_once(void)
+ {
+     core_loaded = load_core();
++    if (!core_loaded) return;
++    *(void **)&batch_begin = wmgl_core_symbol( "wmgl_batch_begin" );
++    *(void **)&batch_end = wmgl_core_symbol( "wmgl_batch_end" );
++    const char *profile = getenv( "CADMETALGL_PROFILE" );
++    batch_profiling = profile && !strcmp( profile, "1" );
++#ifdef _WIN64
++    const char *enabled = getenv( "SWV3_WMGL_VERTEX_SPANS" );
++    if (enabled && !strcmp( enabled, "1" ))
++        *(void **)&vertex_span = wmgl_core_symbol( "wmgl_batch_vertex3fv_span" );
++#endif
+ }
+ 
+ extern NTSTATUS wmgl_unix_init_formats( void *args );
+@@ -158,33 +175,72 @@ NTSTATUS wmgl_after_call( void )
+ 
+ extern const unixlib_entry_t __wine_unix_call_funcs[];
+ 
++struct batch_profile
++{
++    unsigned int sequence, samples, spans;
++    size_t bytes, vertices, longest_span;
++    UINT64 elapsed, dispatch;
++    UINT64 calls[unix_wmgl_call_count], duration[unix_wmgl_call_count];
++};
++
++static __thread struct batch_profile batch_profile;
++
++static UINT64 profile_clock(void)
++{
++    return clock_gettime_nsec_np( CLOCK_UPTIME_RAW );
++}
++
++static inline void dispatch_record( const unixlib_entry_t *table, UINT code, void *args, struct batch_profile *profile )
++{
++    const UINT64 start = profile ? profile_clock() : 0;
++    table[code]( args );
++    if (profile)
++    {
++        const UINT64 elapsed = profile_clock() - start;
++        profile->dispatch += elapsed;
++        profile->duration[code] += elapsed;
++        ++profile->calls[code];
++    }
++}
++
++static void report_batch_profile( struct batch_profile *profile, UINT64 buffer )
++{
++    fprintf( stderr, "cadmetalgl-unix buffer=%llx seq=%u samples=%u bytes=%zu unix_ns=%llu execute_ns=%llu spans=%u vertices=%zu max_span=%zu\n",
++             (unsigned long long)buffer, profile->sequence, profile->samples, profile->bytes,
++             (unsigned long long)profile->elapsed, (unsigned long long)profile->dispatch,
++             profile->spans, profile->vertices, profile->longest_span );
++    const unsigned int first_gl = unix_wmgl_call_count - WMGL_CORE_PROC_COUNT;
++    for (unsigned int code = first_gl; code < unix_wmgl_call_count; ++code)
++        if (profile->calls[code])
++            fprintf( stderr, "cadmetalgl-op buffer=%llx seq=%u name=%s calls=%llu execute_ns=%llu\n",
++                     (unsigned long long)buffer, profile->sequence, wmgl_core_names[code - first_gl],
++                     (unsigned long long)profile->calls[code], (unsigned long long)profile->duration[code] );
++    const unsigned int sequence = profile->sequence;
++    memset( profile, 0, sizeof(*profile) );
++    profile->sequence = sequence;
++}
++
+ /* Runs a batch's records through `table`, in order; debug messages they
+  * queue are delivered after the batch. */
+ static NTSTATUS run_batch( const struct wmgl_batch_params *params, const unixlib_entry_t *table )
+ {
+-    static void (*batch_begin)(void), (*batch_end)(void);
+ #ifdef _WIN64
+-    static int (*vertex_span)(const void *, size_t, size_t);
+     const size_t vertex_base = sizeof(struct wmgl_batch_record) + sizeof(struct glVertex3fv_params);
+     const size_t vertex_stride = vertex_base + ((3 * sizeof(GLfloat) + 7) & ~(size_t)7);
+     const struct wmgl_batch_record vertex_header = {unix_glVertex3fv, vertex_stride};
+ #endif
+-    static BOOL looked_up;
+     const char *at = (const char *)(ULONG_PTR)params->data, *end = at + params->size;
+     struct wmgl_batch_record record;
+-
+-    /* The core's calls share one autorelease pool (older cores: one each). */
+-    if (!looked_up)
++    struct batch_profile *profile = NULL;
++    if (__builtin_expect( batch_profiling, 0 ))
+     {
+-        *(void **)&batch_begin = wmgl_core_symbol( "wmgl_batch_begin" );
+-        *(void **)&batch_end = wmgl_core_symbol( "wmgl_batch_end" );
+-#ifdef _WIN64
+-        const char *enabled = getenv( "SWV3_WMGL_VERTEX_SPANS" );
+-        if (enabled && !strcmp( enabled, "1" ))
+-            *(void **)&vertex_span = wmgl_core_symbol( "wmgl_batch_vertex3fv_span" );
+-#endif
+-        looked_up = TRUE;
++        /* Keep reporting I/O outside the paired PE/Unix dispatch sample. */
++        if (batch_profile.samples == 32) report_batch_profile( &batch_profile, params->data );
++        if (!(++batch_profile.sequence % 64)) profile = &batch_profile;
+     }
++    const UINT64 batch_start = profile ? profile_clock() : 0;
++
++    /* The core's calls share one autorelease pool (older cores: one each). */
+     if (batch_begin && batch_end) batch_begin();
+ 
+     while ((size_t)(end - at) >= sizeof(record))
+@@ -207,8 +263,19 @@ static NTSTATUS run_batch( const struct wmgl_batch_params *params, const unixlib
+                 next += vertex_stride;
+             }
+             const size_t count = (next - at) / vertex_stride;
++            const UINT64 span_start = profile && count >= 3 ? profile_clock() : 0;
+             if (count >= 3 && vertex_span( at + vertex_base, count, vertex_stride ))
+             {
++                if (profile)
++                {
++                    const UINT64 elapsed = profile_clock() - span_start;
++                    profile->dispatch += elapsed;
++                    profile->duration[record.code] += elapsed;
++                    profile->calls[record.code] += count;
++                    ++profile->spans;
++                    profile->vertices += count;
++                    if (count > profile->longest_span) profile->longest_span = count;
++                }
+                 at = next;
+                 continue;
+             }
+@@ -217,15 +284,21 @@ static NTSTATUS run_batch( const struct wmgl_batch_params *params, const unixlib
+             if (count)
+             {
+                 for (; at < next; at += vertex_stride)
+-                    table[record.code]( (void *)(at + sizeof(record)) );
++                    dispatch_record( table, record.code, (void *)(at + sizeof(record)), profile );
+                 continue;
+             }
+         }
+ #endif
+-        table[record.code]( (void *)(at + sizeof(record)) );
++        dispatch_record( table, record.code, (void *)(at + sizeof(record)), profile );
+         at += record.size;
+     }
+     if (batch_begin && batch_end) batch_end();
++    if (profile)
++    {
++        profile->elapsed += profile_clock() - batch_start;
++        profile->bytes += params->size;
++        ++profile->samples;
++    }
+     return wmgl_after_call();
+ }
+ 
+diff --git a/src/wine/unix/unix_wgl.c b/src/wine/unix/unix_wgl.c
+index 3a0be2c..b44872f 100644
+--- a/src/wine/unix/unix_wgl.c
++++ b/src/wine/unix/unix_wgl.c
+@@ -686,6 +686,7 @@ NTSTATUS wmgl_unix_swap_buffers( void *args )
+     struct wmgl_swap_buffers_params *params = args;
+     struct window *window;
+     void *surface;
++    BOOL retained;
+ 
+     params->ret = FALSE;
+     pthread_mutex_lock( &wgl_lock );
+@@ -703,12 +704,17 @@ NTSTATUS wmgl_unix_swap_buffers( void *args )
+     }
+     window_surface( &params->window );  /* follows the window */
+     window_resize( &params->window );
+-    surface = window->surface;  /* until the window is destroyed (wmgl_unix_forget_window) */
++    surface = window->surface;
++    /* Our current context keeps its draw surface alive. A detached swap
++     * must take its own reference before forget_window can drop the last one. */
++    retained = surface != current_draw && wmgl.surface_retain;
++    if (retained) wmgl.surface_retain( surface );
+     pthread_mutex_unlock( &wgl_lock );
+     /* A frame the core could not present (no drawable) is dropped, as a
+      * compositor would; SwapBuffers itself succeeds. Presenting may wait for
+      * a drawable: not under the lock. */
+     wmgl.surface_swap( surface );
++    if (retained) wmgl.surface_destroy( surface );
+     params->ret = TRUE;
+     return STATUS_SUCCESS;
+ done:
+diff --git a/src/wine/unix/wmgl_unix.h b/src/wine/unix/wmgl_unix.h
+index 772a5b5..d9480f4 100644
+--- a/src/wine/unix/wmgl_unix.h
++++ b/src/wine/unix/wmgl_unix.h
+@@ -29,6 +29,7 @@ struct wmgl_core
+     unsigned int (*get_pixel_formats)( struct wmgl_pixel_format *formats, unsigned int max, unsigned int *onscreen );
+     void *(*surface_create_window)( void *layer, int format, int width, int height );
+     void *(*surface_create_pbuffer)( int format, int width, int height );
++    void (*surface_retain)( void *surface );  /* NULL on older cores */
+     void (*surface_destroy)( void *surface );
+     void (*surface_flush)( void *surface, unsigned int flags, int width, int height, int interval );
+     int (*surface_swap)( void *surface );
+diff --git a/tools/gen/gl_gen.py b/tools/gen/gl_gen.py
+index 44dd1e4..98844f5 100644
+--- a/tools/gen/gl_gen.py
++++ b/tools/gen/gl_gen.py
+@@ -204,7 +204,7 @@ glDisableVertexAttribArray glClientActiveTexture glPushClientAttrib glPopClientA
+ glPixelStorei glGenTextures glDeleteTextures glAreTexturesResident glGenQueries glDeleteQueries glBindBuffer
+ glDeleteBuffers glGenBuffers glBufferData glBufferSubData glMapBuffer glUnmapBuffer glCreateProgram glCreateShader
+ glDeleteProgram glDeleteShader glAttachShader glBindAttribLocation glCompileShader glDetachShader glLinkProgram
+-glShaderSource glValidateProgram glFlush glFinish glNewList glEndList glMap1d glMap1f glMap2d glMap2f
++glShaderSource glValidateProgram glFlush glFinish glNewList glEndList
+ """.split())
+ 
+ # Commands whose implementation records itself: current attributes and
+@@ -213,7 +213,7 @@ glShaderSource glValidateProgram glFlush glFinish glNewList glEndList glMap1d gl
+ SELF_RECORDED = re.compile(
+     r"^gl(Begin$|End$|EdgeFlagv?$|ArrayElement|DrawArrays|DrawElements|DrawRangeElements|MultiDrawArrays|"
+     r"MultiDrawElements|Rect[dfis]v?|Color[34]|SecondaryColor3|Normal3|TexCoord[1-4]|MultiTexCoord[1-4]|"
+-    r"FogCoord[df]|Vertex[234]|VertexAttrib(I|L|P|4N)?[1-4]|Index[dfisu])")
++    r"FogCoord[df]|Vertex[234]|VertexAttrib(I|L|P|4N)?[1-4]|Index[dfisu]|Map[12][df]|Eval|PixelMap)")
+ 
+ # Commands allowed between glBegin and glEnd (GL 3.3 compatibility section 2.6.3).
+ ALLOWED_IN_BEGIN = re.compile(
+@@ -291,6 +291,10 @@ def list_recorder(cmd, info, api_name):
+     # (GL parameter names include "c": the closure's context is "wmgl_ctx".)
+     call = "wmgl::api::%s(wmgl_ctx%s)" % (api_name, "".join(", " + a for a in args))
+     inner = ("wmgl::list::UnpackScope scope(wmgl_ctx, %s.unpack); %s;" % (scope, call)) if scope else call + ";"
++    if not ALLOWED_IN_BEGIN.match(cmd):
++        inner = ("if (wmgl::api::insideBeginEnd(wmgl_ctx)) return wmgl_ctx.setError(GL_INVALID_OPERATION); " + inner)
++    if scope:
++        body.append(f"    if ({scope}.invalidSource) {{ wmgl::list::recordInvalidOperation(ctx); return false; }}")
+     # glCallList(s) inside a compiled glBegin add the called list's vertices there.
+     emits = ", true" if cmd in ("glCallList", "glCallLists") else ""
+     body.append("    return wmgl::list::record(ctx, [%s](wmgl::Context& wmgl_ctx) mutable { %s }%s);" % (
+@@ -380,7 +384,7 @@ def main():
+         out.write("// Display list recorders: each copies its arguments into a closure that\n")
+         out.write("// calls the implementation when the list executes (core/compat/display_list.h).\n\n")
+         out.write('#include <utility>\n#include <vector>\n\n#include "gl_api.gen.h"\n#include "gl_list.gen.h"\n')
+-        out.write('#include "core/compat/display_list.h"\n#include "core/context.h"\n\nnamespace wmgl::list {\n\n')
++        out.write('#include "core/compat/compat_api.h"\n#include "core/compat/display_list.h"\n#include "core/context.h"\n\nnamespace wmgl::list {\n\n')
+         for impl in sorted(recorders):
+             out.write(recorders[impl] + "\n")
+         out.write("}  // namespace wmgl::list\n")
+@@ -395,7 +399,8 @@ def main():
+ 
+     with open(os.path.join(args.out, "gl_entry.gen.cpp"), "w") as out:
+         out.write("// Generated by tools/gen/gl_gen.py. Do not edit.\n\n")
+-        out.write('#include "gl_api.gen.h"\n#include "gl_list.gen.h"\n#include "core/compat/immediate.h"\n')
++        out.write('#include "gl_api.gen.h"\n#include "gl_list.gen.h"\n#include "core/compat/display_list.h"\n'
++                  '#include "core/compat/immediate.h"\n')
+         out.write('#include "core/context.h"\n#include "core/proc_table.h"\n#include "core/stats.h"\n\nnamespace {\n\n')
+         for cmd in names:
+             impl = impl_of(cmd)
+@@ -425,6 +430,12 @@ def main():
+             out.write("    statsTimer.locked();\n")
+             out.write('    ctx->currentCommand = "%s";\n' % cmd)
+             if not ALLOWED_IN_BEGIN.match(impl) and not ALLOWED_IN_BEGIN.match(cmd):
++                # GL_COMPILE delays this error until replay. With
++                # COMPILE_AND_EXECUTE it must also be raised immediately.
++                if impl in recorders or (SELF_RECORDED.match(impl) and commands[impl]["version"] is not None and
++                                         commands[impl]["version"] <= (2, 1)):
++                    out.write("    if (__builtin_expect(ctx->listCompiler && ctx->listCompiler->inBegin, 0)) {\n"
++                              "        wmgl::list::recordInvalidOperation(*ctx);\n        return;\n    }\n")
+                 # Most commands are invalid between glBegin and glEnd.
+                 out.write("    if (__builtin_expect(ctx->immediate != nullptr, 0) && ctx->immediate->active) {\n")
+                 out.write("        ctx->setError(GL_INVALID_OPERATION);\n        return%s;\n    }\n" % (
+diff --git a/tools/gen/wine_gen.py b/tools/gen/wine_gen.py
+index 56fa830..b59988d 100644
+--- a/tools/gen/wine_gen.py
++++ b/tools/gen/wine_gen.py
+@@ -243,6 +243,8 @@ def main():
+             decl = ", ".join("%s %s" % (t, n) for t, n in params_of(cmd)) or "void"
+             init = ", ".join(".%s = %s" % (n, n) for _, n in params_of(cmd))
+             out.write("%s WINAPI %s(%s)\n{\n" % (ret, cmd, decl))
++            out.write("    struct wmgl_pe_sample sample __attribute__((cleanup(wmgl_pe_sample_cleanup))) = {0};\n"
++                      "    if (__builtin_expect(wmgl_pe_profiling, 0)) wmgl_pe_sample_start( &sample );\n")
+             out.write("    struct %s_params args = {%s};\n" % (cmd, (" " + init + " ") if init else ""))
+             if cmd == "glVertex3fv":
+                 out.write("    if (wmgl_batch_vertex3fv( v )) return;\n")
+@@ -283,6 +285,10 @@ def main():
+             out.write("    %score.p_%s(%s);\n" % ("params->ret = " if ret_of(cmd) != "void" else "", cmd, call))
+             if cmd == "glGetString":
+                 out.write("    if (getenv(\"SWV3_WMGL_DIAGNOSTICS\") && params->name >= 0x1f00 && params->name <= 0x1f02)\n        fprintf(stderr, \"swv3-gl string %#x=%s\\n\", params->name,\n                params->ret ? (const char *)params->ret : \"(null)\");\n")
++            if cmd == "glGetStringi":
++                out.write('    if (getenv("SWV3_WMGL_DIAGNOSTICS") && params->name == 0x1f03)\n'
++                          '        fprintf(stderr, "cadmetalgl-gl extension %u=%s\\n", params->index,\n'
++                          '                params->ret ? (const char *)params->ret : "(null)");\n')
+             if cmd == "glGetIntegerv":
+                 out.write("    if (getenv(\"SWV3_WMGL_DIAGNOSTICS\") && params->data &&\n        (params->pname == 0x821b || params->pname == 0x821c || params->pname == 0x821d || params->pname == 0x9126))\n        fprintf(stderr, \"swv3-gl int %#x=%d\\n\", params->pname, *params->data);\n")
+             if cmd in ("glCreateShader", "glCreateShaderObjectARB", "glCompileShader",
+diff --git a/src/core/api/evaluators.mm b/src/core/api/evaluators.mm
+new file mode 100644
+index 0000000..3f34f24
+--- /dev/null
++++ b/src/core/api/evaluators.mm
+@@ -0,0 +1,349 @@
++// OpenGL compatibility evaluators (4.6 section 21.1).
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstring>
++#include <limits>
++#include <new>
++#include <type_traits>
++
++#include "core/compat/compat_api.h"
++#include "core/compat/immediate.h"
++#include "core/context.h"
++#include "core/objects.h"
++#include "core/program.h"
++#include "gl_api.gen.h"
++
++namespace wmgl {
++
++GLdouble EvaluatorGrid::coordinate(int64_t i) const {
++    return std::lerp(first, last, static_cast<double>(i) / divisions);
++}
++
++namespace api {
++namespace {
++
++using Value = std::array<GLdouble, 4>;
++constexpr int types = EvaluatorState::kMapTypes;
++enum MapType { color, index, normal, tex1, tex2, tex3, tex4, vertex3, vertex4 };
++constexpr std::array<int, types> components = {4, 1, 3, 1, 2, 3, 4, 3, 4};
++constexpr std::array<Value, types> defaults = {{
++    {1, 1, 1, 1}, {1, 0, 0, 0}, {0, 0, 1, 1},
++    {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1},
++}};
++
++bool compatible(Context& ctx) {
++    if (ctx.isCompat()) return true;
++    ctx.setError(GL_INVALID_OPERATION);
++    return false;
++}
++
++const EvaluatorMap& getMap(const EvaluatorState& state, int map) {
++    static const EvaluatorMap initial;
++    return state.maps ? (*state.maps)[map] : initial;
++}
++
++void installMap(Context& ctx, int slot, const EvaluatorMap& map) {
++    if (insideBeginEnd(ctx) || ctx.state.activeTexture != 0) return ctx.setError(GL_INVALID_OPERATION);
++    auto& maps = ctx.state.fixed.evaluators.maps;
++    try {
++        auto updated = maps ? std::make_shared<EvaluatorState::Maps>(*maps) : std::make_shared<EvaluatorState::Maps>();
++        (*updated)[slot] = map;
++        maps = std::move(updated);
++    } catch (const std::bad_alloc&) {
++        ctx.setError(GL_OUT_OF_MEMORY);
++    }
++}
++
++template <typename T>
++void defineMap(Context& ctx, GLenum target, bool surface, EvaluatorMap map, GLint ustride, GLint vstride, const T* points) {
++    if (!compatible(ctx)) return;
++    const int slot = EvaluatorState::index(target);
++    if (slot < 0 || (slot >= types) != surface) return ctx.setError(GL_INVALID_ENUM);
++    const int count = components[slot % types];
++    if (map.uorder < 1 || map.uorder > EvaluatorState::kMaxOrder || map.u1 == map.u2 || ustride < count ||
++        (surface && (map.vorder < 1 || map.vorder > EvaluatorState::kMaxOrder || map.v1 == map.v2 || vstride < count)))
++        return ctx.setError(GL_INVALID_VALUE);
++    if (compat::listExecutes(ctx) && ctx.state.activeTexture != 0) return ctx.setError(GL_INVALID_OPERATION);
++    if (!points) return;
++    try {
++        auto copy = std::make_shared<std::vector<GLdouble>>();
++        copy->reserve(map.uorder * map.vorder * count);
++        for (int u = 0; u < map.uorder; ++u)
++            for (int v = 0; v < map.vorder; ++v) {
++                const T* point = points + static_cast<ptrdiff_t>(u) * ustride + static_cast<ptrdiff_t>(v) * vstride;
++                copy->insert(copy->end(), point, point + count);
++            }
++        map.points = std::move(copy);
++        compat::recordCommand(ctx, [slot, map](Context& c) { installMap(c, slot, map); });
++        if (compat::listExecutes(ctx)) installMap(ctx, slot, map);
++    } catch (const std::bad_alloc&) {
++        ctx.setError(GL_OUT_OF_MEMORY);
++    }
++}
++
++template <typename T>
++void queryMap(Context& ctx, GLenum target, GLenum query, size_t bytes, T* out) {
++    if (!compatible(ctx)) return;
++    const int slot = EvaluatorState::index(target);
++    if (slot < 0) return ctx.setError(GL_INVALID_ENUM);
++    const EvaluatorMap& map = getMap(ctx.state.fixed.evaluators, slot);
++    const bool surface = slot >= types;
++    const Value order = {static_cast<double>(map.uorder), static_cast<double>(map.vorder)};
++    const Value domain = {map.u1, map.u2, map.v1, map.v2};
++    const GLdouble* values;
++    size_t count;
++    switch (query) {
++    case GL_ORDER: values = order.data(); count = surface ? 2 : 1; break;
++    case GL_DOMAIN: values = domain.data(); count = surface ? 4 : 2; break;
++    case GL_COEFF:
++        values = map.points ? map.points->data() : defaults[slot % types].data();
++        count = map.uorder * map.vorder * components[slot % types];
++        break;
++    default: return ctx.setError(GL_INVALID_ENUM);
++    }
++    if (count * sizeof(T) > bytes) return ctx.setError(GL_INVALID_OPERATION);
++    if (!out) return;
++    std::transform(values, values + count, out, [](double value) -> T {
++        if constexpr (std::is_same_v<T, GLint>) {
++            if (std::isnan(value)) return 0;
++            value = std::clamp(std::round(value), static_cast<double>(std::numeric_limits<GLint>::min()),
++                               static_cast<double>(std::numeric_limits<GLint>::max()));
++        }
++        return static_cast<T>(value);
++    });
++}
++
++template <typename T>
++void queryBounded(Context& ctx, GLenum target, GLenum query, GLsizei bytes, T* out) {
++    if (bytes < 0) return ctx.setError(GL_INVALID_VALUE);
++    queryMap(ctx, target, query, static_cast<size_t>(bytes), out);
++}
++
++// De Casteljau evaluation uses at most eight coefficients along either axis.
++// With axis derivatives requested, the two penultimate points give the tangent.
++Value evaluateCurve(std::array<Value, EvaluatorState::kMaxOrder> coefficients, int n, int count, double t,
++                    Value* derivative = nullptr) {
++    for (int width = n - 1; width > 0; --width) {
++        if (width == 1 && derivative)
++            for (int k = 0; k < count; ++k)
++                (*derivative)[k] = (n - 1) * (coefficients[1][k] - coefficients[0][k]);
++        for (int i = 0; i < width; ++i)
++            for (int k = 0; k < count; ++k)
++                coefficients[i][k] = std::lerp(coefficients[i][k], coefficients[i + 1][k], t);
++    }
++    return coefficients[0];
++}
++
++Value evaluate(const EvaluatorMap& map, int kind, double u, double v, Value* du = nullptr, Value* dv = nullptr) {
++    if (!map.points) return defaults[kind];
++    const int count = components[kind];
++    const double s = (u - map.u1) / (map.u2 - map.u1);
++    const double t = (v - map.v1) / (map.v2 - map.v1);
++    std::array<Value, EvaluatorState::kMaxOrder> columns{}, vDerivatives{};
++    for (int i = 0; i < map.uorder; ++i) {
++        std::array<Value, EvaluatorState::kMaxOrder> row{};
++        for (int j = 0; j < map.vorder; ++j) {
++            row[j][3] = 1;
++            std::copy_n(map.points->data() + (i * map.vorder + j) * count, count, row[j].begin());
++        }
++        columns[i] = evaluateCurve(row, map.vorder, count, t, dv ? &vDerivatives[i] : nullptr);
++    }
++    if (dv) *dv = evaluateCurve(vDerivatives, map.uorder, count, s);
++    return evaluateCurve(columns, map.uorder, count, s, du);
++}
++
++Value surfaceNormal(const Context& ctx, const Value& position, Value u, Value v, bool rational) {
++    if (rational) {
++        const double w = position[3];
++        if (w == 0) return {};
++        for (int k = 0; k < 3; ++k) {
++            const double projected = position[k] / w;
++            u[k] = (u[k] - projected * u[3]) / w;
++            v[k] = (v[k] - projected * v[3]) / w;
++        }
++    }
++    Value n = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0], 1};
++    const int vertex = static_cast<int>(shader::Stage::Vertex);
++    const Program* program = ctx.state.program.get();
++    if (!program && ctx.state.programPipeline) program = ctx.state.programPipeline->stages[vertex].get();
++    if (!(program && program->linked && program->linked->link.stages[vertex].present)) {
++        const double length = std::hypot(n[0], n[1], n[2]);
++        if (length != 0)
++            for (int k = 0; k < 3; ++k) n[k] /= length;
++    }
++    return n;
++}
++
++ImmediateBatch::Value vertexBits(const Value& value) {
++    const std::array<GLfloat, 4> converted = {static_cast<float>(value[0]), static_cast<float>(value[1]),
++                                              static_cast<float>(value[2]), static_cast<float>(value[3])};
++    ImmediateBatch::Value result;
++    std::memcpy(result.data(), converted.data(), sizeof(result));
++    return result;
++}
++
++void evaluateVertex(Context& ctx, bool surface, double u, double v) {
++    if (!insideBeginEnd(ctx)) return;
++    const auto& state = ctx.state.fixed.evaluators;
++    const int base = surface ? types : 0;
++    const auto enabled = [&](int type) { return state.enabled & (1u << (base + type)); };
++    const int positionType = enabled(vertex4) ? vertex4 : vertex3;
++    if (!enabled(positionType)) return;
++
++    Value du{}, dv{};
++    const bool autoNormal = surface && state.autoNormal;
++    const Value position = evaluate(getMap(state, base + positionType), positionType, u, v,
++                                    autoNormal ? &du : nullptr, autoNormal ? &dv : nullptr);
++    auto& batch = ctx.immediate->batch;
++    struct Previous { int slot; ImmediateBatch::Value value; GLenum type; };
++    std::array<Previous, 3> previous;
++    size_t used = 0;
++    const auto attribute = [&](int slot, const Value& value) {
++        previous[used++] = {slot, batch.current[slot], batch.types[slot]};
++        batch.set(slot, vertexBits(value), GL_FLOAT);
++    };
++    if (enabled(color)) attribute(kConvColor, evaluate(getMap(state, base + color), color, u, v));
++    if (autoNormal) {
++        attribute(kConvNormal, surfaceNormal(ctx, position, du, dv, positionType == vertex4));
++    } else if (enabled(normal)) {
++        attribute(kConvNormal, evaluate(getMap(state, base + normal), normal, u, v));
++    }
++    for (int tex = tex4; tex >= tex1; --tex)
++        if (enabled(tex)) {
++            attribute(kConvTexCoord0, evaluate(getMap(state, base + tex), tex, u, v));
++            break;
++        }
++    batch.vertex(vertexBits(position));
++    for (size_t i = 0; i < used; ++i) batch.set(previous[i].slot, previous[i].value, previous[i].type);
++}
++
++void evalCoord(Context& ctx, bool surface, double u, double v) {
++    if (!compatible(ctx)) return;
++    compat::recordCommand(ctx, [=](Context& c) { evaluateVertex(c, surface, u, v); }, true);
++    if (compat::listExecutes(ctx)) evaluateVertex(ctx, surface, u, v);
++}
++
++void evalPoint(Context& ctx, bool surface, GLint i, GLint j) {
++    if (!compatible(ctx)) return;
++    const auto at = [=](Context& c) {
++        const auto& state = c.state.fixed.evaluators;
++        evaluateVertex(c, surface, (surface ? state.grid2u : state.grid1).coordinate(i),
++                       surface ? state.grid2v.coordinate(j) : 0);
++    };
++    compat::recordCommand(ctx, at, true);
++    if (compat::listExecutes(ctx)) at(ctx);
++}
++
++// A mesh is recorded as one evaluator command. Its internal Begin/End pairs
++// run once, even when the list is built with COMPILE_AND_EXECUTE.
++struct PauseList {
++    explicit PauseList(Context& c) : ctx(c), saved(std::move(c.listCompiler)) {}
++    ~PauseList() { ctx.listCompiler = std::move(saved); }
++    Context& ctx;
++    std::unique_ptr<ListCompiler> saved;
++};
++
++}  // namespace
++
++void Map1d(Context& ctx, GLenum target, GLdouble a, GLdouble b, GLint stride, GLint order, const GLdouble* p) {
++    defineMap(ctx, target, false, {a, b, 0, 1, order, 1, {}}, stride, 0, p);
++}
++void Map1f(Context& ctx, GLenum target, GLfloat a, GLfloat b, GLint stride, GLint order, const GLfloat* p) {
++    defineMap(ctx, target, false, {a, b, 0, 1, order, 1, {}}, stride, 0, p);
++}
++void Map2d(Context& ctx, GLenum target, GLdouble a, GLdouble b, GLint us, GLint uo,
++           GLdouble c, GLdouble d, GLint vs, GLint vo, const GLdouble* p) {
++    defineMap(ctx, target, true, {a, b, c, d, uo, vo, {}}, us, vs, p);
++}
++void Map2f(Context& ctx, GLenum target, GLfloat a, GLfloat b, GLint us, GLint uo,
++           GLfloat c, GLfloat d, GLint vs, GLint vo, const GLfloat* p) {
++    defineMap(ctx, target, true, {a, b, c, d, uo, vo, {}}, us, vs, p);
++}
++
++void GetMapdv(Context& ctx, GLenum target, GLenum query, GLdouble* value) { queryMap(ctx, target, query, SIZE_MAX, value); }
++void GetMapfv(Context& ctx, GLenum target, GLenum query, GLfloat* value) { queryMap(ctx, target, query, SIZE_MAX, value); }
++void GetMapiv(Context& ctx, GLenum target, GLenum query, GLint* value) { queryMap(ctx, target, query, SIZE_MAX, value); }
++void GetnMapdv(Context& ctx, GLenum target, GLenum query, GLsizei size, GLdouble* value) { queryBounded(ctx, target, query, size, value); }
++void GetnMapfv(Context& ctx, GLenum target, GLenum query, GLsizei size, GLfloat* value) { queryBounded(ctx, target, query, size, value); }
++void GetnMapiv(Context& ctx, GLenum target, GLenum query, GLsizei size, GLint* value) { queryBounded(ctx, target, query, size, value); }
++
++void MapGrid1d(Context& ctx, GLint n, GLdouble a, GLdouble b) {
++    if (!compatible(ctx)) return;
++    if (insideBeginEnd(ctx)) return ctx.setError(GL_INVALID_OPERATION);
++    if (n <= 0) return ctx.setError(GL_INVALID_VALUE);
++    ctx.state.fixed.evaluators.grid1 = {n, a, b};
++}
++void MapGrid1f(Context& ctx, GLint n, GLfloat a, GLfloat b) { MapGrid1d(ctx, n, a, b); }
++
++void MapGrid2d(Context& ctx, GLint un, GLdouble a, GLdouble b, GLint vn, GLdouble c, GLdouble d) {
++    if (!compatible(ctx)) return;
++    if (insideBeginEnd(ctx)) return ctx.setError(GL_INVALID_OPERATION);
++    if (un <= 0 || vn <= 0) return ctx.setError(GL_INVALID_VALUE);
++    auto& state = ctx.state.fixed.evaluators;
++    state.grid2u = {un, a, b};
++    state.grid2v = {vn, c, d};
++}
++void MapGrid2f(Context& ctx, GLint un, GLfloat a, GLfloat b, GLint vn, GLfloat c, GLfloat d) {
++    MapGrid2d(ctx, un, a, b, vn, c, d);
++}
++
++void EvalCoord1d(Context& ctx, GLdouble u) { evalCoord(ctx, false, u, 0); }
++void EvalCoord1f(Context& ctx, GLfloat u) { evalCoord(ctx, false, u, 0); }
++void EvalCoord1dv(Context& ctx, const GLdouble* u) { if (u) EvalCoord1d(ctx, u[0]); }
++void EvalCoord1fv(Context& ctx, const GLfloat* u) { if (u) EvalCoord1f(ctx, u[0]); }
++void EvalCoord2d(Context& ctx, GLdouble u, GLdouble v) { evalCoord(ctx, true, u, v); }
++void EvalCoord2f(Context& ctx, GLfloat u, GLfloat v) { evalCoord(ctx, true, u, v); }
++void EvalCoord2dv(Context& ctx, const GLdouble* uv) { if (uv) EvalCoord2d(ctx, uv[0], uv[1]); }
++void EvalCoord2fv(Context& ctx, const GLfloat* uv) { if (uv) EvalCoord2f(ctx, uv[0], uv[1]); }
++void EvalPoint1(Context& ctx, GLint i) { evalPoint(ctx, false, i, 0); }
++void EvalPoint2(Context& ctx, GLint i, GLint j) { evalPoint(ctx, true, i, j); }
++
++void EvalMesh1(Context& ctx, GLenum mode, GLint first, GLint last) {
++    if (!compatible(ctx)) return;
++    if (insideBeginEnd(ctx)) return ctx.setError(GL_INVALID_OPERATION);
++    if (mode != GL_POINT && mode != GL_LINE) return ctx.setError(GL_INVALID_ENUM);
++    compat::recordCommand(ctx, [=](Context& c) { EvalMesh1(c, mode, first, last); });
++    if (!compat::listExecutes(ctx)) return;
++    const auto& state = ctx.state.fixed.evaluators;
++    if (first > last || !(state.enabled & ((1u << vertex3) | (1u << vertex4)))) return;
++    PauseList pause(ctx);
++    Begin(ctx, mode == GL_POINT ? GL_POINTS : GL_LINE_STRIP);
++    for (int64_t i = first; i <= last; ++i) evaluateVertex(ctx, false, state.grid1.coordinate(i), 0);
++    End(ctx);
++}
++
++void EvalMesh2(Context& ctx, GLenum mode, GLint firstU, GLint lastU, GLint firstV, GLint lastV) {
++    if (!compatible(ctx)) return;
++    if (insideBeginEnd(ctx)) return ctx.setError(GL_INVALID_OPERATION);
++    if (mode != GL_POINT && mode != GL_LINE && mode != GL_FILL) return ctx.setError(GL_INVALID_ENUM);
++    compat::recordCommand(ctx, [=](Context& c) { EvalMesh2(c, mode, firstU, lastU, firstV, lastV); });
++    if (!compat::listExecutes(ctx)) return;
++    const auto& state = ctx.state.fixed.evaluators;
++    if (firstU > lastU || firstV > lastV ||
++        !(state.enabled & ((1u << (types + vertex3)) | (1u << (types + vertex4))))) return;
++    const auto at = [&](int64_t i, int64_t j) {
++        evaluateVertex(ctx, true, state.grid2u.coordinate(i), state.grid2v.coordinate(j));
++    };
++    PauseList pause(ctx);
++    if (mode == GL_POINT) Begin(ctx, GL_POINTS);
++    for (int64_t j = firstV; j <= lastV; ++j) {
++        if (mode == GL_FILL && j == lastV) break;
++        if (mode != GL_POINT) Begin(ctx, mode == GL_FILL ? GL_QUAD_STRIP : GL_LINE_STRIP);
++        for (int64_t i = firstU; i <= lastU; ++i) {
++            at(i, j);
++            if (mode == GL_FILL) at(i, j + 1);
++        }
++        if (mode != GL_POINT) End(ctx);
++    }
++    if (mode == GL_POINT) End(ctx);
++    if (mode == GL_LINE)
++        for (int64_t i = firstU; i <= lastU; ++i) {
++            Begin(ctx, GL_LINE_STRIP);
++            for (int64_t j = firstV; j <= lastV; ++j) at(i, j);
++            End(ctx);
++        }
++}
++
++}  // namespace api
++}  // namespace wmgl
+diff --git a/src/core/api/pixel_maps.mm b/src/core/api/pixel_maps.mm
+new file mode 100644
+index 0000000..bc137eb
+--- /dev/null
++++ b/src/core/api/pixel_maps.mm
+@@ -0,0 +1,154 @@
++// Compatibility pixel-table state and its client/PBO transfer rules.
++#include <algorithm>
++#include <bit>
++#include <cmath>
++#include <cstring>
++#include <limits>
++#include <new>
++#include <type_traits>
++
++#include "core/compat/compat_api.h"
++#include "core/compat/immediate.h"
++#include "core/context.h"
++#include "core/format/pixel_transfer.h"
++#include "core/objects.h"
++#include "gl_api.gen.h"
++
++namespace wmgl {
++
++void FixedState::setPixelMapTransfer(PixelStoreParams& params) const {
++    params.mapColor = mapColor;
++    params.mapStencil = mapStencil;
++    if (!pixelMaps) return;
++    if (mapColor)
++        for (int c = 0; c < 4; ++c)
++            if (const auto& map = (*pixelMaps)[GL_PIXEL_MAP_R_TO_R - GL_PIXEL_MAP_I_TO_I + c])
++                params.colorMaps[c] = *map;
++    if (mapStencil)
++        if (const auto& map = (*pixelMaps)[GL_PIXEL_MAP_S_TO_S - GL_PIXEL_MAP_I_TO_I])
++            params.stencilMap = *map;
++}
++
++namespace api {
++namespace {
++
++using Table = std::vector<double>;
++
++bool validMap(GLenum map) { return map >= GL_PIXEL_MAP_I_TO_I && map <= GL_PIXEL_MAP_A_TO_A; }
++
++bool validateTarget(Context& ctx, GLenum map) {
++    if (!ctx.isCompat() || insideBeginEnd(ctx)) {
++        ctx.setError(GL_INVALID_OPERATION);
++        return false;
++    }
++    if (!validMap(map)) {
++        ctx.setError(GL_INVALID_ENUM);
++        return false;
++    }
++    return true;
++}
++
++uint8_t* pixelBufferRange(Context& ctx, Buffer& buffer, const void* pointer, size_t alignment, size_t size, bool writing) {
++    const auto offset = reinterpret_cast<uintptr_t>(pointer);
++    if (buffer.mappedNonPersistent() || !buffer.mtl || offset % alignment ||
++        !buffer.containsByteRange(offset, size)) {
++        ctx.setError(GL_INVALID_OPERATION);
++        return nullptr;
++    }
++    const auto serial = writing ? buffer.lastUseSerial : buffer.lastWriteSerial;
++    if (serial) ctx.stream().waitFor(serial);
++    return buffer.contents() + offset;
++}
++
++void installTable(Context& ctx, GLenum map, const std::shared_ptr<const Table>& table) {
++    if (!validateTarget(ctx, map)) return;
++    auto& current = ctx.state.fixed.pixelMaps;
++    try {
++        auto updated = current ? std::make_shared<FixedState::PixelMaps>(*current) : std::make_shared<FixedState::PixelMaps>();
++        (*updated)[map - GL_PIXEL_MAP_I_TO_I] = table;
++        current = std::move(updated);
++    } catch (const std::bad_alloc&) {
++        ctx.setError(GL_OUT_OF_MEMORY);
++    }
++}
++
++template <typename T>
++void defineTable(Context& ctx, GLenum map, GLsizei size, const T* values) {
++    if (!validateTarget(ctx, map)) return;
++    if (size < 1 || size > FixedState::kMaxPixelMapTable ||
++        (map <= GL_PIXEL_MAP_I_TO_A && !std::has_single_bit(static_cast<unsigned int>(size))))
++        return ctx.setError(GL_INVALID_VALUE);
++
++    const uint8_t* source = reinterpret_cast<const uint8_t*>(values);
++    if (Buffer* buffer = ctx.state.pixelUnpackBuffer.get()) {
++        source = pixelBufferRange(ctx, *buffer, values, sizeof(T), static_cast<size_t>(size) * sizeof(T), false);
++    }
++    if (!source) return;
++    try {
++        auto table = std::make_shared<Table>(size);
++        for (GLsizei i = 0; i < size; ++i) {
++            T entry;
++            std::memcpy(&entry, source + static_cast<size_t>(i) * sizeof(T), sizeof(T));
++            double value = entry;
++            if (map >= GL_PIXEL_MAP_I_TO_R) {
++                if constexpr (std::is_integral_v<T>) value /= std::numeric_limits<T>::max();
++                value = std::clamp(value, 0.0, 1.0);
++            } else if (map == GL_PIXEL_MAP_S_TO_S) {
++                value = std::round(value);
++            }
++            (*table)[i] = value;
++        }
++        compat::recordCommand(ctx, [map, table](Context& c) { installTable(c, map, table); });
++        if (compat::listExecutes(ctx)) installTable(ctx, map, table);
++    } catch (const std::bad_alloc&) {
++        ctx.setError(GL_OUT_OF_MEMORY);
++    }
++}
++
++template <typename T>
++void readTable(Context& ctx, GLenum map, size_t bound, T* values) {
++    if (!validateTarget(ctx, map)) return;
++    const auto* tables = ctx.state.fixed.pixelMaps.get();
++    const auto* table = tables ? (*tables)[map - GL_PIXEL_MAP_I_TO_I].get() : nullptr;
++    const size_t size = table ? table->size() : 1;
++    const size_t bytes = size * sizeof(T);
++    if (bytes > bound) return ctx.setError(GL_INVALID_OPERATION);
++
++    Buffer* buffer = ctx.state.pixelPackBuffer.get();
++    uint8_t* dest = reinterpret_cast<uint8_t*>(values);
++    if (buffer) dest = pixelBufferRange(ctx, *buffer, values, sizeof(T), bytes, true);
++    if (!dest) return;
++    for (size_t i = 0; i < size; ++i) {
++        double value = table ? (*table)[i] : 0;
++        if constexpr (std::is_integral_v<T>) {
++            constexpr double max = std::numeric_limits<T>::max();
++            if (std::isnan(value)) value = 0;
++            if (map >= GL_PIXEL_MAP_I_TO_R) value *= max;
++            value = std::round(std::clamp(value, 0.0, max));
++        }
++        const T result = static_cast<T>(value);
++        std::memcpy(dest + i * sizeof(T), &result, sizeof(T));
++    }
++    if (buffer) buffer->modifiedOutsideShadow();
++}
++
++template <typename T>
++void readBounded(Context& ctx, GLenum map, GLsizei bufSize, T* values) {
++    if (bufSize < 0) return ctx.setError(GL_INVALID_VALUE);
++    readTable(ctx, map, static_cast<size_t>(bufSize), values);
++}
++
++}  // namespace
++
++void PixelMapfv(Context& ctx, GLenum map, GLsizei size, const GLfloat* values) { defineTable(ctx, map, size, values); }
++void PixelMapuiv(Context& ctx, GLenum map, GLsizei size, const GLuint* values) { defineTable(ctx, map, size, values); }
++void PixelMapusv(Context& ctx, GLenum map, GLsizei size, const GLushort* values) { defineTable(ctx, map, size, values); }
++void GetPixelMapfv(Context& ctx, GLenum map, GLfloat* values) { readTable(ctx, map, SIZE_MAX, values); }
++void GetPixelMapuiv(Context& ctx, GLenum map, GLuint* values) { readTable(ctx, map, SIZE_MAX, values); }
++void GetPixelMapusv(Context& ctx, GLenum map, GLushort* values) { readTable(ctx, map, SIZE_MAX, values); }
++void GetnPixelMapfv(Context& ctx, GLenum map, GLsizei size, GLfloat* values) { readBounded(ctx, map, size, values); }
++void GetnPixelMapuiv(Context& ctx, GLenum map, GLsizei size, GLuint* values) { readBounded(ctx, map, size, values); }
++void GetnPixelMapusv(Context& ctx, GLenum map, GLsizei size, GLushort* values) { readBounded(ctx, map, size, values); }
++
++}  // namespace api
++}  // namespace wmgl
+diff --git a/src/core/compat/evaluators.h b/src/core/compat/evaluators.h
+new file mode 100644
+index 0000000..833dc6e
+--- /dev/null
++++ b/src/core/compat/evaluators.h
+@@ -0,0 +1,40 @@
++#pragma once
++
++#include <array>
++#include <memory>
++#include <vector>
++
++#include "core/gl/types.h"
++
++namespace wmgl {
++
++struct EvaluatorMap {
++    GLdouble u1 = 0, u2 = 1, v1 = 0, v2 = 1;
++    GLint uorder = 1, vorder = 1;
++    // u major, v minor, components contiguous.
++    std::shared_ptr<const std::vector<GLdouble>> points;
++};
++
++struct EvaluatorGrid {
++    GLint divisions = 1;
++    GLdouble first = 0, last = 1;
++    GLdouble coordinate(int64_t i) const;
++};
++
++struct EvaluatorState {
++    static constexpr int kMaxOrder = 8;
++    static constexpr int kMapTypes = 9;
++    using Maps = std::array<EvaluatorMap, kMapTypes * 2>;
++    std::shared_ptr<const Maps> maps;
++    uint32_t enabled = 0;
++    bool autoNormal = false;
++    EvaluatorGrid grid1, grid2u, grid2v;
++
++    static constexpr int index(GLenum target) {
++        if (target >= GL_MAP1_COLOR_4 && target <= GL_MAP1_VERTEX_4) return target - GL_MAP1_COLOR_4;
++        if (target >= GL_MAP2_COLOR_4 && target <= GL_MAP2_VERTEX_4) return target - GL_MAP2_COLOR_4 + kMapTypes;
++        return -1;
++    }
++};
++
++}  // namespace wmgl

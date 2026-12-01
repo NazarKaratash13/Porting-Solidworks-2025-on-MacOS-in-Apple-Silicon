@@ -1,0 +1,100 @@
+{
+  "hardware": "Apple M4, 16 GB unified memory",
+  "application": "SOLIDWORKS 2025 SP05",
+  "wine": "11.22-150-g4baf68bd767",
+  "cadmetalgl_base": "b71b1cb1540e6af5850d6b0a18897342459b296c",
+  "historical_control": {
+    "physical_footprint_gib": {
+      "peak": 4.8,
+      "after_close_idle": 4.3,
+      "reopened": 4.5
+    },
+    "scenario": {
+      "assembly": "MyCNC",
+      "occurrences": 733,
+      "quality": 106,
+      "image_quality_application": "staged",
+      "parallel_stl_workers": 1,
+      "viewport_pixels": [
+        3606,
+        2158
+      ]
+    }
+  },
+  "staged_wgl_matrix": {
+    "detach-only": {
+      "application_seconds": 165.106,
+      "peak_physical_footprint_gib": 4.9,
+      "shaded_quality": 106,
+      "occurrences": 733,
+      "window_pixels": [
+        3606,
+        2158
+      ],
+      "close_reopen_verified": true,
+      "sync_wheel_started": 38,
+      "sync_orbit_completed": 39,
+      "cad_exit": "0x00000003",
+      "server_natural_exit": 0
+    },
+    "unpatched": {
+      "application_seconds": 136.868,
+      "peak_physical_footprint_gib": 4.9,
+      "shaded_quality": 106,
+      "occurrences": 733,
+      "window_pixels": [
+        3606,
+        2158
+      ],
+      "close_reopen_verified": true,
+      "sync_wheel_started": 40,
+      "sync_orbit_completed": 43,
+      "cad_exit": "0x00000003",
+      "server_natural_exit": 0
+    },
+    "share-only": {
+      "application_seconds": 128.629,
+      "peak_physical_footprint_gib": 4.7,
+      "shaded_quality": 106,
+      "occurrences": 733,
+      "window_pixels": [
+        3606,
+        2158
+      ],
+      "close_reopen_verified": true,
+      "sync_wheel_started": 39,
+      "sync_orbit_completed": 37,
+      "cad_exit": null,
+      "server_natural_exit": null
+    },
+    "combined": {
+      "application_seconds": 131.121,
+      "peak_physical_footprint_gib": 4.7,
+      "shaded_quality": 106,
+      "occurrences": 733,
+      "window_pixels": [
+        3606,
+        2158
+      ],
+      "close_reopen_verified": true,
+      "sync_wheel_started": 42,
+      "sync_orbit_completed": 45,
+      "cad_exit": "0x00000003",
+      "server_natural_exit": 0
+    }
+  },
+  "standard_parallel_application": {
+    "frame": [
+      3606,
+      2158
+    ],
+    "full_detail": true,
+    "tessellation": 106,
+    "slider": [
+      80,
+      176
+    ],
+    "apply_seconds": 210.595,
+    "footprint_peak_gib": 10.7
+  }
+}

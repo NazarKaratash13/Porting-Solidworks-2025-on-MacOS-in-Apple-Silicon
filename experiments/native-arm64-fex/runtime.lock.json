@@ -1,0 +1,10 @@
+{
+  "metalsharp_wine": {
+    "repository": "https://github.com/metalsharp/MetalSharp-Wine",
+    "release": "v11.0",
+    "commit": "32793891a757ba9a3892f48a47f3bd5fb79a6f47",
+    "wine": "wine-11.22-150-g4baf68bd767",
+    "tar_sha256": "264322e0a5e3158d332d413f9535d1312c7055f91adfb1ce17c711ae7782e195",
+    "signed_zip_sha256": "5e826677c423d95484dc03174d68581cba36dac8cfa79ec9f4234503476752b5"
+  }
+}

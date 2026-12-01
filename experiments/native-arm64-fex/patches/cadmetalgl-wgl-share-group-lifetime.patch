@@ -1,0 +1,78 @@
+--- a/src/wine/unix/unix_wgl.c
++++ b/src/wine/unix/unix_wgl.c
+@@ -6,8 +6,8 @@
+  *   of its DCs: a core window surface on the layer unix_window.m provides.
+  *   The PE side describes the window on every make-current and swap
+  *   (wmgl_window_placement); a new size resizes the surface.
+- * - Every context shares objects with a hidden root context, so
+- *   wglShareLists always succeeds (as win32u arranges for its drivers).
++ * - Live contexts share one object group, so wglShareLists works as before.
++ *   Destroying the last live context releases the group and its resources.
+  * - Handles are small numbers, valid for 32-bit callers too. */
+
+ #include "wmgl_unix.h"
+@@ -68,7 +68,6 @@
+ static pthread_mutex_t wgl_lock = PTHREAD_MUTEX_INITIALIZER;
+ static struct wmgl_pixel_format *formats;
+ static unsigned int format_count, onscreen_count;
+-static void *root_context;
+ static void *metal_device;
+
+ /* Allocated one by one, so they stay put while the table grows. */
+@@ -479,12 +478,12 @@
+         params->error = ERROR_INVALID_OPERATION;
+         goto done;
+     }
+-    if (!root_context) root_context = wmgl.context_create( format, NULL, NULL, &error );
+-    share_core = share ? share->core : root_context;
+-    if (!share_core || !(core = wmgl.context_create( format, share_core, attribs, &error )))
+-    {
+-        WMGL_WARN( "wglCreateContext(dc %#llx, pixel format %d): the core refused (error %d%s)\n",
+-                   (unsigned long long)params->hdc, format, error, share_core ? "" : ", no root context" );
++    for (i = 0; !share && i < context_count; i++) share = contexts[i];
++    share_core = share ? share->core : NULL;
++    if (!(core = wmgl.context_create( format, share_core, attribs, &error )))
++    {
++        WMGL_WARN( "wglCreateContext(dc %#llx, pixel format %d): the core refused (error %d)\n",
++                   (unsigned long long)params->hdc, format, error );
+         params->error = error == 1 ? ERROR_INVALID_VERSION_ARB : error == 2 ? ERROR_INVALID_PROFILE_ARB
+                                                                             : ERROR_INVALID_PARAMETER;
+         goto done;
+@@ -519,7 +518,7 @@
+ NTSTATUS wmgl_unix_delete_context( void *args )
+ {
+     struct wmgl_delete_context_params *params = args;
+-    struct context *context;
++    struct context *context, *deleted = NULL;
+
+     pthread_mutex_lock( &wgl_lock );
+     if (!(context = context_from_handle( params->context )))
+@@ -542,12 +541,17 @@
+             current_object = NULL;
+             current_draw = current_read = NULL;
+         }
+-        wmgl.context_destroy( context->core );
+         contexts[params->context - HANDLE_BASE] = NULL;
+-        free( context );
++        deleted = context;
+         params->ret = TRUE;
+     }
+     pthread_mutex_unlock( &wgl_lock );
++    /* The last context can wait for Metal and pipeline work while releasing its group. */
++    if (deleted)
++    {
++        wmgl.context_destroy( deleted->core );
++        free( deleted );
++    }
+     return STATUS_SUCCESS;
+ }
+
+@@ -622,7 +626,7 @@
+ NTSTATUS wmgl_unix_share_lists( void *args )
+ {
+     struct wmgl_share_lists_params *params = args;
+-    /* Every context shares with the root context already. */
++    /* All live contexts belong to the same group. */
+     pthread_mutex_lock( &wgl_lock );
+     params->ret = context_from_handle( params->source ) && context_from_handle( params->dest );
+     pthread_mutex_unlock( &wgl_lock );
