@@ -1,0 +1,61 @@
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index eb92e962effd03273a8d5b7d6a5bed20ea5a4d7e..4763f951ad530bcd7db18bbeee9b16a606fbf5fd 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -81,7 +81,11 @@ static NSUInteger style_mask_for_features(const struct macdrv_window_features* w
+         if (wf->resizable || wf->maximize_button) style_mask |= NSWindowStyleMaskResizable;
+         if (wf->utility) style_mask |= NSWindowStyleMaskUtilityWindow;
+     }
+-    else style_mask = NSWindowStyleMaskBorderless;
++    else
++    {
++        style_mask = NSWindowStyleMaskBorderless;
++        if (wf->borderless_resize) style_mask |= NSWindowStyleMaskResizable;
++    }
+ 
+     if (wf->prevents_app_activation) style_mask |= NSWindowStyleMaskNonactivatingPanel;
+ 
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 01cd944ee6103bd347eadddaaab26715c3a7bc7f..48b54c2a43b5a82beb8fdfaeb60aa59c9d4d1e17 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -499,6 +499,7 @@ struct macdrv_window_features {
+     unsigned int    utility:1;
+     unsigned int    shadow:1;
+     unsigned int    prevents_app_activation:1;
++    unsigned int    borderless_resize:1;
+ };
+ 
+ struct macdrv_window_state {
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 9340f98c3c679047ad1f6b10db037a8310e146f9..450ef6f51ce92e58c187bcd285fa2d5fb57f6a6e 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -118,7 +118,27 @@ static struct macdrv_window_features get_cocoa_window_features(struct macdrv_win
+ {
+     struct macdrv_window_features wf = {0};
+ 
++    static const WCHAR sw_exeW[] = {'s','l','d','w','o','r','k','s','.','e','x','e',0};
++    const char *test = getenv("WINEMAC_SW_BORDERLESS_RESIZE");
++    const DWORD frame = WS_THICKFRAME | WS_SYSMENU | WS_MAXIMIZEBOX;
++
+     if (ex_style & WS_EX_NOACTIVATE) wf.prevents_app_activation = TRUE;
++    if (test && !strcmp(test, "1") && (style & frame) == frame &&
++        (style & WS_CAPTION) != WS_CAPTION && !(style & WS_CHILD) &&
++        !NtUserGetWindowRelative(data->hwnd, GW_OWNER) &&
++        !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) && !data->shaped)
++    {
++        const WCHAR *image = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
++        const WCHAR *base = image ? wcsrchr(image, '\\') : NULL;
++
++        if (image && !wcsicmp(base ? base + 1 : image, sw_exeW))
++        {
++            wf.resizable = wf.borderless_resize = TRUE;
++            TRACE("SOLIDWORKS borderless resize active for %p\n", data->hwnd);
++            return wf;
++        }
++    }
++
+     if (EqualRect(&data->rects.window, &data->rects.visible)) return wf;
+ 
+     return get_window_features_for_style(style, ex_style, data->shaped);

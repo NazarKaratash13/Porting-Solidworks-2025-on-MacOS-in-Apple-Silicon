@@ -1,0 +1,90 @@
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index ff37d99c02771dcf74c6aefb381b0baadc537128..c0d229f68a503e68aca330f468b4005c15a16303 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -32,6 +32,8 @@
+ #include "wine/server.h"
+ #include "wine/debug.h"
+ 
++#include <time.h>
++
+ WINE_DEFAULT_DEBUG_CHANNEL(win);
+ 
+ #define USER_HANDLE_TO_INDEX(hwnd) ((LOWORD(hwnd) - FIRST_USER_HANDLE) >> 1)
+@@ -4283,7 +4285,20 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+         winpos->y  = new_rects.window.top;
+         winpos->cx = new_rects.window.right - new_rects.window.left;
+         winpos->cy = new_rects.window.bottom - new_rects.window.top;
++#ifdef __APPLE__
++        BOOL sw_trace_pos = TRACE_ON(win) && !(winpos->flags & SWP_NOSIZE) && getenv( "WINEMAC_SW_RESIZE_TRACE" );
++        if (sw_trace_pos)
++            TRACE( "swui wmpos_begin ns=%llu hwnd=%p size=%dx%d flags=%#x\n",
++                   (unsigned long long)clock_gettime_nsec_np( CLOCK_MONOTONIC_RAW ),
++                   winpos->hwnd, winpos->cx, winpos->cy, winpos->flags );
++#endif
+         send_message( winpos->hwnd, WM_WINDOWPOSCHANGED, 0, (LPARAM)winpos );
++#ifdef __APPLE__
++        if (sw_trace_pos)
++            TRACE( "swui wmpos_end ns=%llu hwnd=%p flags=%#x\n",
++                   (unsigned long long)clock_gettime_nsec_np( CLOCK_MONOTONIC_RAW ),
++                   winpos->hwnd, winpos->flags );
++#endif
+     }
+ 
+     if ((winpos->flags & (SWP_NOSIZE|SWP_NOMOVE|SWP_FRAMECHANGED)) != (SWP_NOSIZE|SWP_NOMOVE))
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index eb92e962effd03273a8d5b7d6a5bed20ea5a4d7e..33162f99dbb40706b2472c6a5b36420a7448b4cd 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -38,6 +38,8 @@
+ 
+ #pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+ 
++#include <time.h>
++
+ WINE_DEFAULT_DEBUG_CHANNEL(macdrv);
+ 
+ @interface NSWindow (PrivatePreventsActivation)
+@@ -2141,6 +2143,9 @@ - (void) postWindowFrameChanged:(NSRect)frame fullscreen:(BOOL)isFullscreen resi
+         event->window_frame_changed.fullscreen = isFullscreen;
+         event->window_frame_changed.in_resize = resizing;
+         event->window_frame_changed.skip_size_move_loop = skipSizeMove;
++        if (TRACE_ON(macdrv) && getenv("WINEMAC_SW_RESIZE_TRACE"))
++            TRACE("swui enqueue ns=%llu event=%p hwnd=%p in_resize=%d\n",
++                  (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), event, self.hwnd, resizing);
+         [queue postEvent:event];
+         macdrv_release_event(event);
+     }
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 9340f98c3c679047ad1f6b10db037a8310e146f9..0149a3e340d9fd1548382b347b4385e3f2c36f0e 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -32,6 +32,8 @@
+ 
+ #include <IOKit/pwr_mgt/IOPMLib.h>
+ 
++#include <time.h>
++
+ WINE_DEFAULT_DEBUG_CHANNEL(macdrv);
+ 
+ 
+@@ -1910,6 +1912,9 @@ void macdrv_window_frame_changed(HWND hwnd, const macdrv_event *event)
+     }
+ 
+     /* Get geometry */
++    if (TRACE_ON(macdrv) && getenv("WINEMAC_SW_RESIZE_TRACE"))
++        TRACE("swui receive ns=%llu event=%p hwnd=%p in_resize=%d\n",
++              (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), event, hwnd, event->window_frame_changed.in_resize);
+ 
+     TRACE("win %p/%p new Cocoa frame %s fullscreen %d in_resize %d\n", hwnd, data->cocoa_window,
+           wine_dbgstr_cgrect(event->window_frame_changed.frame),
+@@ -1945,6 +1950,9 @@ void macdrv_window_frame_changed(HWND hwnd, const macdrv_event *event)
+         if (send_sizemove)
+             send_message(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+         NtUserSetRawWindowPos(hwnd, rect, flags, FALSE);
++        if (TRACE_ON(macdrv) && getenv("WINEMAC_SW_RESIZE_TRACE"))
++            TRACE("swui rawpos_return ns=%llu event=%p hwnd=%p flags=%#x\n",
++                  (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), event, hwnd, flags);
+         if (send_sizemove)
+             send_message(hwnd, WM_EXITSIZEMOVE, 0, 0);
+     }
