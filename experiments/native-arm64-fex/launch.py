@@ -102,6 +102,17 @@ def staged_dll(source, target, original_known=None):
         temp.unlink(missing_ok=True)
 
 
+def require_no_interrupted_profile(drive):
+    pending = sorted(drive.glob("SWV3Profile-*"))
+    if pending:
+        details = "; ".join(str(entry / "current.reg")
+                            if (entry / "current.reg").is_file() else str(entry)
+                            for entry in pending)
+        raise RuntimeError(
+            "Interrupted graphics-profile transaction. No changes were made. "
+            f"Keep the backup and recover before launching: {details}")
+
+
 class Registry:
     def __init__(self, wine, env):
         self.wine, self.env = wine, env
@@ -217,6 +228,7 @@ def main():
             raise RuntimeError("Supply Windows drive paths already mapped in your FEX prefix")
     with ExitStack() as stack:
         stack.enter_context(lock(Path(cfg.get("lock", prefix / ".swv3-fex.lock")).expanduser()))
+        require_no_interrupted_profile(prefix / "drive_c")
         drain(6)
         for name, target in sidecars:
             stack.enter_context(staged_dll(overlay / "aarch64-windows" / name, target,

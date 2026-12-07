@@ -37,6 +37,7 @@ NATIVE_FEX = {
     "patches/msvcp140-atomic-wait-stl-budget.patch",
     "tests/stl_budget.c", "tests/wgl_share_group_lifetime.c",
     "tests/wgl_thread_exit.c", "tests/wmi_networkconfig.c",
+    "tests/test_interrupted_profile.py",
 }
 CODE = {".c", ".cpp", ".def", ".h", ".json", ".m", ".md", ".patch", ".plist",
         ".py", ".s", ".sh", ".swift", ".txt"}

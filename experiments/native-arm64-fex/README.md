@@ -49,7 +49,7 @@ profiles are left alone. Parallel immediate-mode workers and experimental
 diagnostic logging are off. No proprietary executable is patched and no
 hardware capability or GPU identity is overridden. Following a forced process
 kill, preserve the `SWV3Profile-*` registry backup and `.swv3-fex-original-*`
-DLL backups; do not launch another session until restored.
+DLL backups. The launcher reports any unfinished registry transaction before opening Wine or staging DLLs. Verify and restore the original settings before launching again; do not delete the registry backup just to dismiss the warning.
 
 ## Measured result on MyCNC
 
