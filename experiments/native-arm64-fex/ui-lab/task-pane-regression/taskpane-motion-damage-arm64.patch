@@ -1,0 +1,78 @@
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -3896,6 +3896,26 @@
+     if (!intersect_rect( &damage, &damage, &client )) return;
+     TRACE( "SOLIDWORKS Task Pane visibility damage frame=%p rect=%s\n", frame, wine_dbgstr_rect( &damage ) );
+     NtUserRedrawWindow( frame, &damage, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
++}
++
++/* SOLIDWORKS also slides a still-visible dock past the client edge.
++ * Repaint only the bands it vacated, not the current pane or whole frame. */
++static void sw_invalidate_taskpane_vacated( HWND frame, RECT before, RECT after )
++{
++    RECT common;
++    if (!intersect_rect( &common, &before, &after ))
++    {
++        sw_invalidate_taskpane_footprint( frame, before );
++        return;
++    }
++    if (before.left < common.left)
++        sw_invalidate_taskpane_footprint( frame, (RECT){before.left, before.top, common.left, before.bottom} );
++    if (common.right < before.right)
++        sw_invalidate_taskpane_footprint( frame, (RECT){common.right, before.top, before.right, before.bottom} );
++    if (before.top < common.top)
++        sw_invalidate_taskpane_footprint( frame, (RECT){common.left, before.top, common.right, common.top} );
++    if (common.bottom < before.bottom)
++        sw_invalidate_taskpane_footprint( frame, (RECT){common.left, common.bottom, common.right, before.bottom} );
+ }
+ 
+ /* MFC can request an Auto Hider as wide as the MDI client on restore. */
+@@ -4321,9 +4341,9 @@
+     struct window_rects old_rects, new_rects;
+     UINT orig_flags, context;
+     BOOL ret = FALSE, resize_frame = FALSE, refresh_frame = FALSE;
+-    BOOL sw_layout = sw_taskpane_layout_enabled(), was_visible = FALSE, have_hidden_damage = FALSE;
++    BOOL sw_layout = sw_taskpane_layout_enabled(), was_visible = FALSE, have_previous_footprint = FALSE;
+     HWND visibility_frame = 0;
+-    RECT hidden_damage;
++    RECT previous_footprint;
+ 
+     orig_flags = winpos->flags;
+ 
+@@ -4382,12 +4402,13 @@
+ 
+     if (sw_layout && sw_visibility_damage_opt_in &&
+         !(winpos->flags & (SWP_NOREDRAW | SWP_DEFERERASE)) &&
+-        (winpos->flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW)) &&
++        ((winpos->flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW)) ||
++         (winpos->flags & (SWP_NOMOVE | SWP_NOSIZE)) != (SWP_NOMOVE | SWP_NOSIZE)) &&
+         (visibility_frame = sw_taskpane_visibility_frame( winpos->hwnd )))
+     {
+         was_visible = NtUserIsWindowVisible( winpos->hwnd );
+-        if (was_visible && (winpos->flags & SWP_HIDEWINDOW))
+-            have_hidden_damage = get_window_rect( winpos->hwnd, &hidden_damage, get_thread_dpi() );
++        if (was_visible)
++            have_previous_footprint = get_window_rect( winpos->hwnd, &previous_footprint, get_thread_dpi() );
+     }
+ 
+     /* Paint pane content in its new position instead of moving its old shared-surface pixels. */
+@@ -4479,11 +4500,15 @@
+     {
+         const BOOL is_visible = NtUserIsWindowVisible( winpos->hwnd );
+         RECT shown;
+-        if (have_hidden_damage && !is_visible)
+-            sw_invalidate_taskpane_footprint( visibility_frame, hidden_damage );
+-        else if (!was_visible && is_visible && sw_taskpane_visibility_frame( winpos->hwnd ) == visibility_frame &&
++        if (have_previous_footprint && !is_visible)
++            sw_invalidate_taskpane_footprint( visibility_frame, previous_footprint );
++        else if (is_visible && sw_taskpane_visibility_frame( winpos->hwnd ) == visibility_frame &&
+                  get_window_rect( winpos->hwnd, &shown, get_thread_dpi() ))
+-            sw_invalidate_taskpane_footprint( visibility_frame, shown );
++        {
++            if (!was_visible) sw_invalidate_taskpane_footprint( visibility_frame, shown );
++            else if (have_previous_footprint)
++                sw_invalidate_taskpane_vacated( visibility_frame, previous_footprint, shown );
++        }
+     }
+ 
+     if ((winpos->flags & (SWP_NOSIZE|SWP_NOMOVE|SWP_FRAMECHANGED)) != (SWP_NOSIZE|SWP_NOMOVE))

@@ -56,6 +56,15 @@ int main(void){
  assert(invalidate.left==1560&&invalidate.top==100&&invalidate.right==1800&&invalidate.bottom==860);
  sw_invalidate_taskpane_footprint(1,(RECT){4000,4040,4200,4190});
  assert(redraws==1);
+#ifdef TEST_VACATED
+ sw_invalidate_taskpane_vacated(1,(RECT){1610,140,1880,900},(RECT){1720,140,1990,900});
+ assert(redraws==2 && invalidate.left==1560 && invalidate.right==1670 && invalidate.bottom==860);
+ sw_invalidate_taskpane_vacated(1,(RECT){1610,140,1880,900},(RECT){1610,140,1880,900});
+ assert(redraws==2);
+ sw_invalidate_taskpane_vacated(1,(RECT){1610,140,1880,900},(RECT){4000,4040,4200,4190});
+ assert(redraws==3 && invalidate.left==1560 && invalidate.right==1800);
+ redraws=1;
+#endif
  visible=0;
  sw_invalidate_taskpane_footprint(1,(RECT){1610,140,1790,900});
  assert(redraws==1);
@@ -64,6 +73,7 @@ int main(void){
 with tempfile.TemporaryDirectory(prefix='task-pane-visibility-') as name:
  d=Path(name);p=d/'t.c';binary=d/'test'
  p.write_text(stubs+funcs+test)
- sp.run(['/usr/bin/clang','-Wall','-Wextra','-Werror','-std=c17',str(p),'-o',str(binary)],check=True)
+ flags=['-DTEST_VACATED'] if 'static void sw_invalidate_taskpane_vacated(' in funcs else []
+ sp.run(['/usr/bin/clang','-Wall','-Wextra','-Werror','-std=c17',*flags,str(p),'-o',str(binary)],check=True)
  sp.run([binary],check=True)
 print('Known dock windows, DPI-to-client clipping, empty and hidden regions: passed.')
