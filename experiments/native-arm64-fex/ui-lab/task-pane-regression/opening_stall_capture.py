@@ -13,7 +13,7 @@ ASSEMBLY = r'C:\FexFixtures\MyCNC_V4_2025.SLDASM'
 
 class Detector:
     def __init__(self):
-        self.healthy = False
+        self.healthy_since = None
         self.last = self.streak = self.count = 0
 
     def add(self, line):
@@ -21,23 +21,31 @@ class Detector:
         if not m:
             return False
         tick, reply, _duration, error = map(int, m.groups())
-        if tick <= self.last or tick-self.last > 420:
-            self.healthy = False
+        if tick <= self.last or tick - self.last > 420:
+            self.healthy_since = None
             self.streak = 0
         self.last = tick
         if reply:
-            self.healthy, self.streak = True, 0
+            if self.healthy_since is None:
+                self.healthy_since = tick
+            self.streak = 0
             return False
         if error not in (0, 1460):
-            self.healthy, self.streak = False, 0
+            self.healthy_since = None
+            self.streak = 0
             return False
-        if not self.healthy:
+        if (self.healthy_since is None or self.count == 2
+                or (self.count and tick - self.healthy_since < 1500)):
+            self.healthy_since = None
+            self.streak = 0
             return False
         self.streak += 1
-        if self.streak != 2 or self.count == 2:
+        if self.streak != 3:
             return False
         self.count += 1
+        self.healthy_since = None
         return True
+
 
 def read_journal(stop, run, log, cad, probe):
     gate = Detector()
@@ -113,14 +121,20 @@ def observe_open(run, prefix, cad, wine_command, guest_probe, env, part, assembl
                     probe.wait()
 
 if __name__ == '__main__':
-    ok=lambda t: f'tick={t} reply=1 duration_ms=1 error=0'.encode()
-    no=lambda t,e=1460: f'tick={t} reply=0 duration_ms=100 error={e}'.encode()
-    d=Detector()
-    for line,expected in [(ok(1000),False),(no(1180),False),(no(1460),True),(no(1740),False),
-                           (ok(1920),False),(no(2100,1400),False),(no(2380),False),
-                           (ok(2560),False),(no(2740),False),(no(3020),True),(ok(3200),False),
-                           (no(3380),False),(no(3660),False)]:
-        assert d.add(line)==expected
-    d=Detector()
-    assert [d.add(x) for x in (ok(1000),no(1600),no(1880),no(2160))] == [False]*4
+    def ok(tick):
+        return f'tick={tick} reply=1 duration_ms=1 error=0'.encode()
+
+    def no(tick, error=1460):
+        return f'tick={tick} reply=0 duration_ms=100 error={error}'.encode()
+
+    detector = Detector()
+    start = [ok(1000), no(1200), no(1480), ok(1760), no(1960), no(2240), no(2520)]
+    chatter = [ok(2800), no(3000), no(3280), no(3560)]
+    recovered = [ok(tick) for tick in range(3800, 5401, 200)]
+    late = [no(5600), no(5880), no(6160)]
+    assert [detector.add(row) for row in start] == [False] * 6 + [True]
+    assert not any(detector.add(row) for row in chatter + recovered)
+    assert [detector.add(row) for row in late] == [False, False, True]
+    detector = Detector()
+    assert not any(detector.add(row) for row in (ok(1000), no(1600), no(1880), no(2160)))
     print('Opening capture gate: two distinct episodes, timeout and missing-data checks passed.')
