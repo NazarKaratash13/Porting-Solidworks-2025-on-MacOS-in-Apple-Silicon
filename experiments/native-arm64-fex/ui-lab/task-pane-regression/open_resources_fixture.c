@@ -43,6 +43,13 @@ static BOOL CALLBACK find_tabs(HWND w,LPARAM data){
     s->candidate=w;
     return ++s->count==1;
 }
+static BOOL fixture_frame(HWND frame,RECT *bounds){
+    if(!GetWindowRect(frame,bounds) || GetDpiForWindow(frame)!=192)return FALSE;
+    /* WineMac reports either the 3606×2158 outer frame or the 3600×2156
+     * undecorated Retina window. Both remain the same test display scale. */
+    LONG width=bounds->right-bounds->left,height=bounds->bottom-bounds->top;
+    return width>=3600&&width<=3606&&height>=2156&&height<=2158;
+}
 static BOOL click_point(HWND frame,HWND target,POINT pt){
     if(GetForegroundWindow()!=frame || WindowFromPoint(pt)!=target ||
        !SetCursorPos(pt.x,pt.y) || GetForegroundWindow()!=frame ||
@@ -58,13 +65,13 @@ static BOOL click_resources(HWND frame,DWORD pid){
     EnumChildWindows(frame,find_tabs,(LPARAM)&s);
     if(s.count!=1)return FALSE;
     RECT tab,frame_rect;
-    if(!GetWindowRect(s.candidate,&tab)||!GetWindowRect(frame,&frame_rect))return FALSE;
+    if(!GetWindowRect(s.candidate,&tab)||!fixture_frame(frame,&frame_rect))return FALSE;
     const UINT dpi=GetDpiForWindow(s.candidate);
     const LONG height=tab.bottom-tab.top,width=tab.right-tab.left;
     /* Geometry calibrated from the captured default 3606×2158 fixture, at DPI 192.
      * Refuse if Reflow/A11y changes the size or if an unrelated window covers the tab. */
-    if(dpi!=192||frame_rect.right-frame_rect.left!=3606||frame_rect.bottom-frame_rect.top!=2158||
-        width<45||width>72||height<300||height>380||tab.right>frame_rect.right||
+    if(dpi!=192||
+        width<45||width>72||height<300||height>380||tab.right>frame_rect.right+3||
         frame_rect.right-tab.right>350||tab.top<frame_rect.top+270||tab.top>frame_rect.top+345)return FALSE;
     POINT pt={tab.left+width/2,tab.top+20};
     if(WindowFromPoint(pt)!=s.candidate || GetForegroundWindow()!=frame)return FALSE;
@@ -74,14 +81,12 @@ static BOOL click_resources(HWND frame,DWORD pid){
 }
 static BOOL move_outside_tab(HWND frame,DWORD pid){
     RECT bounds;
-    if(GetForegroundWindow()!=frame || !GetWindowRect(frame,&bounds) ||
-       bounds.right-bounds.left!=3606 || bounds.bottom-bounds.top!=2158 ||
-       GetDpiForWindow(frame)!=192)return FALSE;
+    if(GetForegroundWindow()!=frame || !fixture_frame(frame,&bounds))return FALSE;
     POINT pt={bounds.left+925,bounds.top+875};
     DWORD actual=0;
     HWND target=WindowFromPoint(pt);
     GetWindowThreadProcessId(target,&actual);
-    if(actual!=pid || GetAncestor(target,GA_ROOT)!=frame)return FALSE;
+    if(actual!=pid || !IsChild(frame,target))return FALSE;
     printf("guest pointer left Resources at %ld,%ld\n",pt.x,pt.y);
     return click_point(frame,target,pt);
 }
