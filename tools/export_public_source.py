@@ -38,6 +38,10 @@ NATIVE_FEX = {
     "tests/stl_budget.c", "tests/wgl_share_group_lifetime.c",
     "tests/wgl_thread_exit.c", "tests/wmi_networkconfig.c",
     "tests/test_interrupted_profile.py",
+    "configure-release.py", "shutdown-compat/build.sh",
+    "shutdown-compat/callback-stubs.inc", "shutdown-compat/wpf-shutdown-profiler.cc",
+    "licenses/dotnet-runtime-MIT.txt", "licenses/GCC-COPYING3.txt",
+    "licenses/GCC-COPYING.RUNTIME.txt",
 }
 CODE = {".c", ".cpp", ".def", ".h", ".json", ".m", ".md", ".patch", ".plist",
         ".py", ".s", ".sh", ".swift", ".txt"}

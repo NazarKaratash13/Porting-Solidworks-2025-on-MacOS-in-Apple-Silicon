@@ -8,7 +8,7 @@ compatibility project, not a native SOLIDWORKS release or a certified GPU driver
 
 - [WineMetalGL 4.1.0, pinned source](https://github.com/MetalSharp/WineMetalGL/tree/72df1b5d59ec6d7e4e8eb0514c2f3779a8170321) plus [the corresponding CADMetalGL core, Wine bridge, generators and test changes](patches/winemetalgl-4.1.0-cadmetalgl.patch).
 - [MetalSharp Wine/FEX v11.0, exact runtime pin and hashes](runtime.lock.json). Use that upstream runtime and matching Wine headers; don't reuse an x86-64 CrossOver prefix.
-- Optional open-source [Wine WMI adapter](patches/wbemprox-macos-adapter-projection.patch) and [C++ thread budget](patches/msvcp140-atomic-wait-stl-budget.patch) changes were used in benchmarking; build these Wine DLLs from the matching Wine tree if needed. The WMI change preserves actual MAC addresses; it does not change the GPU vendor. The benchmark used a local WPF shutdown companion that is not included. With the source-only launcher, the control part opened but SOLIDWORKS returned exit code 3 on shutdown; the registry and DLL rollback still completed. Keep V3 as a fallback for workflows that require validated clean shutdown.
+- Optional open-source [Wine WMI adapter](patches/wbemprox-macos-adapter-projection.patch) and [C++ thread budget](patches/msvcp140-atomic-wait-stl-budget.patch) changes were used in benchmarking; build these Wine DLLs from the matching Wine tree if needed. The WMI change preserves actual MAC addresses; it does not change the GPU vendor. The release includes the matching Wine modules and a process-local open-source WPF shutdown helper. The helper matches a known version of the installed WindowsBase using a SHA-256 digest and then rearranges only the matching locally loaded method in memory. An unrecognized WindowsBase body is left alone. No original implementation bytes or Framework files are redistributed.
 - Open-source notices are included. No SOLIDWORKS binaries, product license files/keys, Wine prefix, CAD models, logs, signing material or user settings are included. Install and license SOLIDWORKS separately through the vendor.
 
 On an Apple Silicon Mac with Xcode CLI tools, CMake, Python 3.11+ and LLVM MinGW
@@ -23,6 +23,23 @@ git -C WineMetalGL checkout --detach 72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
 This archives the pinned tree, applies the patch, builds/tests the Metal core,
 then compiles both PE slices, checks architecture, ad-hoc signs the native modules, and generates
 an integrity manifest in `build-local/overlay`. Do not distribute the work folder. The source patch omits the later laboratory vertex-stream capture, which is not present in the measured bridge.
+
+## Use the release ZIP
+
+Unpack the ZIP to a location you keep. Obtain the pinned MetalSharp Wine/FEX runtime from its upstream publisher and install SOLIDWORKS 2025 SP05 separately in a dedicated native FEX prefix with your own license. The ZIP is not a SOLIDWORKS installer and contains no runtime or vendor files.
+
+```sh
+python3 configure-release.py --runtime /path/to/MetalSharp-Wine.app \
+  --prefix /path/to/your/fex-prefix --config "$HOME/solidworks-fex.local.json"
+python3 launch.py --config "$HOME/solidworks-fex.local.json" --initialize-adapter
+```
+
+With the application open, enable Enhanced Graphics Performance and disable Software OpenGL, then close it normally. Start it again without `--initialize-adapter` to use the M4 profile. If the driver identity differs, the launcher refuses the compatibility profile rather than spoofing the adapter. To make a Finder app, use `make-launcher.py` as described below.
+
+## Rebuild auxiliary modules
+
+- From [MetalSharp Wine commit 4baf68bd767aff04f3671cb8a80adca41c9a3eaf](https://github.com/MetalSharp/MetalSharp-Wine/tree/4baf68bd767aff04f3671cb8a80adca41c9a3eaf), apply the two matching Wine patches and configure the build with `--enable-archs=arm64ec,aarch64 --disable-tests --without-x --without-gstreamer --without-oss --without-pulse --without-alsa`. Build the `dlls/wbemprox/aarch64-windows/wbemprox.dll` and `dlls/msvcp140_atomic_wait/aarch64-windows/msvcp140_atomic_wait.dll` targets using LLVM MinGW, and strip only debug symbols. The DLL filenames do not indicate that these are Microsoft files; they are Wine builds.
+- For the helper, use [the .NET Runtime v8.0.0 corprof.h API header](https://github.com/dotnet/runtime/blob/v8.0.0/src/coreclr/pal/prebuilt/inc/corprof.h), SHA-256 `c9059849050193c66a89e573ec0983f91b62177b8d67816c633741a5e312650e`, and `shutdown-compat/build.sh /path/to/headers WpfShutdownProfiler.dll`. The shipped helper uses [GCC 16.2.0](https://github.com/gcc-mirror/gcc/tree/releases/gcc-16.2.0) with the GCC Runtime Library Exception; the corresponding notices are included.
 
 ## Launch
 

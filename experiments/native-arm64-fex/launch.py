@@ -181,6 +181,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Validate paths and binaries; no Wine launch")
     mode.add_argument("--check-profile", action="store_true", help="Check reversible profile without opening CAD")
+    mode.add_argument("--initialize-adapter", action="store_true",
+                      help="Launch the matching overlay without the M4 profile to record the real adapter")
     parser.add_argument("models", nargs="*")
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
@@ -210,7 +212,7 @@ def main():
     sidecars = (("opengl32.dll", exe.parent / "opengl32.dll"), ("cadmetalgl.dll", exe.parent / "cadmetalgl.dll"))
     compat = {"wbemprox.dll": "wbem/wbemprox.dll", "msvcp140_atomic_wait.dll": "msvcp140_atomic_wait.dll"}
     env = {k:v for k,v in os.environ.items() if not k.startswith(
-           ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "CADMETALGL_", "SWV3_WMGL_"))}
+           ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_"))}
     env.update(FLAGS)
     overrides = "concrt140=n,b;winedbg.exe=d;opengl32=n,b;cadmetalgl=n,b"
     for name in compat:
@@ -238,13 +240,26 @@ def main():
                 stack.enter_context(staged_dll(Path(cfg[name]).expanduser().resolve(strict=True),
                                   prefix / "drive_c/windows/system32" / target))
         reg = Registry(wine, env)
-        stack.enter_context(graphics_profile(reg, prefix / "drive_c"))
+        if not args.initialize_adapter:
+            stack.enter_context(graphics_profile(reg, prefix / "drive_c"))
         try:
             if args.check_profile:
                 result = 0
             else:
+                process_env = env.copy()
+                if cfg.get("shutdown_helper"):
+                    helper = Path(cfg["shutdown_helper"]).expanduser().resolve(strict=True)
+                    if digest(helper) != cfg["shutdown_helper_sha256"]:
+                        raise RuntimeError("The shutdown helper did not match its release checksum")
+                    temp_path = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                                      prefix="SWV3Shutdown-", dir=prefix / "drive_c")))
+                    shutil.copyfile(helper, temp_path / "WpfShutdownProfiler.dll")
+                    guest_profiler = fr"C:\{temp_path.name}\WpfShutdownProfiler.dll"
+                    process_env.update(COR_ENABLE_PROFILING="1",
+                                       COR_PROFILER="{86A1CA73-3E58-4AB7-B760-E6B0799152C1}",
+                                       COR_PROFILER_PATH=guest_profiler, COR_PROFILER_PATH_64=guest_profiler)
                 result = sp.run([wine, r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe", *args.models],
-                                env=env, cwd=exe.parent).returncode
+                                env=process_env, cwd=exe.parent).returncode
         finally:
             try:
                 drain(45)
