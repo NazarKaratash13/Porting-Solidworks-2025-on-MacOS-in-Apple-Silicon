@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>SOLIDWORKS Finder Experiment</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>SOLIDWORKS Part</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.swv3.finder-experiment.sldprt</string>
+				<string>com.shapr3d.solidworks.sldprt</string>
+				<string>local.solidworks2025.v3resize.sldprt</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>SOLIDWORKS Assembly</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.swv3.finder-experiment.sldasm</string>
+				<string>com.shapr3d.solidworks.sldasm</string>
+				<string>local.solidworks2025.v3resize.sldasm</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>SOLIDWORKS Drawing</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>org.swv3.finder-experiment.slddrw</string>
+				<string>com.shapr3d.solidworks.slddrw</string>
+				<string>local.solidworks2025.v3resize.slddrw</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleExecutable</key>
+	<string>FinderOpen</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.swv3.finder-experiment</string>
+	<key>CFBundleName</key>
+	<string>SOLIDWORKS Finder Experiment</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSMultipleInstancesProhibited</key>
+	<true/>
+	<key>LSUIElement</key>
+	<true/>
+	<key>SWV3_FINDER_CONFIG</key>
+	<string>&lt;absolute-experimental-config.json&gt;</string>
+	<key>SWV3_FINDER_LAUNCH</key>
+	<string>&lt;absolute-experimental-launch.py&gt;</string>
+	<key>SWV3_FINDER_PYTHON</key>
+	<string>&lt;absolute-native-python&gt;</string>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>SOLIDWORKS Part</string>
+			<key>UTTypeIdentifier</key>
+			<string>org.swv3.finder-experiment.sldprt</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>sldprt</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>SOLIDWORKS Assembly</string>
+			<key>UTTypeIdentifier</key>
+			<string>org.swv3.finder-experiment.sldasm</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>sldasm</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>SOLIDWORKS Drawing</string>
+			<key>UTTypeIdentifier</key>
+			<string>org.swv3.finder-experiment.slddrw</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>slddrw</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>
