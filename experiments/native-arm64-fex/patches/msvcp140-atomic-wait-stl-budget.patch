@@ -1,0 +1,27 @@
+--- a/dlls/msvcp140_atomic_wait/main.c
++++ b/dlls/msvcp140_atomic_wait/main.c
+@@ -29,8 +29,22 @@
+
+ unsigned int __stdcall __std_parallel_algorithms_hw_threads(void)
+ {
+-    TRACE("()\n");
+-    return _Thrd_hardware_concurrency();
++    static LONG reported;
++    WCHAR value[3];
++    unsigned int available = _Thrd_hardware_concurrency(), budget = 0;
++    DWORD error = GetLastError();
++    DWORD length = GetEnvironmentVariableW( L"CADMETALGL_STL_WORKERS", value, ARRAY_SIZE(value) );
++    SetLastError( error );
++    if (length == 1 && value[0] >= '1' && value[0] <= '9')
++        budget = value[0] - '0';
++
++    if (budget && available > budget)
++    {
++        if (!InterlockedCompareExchange( &reported, 1, 0 ))
++            WARN( "cad-stl-workers available=%u budget=%u\n", available, budget );
++        return budget;
++    }
++    return available;
+ }
+
+ void __stdcall __std_bulk_submit_threadpool_work(PTP_WORK work, size_t count)

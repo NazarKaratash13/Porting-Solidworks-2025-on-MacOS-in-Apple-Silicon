@@ -1,0 +1,15 @@
+--- a/dlls/wbemprox/builtin.c
++++ b/dlls/wbemprox/builtin.c
+@@ -3510,9 +3510,11 @@
+         rec->index                = aa->IfIndex;
+         rec->ipaddress            = get_ipaddress( aa->FirstUnicastAddress );
+         rec->ipconnectionmetric   = 20;
+-        rec->ipenabled            = -1;
+         rec->ipsubnet             = get_ipsubnet( aa->FirstUnicastAddress );
+         rec->mac_address          = get_mac_address( aa->PhysicalAddress, aa->PhysicalAddressLength );
++        /* The Darwin laboratory exposes MAC-backed interfaces as enabled Windows adapters.
++         * Keep the other records enumerable and retain their actual, absent MAC address. */
++        rec->ipenabled            = rec->mac_address ? VARIANT_TRUE : VARIANT_FALSE;
+         rec->settingid            = get_settingid( rec->index );
+         if (!match_row( table, row, cond, &status ))
+         {

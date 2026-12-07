@@ -27,6 +27,17 @@ EXACT = {
     "docs/SOLIDWORKS_V3_TASK_PANE_RESIZE_RU.md",
     "licenses/Wine-LGPL-2.1.txt", "work/bench_suite.py",
 }
+NATIVE_FEX = {
+    "README.md", ".gitignore", "build.sh", "build-overlay.py", "launch.py",
+    "make-launcher.py", "config.example.json", "runtime.lock.json",
+    "licenses/Wine-LGPL-2.1.txt", "licenses/WineMetalGL-LGPL-3.0.txt",
+    "licenses/WineMetalGL-GPL-3.0.txt",
+    "patches/winemetalgl-4.1.0-cadmetalgl.patch",
+    "patches/wbemprox-macos-adapter-projection.patch",
+    "patches/msvcp140-atomic-wait-stl-budget.patch",
+    "tests/stl_budget.c", "tests/wgl_share_group_lifetime.c",
+    "tests/wgl_thread_exit.c", "tests/wmi_networkconfig.c",
+}
 CODE = {".c", ".cpp", ".def", ".h", ".json", ".m", ".md", ".patch", ".plist",
         ".py", ".s", ".sh", ".swift", ".txt"}
 HOME_PATH = b"/" + b"Users/"
@@ -41,6 +52,8 @@ PNG_ASSETS = {
 
 
 def included(path: PurePosixPath) -> bool:
+    if path.parts[:2] == ("experiments", "native-arm64-fex"):
+        return "/".join(path.parts[2:]) in NATIVE_FEX
     if str(path) in EXACT or path in PNG_ASSETS:
         return True
     if path.parts[:2] in (("docs", "patches"), ("recompiler", "fixtures")):

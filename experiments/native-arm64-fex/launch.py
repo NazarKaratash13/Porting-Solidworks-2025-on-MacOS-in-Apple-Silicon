@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Launch a separately installed, licensed SOLIDWORKS in the ARM64/FEX profile."""
+import argparse
+from contextlib import contextmanager, ExitStack
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import signal
+import subprocess as sp
+import tempfile
+
+ROOT_KEY = r"HKCU\Software\SolidWorks\AllowList"
+CURRENT = ROOT_KEY + r"\Current"
+VENDOR = ROOT_KEY + r"\WineMetalGL"
+VENDOR_NAME, RENDERER_NAME = "WineMetalGL", "M4 (WineMetalGL)"
+PROGRAM = "drive_c/Program Files/SOLIDWORKS/SLDWORKS.exe"
+OVERLAY = {
+    "aarch64-unix/libcadmetalgl.dylib", "aarch64-unix/cadmetalgl.so",
+    *(f"{arch}-windows/{dll}.dll" for arch in ("aarch64", "i386")
+      for dll in ("opengl32", "cadmetalgl")),
+}
+FLAGS = dict.fromkeys((
+    "SWV3_WMGL_BATCH_VERTEX3FV", "SWV3_WMGL_COMPACT_IMMEDIATE",
+    "SWV3_WMGL_CONTEXT_LOCAL_VERTICES", "SWV3_WMGL_VERTEX_SPANS",
+    "SWV3_WMGL_MERGE_IMMEDIATE", "SWV3_WMGL_ZORDER_CLIP",
+    "CADMETALGL_COMPACT_NORMALS", "CADMETALGL_IMMEDIATE_FAST_PATH",
+    "CADMETALGL_INDEXED_IMMEDIATE", "CADMETALGL_FUSED_IMMEDIATE",
+), "1") | {"CADMETALGL_PARALLEL_IMMEDIATE": "0", "WINEMETALGL_X87": "0"}
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def read_hashes(path):
+    if (path / "SHA256SUMS").is_file():
+        return {name: h for h, name in (line.split(None, 1)
+                for line in (path / "SHA256SUMS").read_text().splitlines())}
+    return json.loads((path / "manifest.json").read_text())
+
+
+def verify_overlay(path):
+    hashes = read_hashes(path)
+    if set(hashes) != OVERLAY:
+        raise RuntimeError("The overlay manifest does not describe the six expected files")
+    for name in sorted(OVERLAY):
+        item = path / name
+        if not item.is_file() or item.resolve() != item or digest(item) != hashes[name]:
+            raise RuntimeError(f"Overlay failed integrity check: {name}")
+    for name in ("libcadmetalgl.dylib", "cadmetalgl.so"):
+        item = path / "aarch64-unix" / name
+        sp.run(["/usr/bin/lipo", "-verify_arch", "arm64", item], check=True)
+        sp.run(["/usr/bin/codesign", "--verify", "--strict", item], check=True)
+    return hashes
+
+
+@contextmanager
+def lock(path):
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as file:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+@contextmanager
+def staged_dll(source, target, original_known=None):
+    if target.resolve() != target or not source.is_file() or source.resolve() != source:
+        raise RuntimeError(f"Invalid candidate or target for {target.name}")
+    original = target.with_name(f".swv3-fex-original-{target.name}")
+    if original.exists() or original.is_symlink() or target.with_name(f".memory-p0-original-{target.name}").exists():
+        raise RuntimeError("Interrupted module substitution: restore the original first")
+    existed = target.is_file()
+    if existed and original_known is not None and digest(target) not in (
+            original_known, digest(source)):
+        raise RuntimeError(f"Unexpected pre-existing {target.name}")
+    if existed and digest(target) == digest(source):
+        yield
+        return
+    if existed and original_known is None and target.name == "opengl32.dll":
+        raise RuntimeError("Will not replace an unknown local OpenGL DLL")
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".swv3-stage-", delete=False) as staged:
+        temp = Path(staged.name)
+    try:
+        shutil.copyfile(source, temp)
+        if existed:
+            original.hardlink_to(target)
+        temp.replace(target)
+        try:
+            yield
+        finally:
+            if original.exists():
+                original.replace(target)
+            else:
+                target.unlink()
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+class Registry:
+    def __init__(self, wine, env):
+        self.wine, self.env = wine, env
+
+    def run(self, *args, missing=False):
+        done = sp.run([self.wine, "reg", *args], env=self.env, stdout=sp.PIPE,
+                      stderr=sp.PIPE, text=True, errors="replace", timeout=30)
+        if done.returncode == 1 and missing:
+            return None
+        if done.returncode:
+            raise RuntimeError(f"Wine registry command failed: {args[0]} ({done.returncode})")
+        return done.stdout
+
+    def value(self, key, name, missing=False):
+        data = self.run("query", key, "/v", name, missing=missing)
+        if data is None:
+            return None
+        m = re.search(rf"^\s*{re.escape(name)}\s+REG_(SZ|DWORD)\s+(.*?)\s*$",
+                      data, re.I | re.M)
+        if not m:
+            raise RuntimeError(f"Registry value too complex: {name}")
+        return m.group(2)
+
+
+@contextmanager
+def graphics_profile(reg, drive):
+    if (reg.value(CURRENT, "Vendor", missing=True),
+            reg.value(CURRENT, "Renderer", missing=True)) != (VENDOR_NAME, RENDERER_NAME):
+        raise RuntimeError("The prefix has not observed the tested WineMetalGL M4 adapter; no profile changed")
+    vendor_exists = reg.run("query", VENDOR, missing=True) is not None
+    original = reg.value(VENDOR, "Workarounds", missing=True) if vendor_exists else None
+    if original is not None and int(original, 0) != 0:
+        raise RuntimeError("Existing WineMetalGL vendor profile would be overwritten; no profile changed")
+    txn = Path(tempfile.mkdtemp(prefix="SWV3Profile-", dir=drive))
+    backup = fr"C:\{txn.name}\current.reg"
+    baseline = reg.run("query", CURRENT, "/s")
+    reg.run("export", CURRENT, backup, "/y")
+    snapshot = txn / "current.reg"
+    if not snapshot.is_file() or not (0 < snapshot.stat().st_size < 100_000):
+        raise RuntimeError("No valid backup of the application-owned Current key")
+    created_value = original is None
+    try:
+        if created_value:
+            reg.run("add", VENDOR, "/v", "Workarounds", "/t", "REG_DWORD", "/d", "0", "/f")
+        if int(reg.value(VENDOR, "Workarounds"), 0) != 0:
+            raise RuntimeError("Compatibility profile readback failed")
+        yield
+    finally:
+        if created_value:
+            if vendor_exists:
+                reg.run("delete", VENDOR, "/v", "Workarounds", "/f")
+            else:
+                reg.run("delete", VENDOR, "/f")
+        if reg.run("query", CURRENT, "/s", missing=True) != baseline:
+            reg.run("delete", CURRENT, "/f", missing=True)
+            reg.run("import", backup)
+            if reg.run("query", CURRENT, "/s") != baseline:
+                raise RuntimeError("Could not verify registry rollback; current.reg backup retained")
+        snapshot.unlink()
+        txn.rmdir()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True, help="Local JSON; do not commit it")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="Validate paths and binaries; no Wine launch")
+    mode.add_argument("--check-profile", action="store_true", help="Check reversible profile without opening CAD")
+    parser.add_argument("models", nargs="*")
+    args = parser.parse_args()
+    cfg = json.loads(args.config.read_text())
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        raise RuntimeError("Run using native Apple Silicon Python 3.11+")
+    runtime = Path(cfg["runtime_app"]).expanduser().resolve(strict=True) / "Contents"
+    prefix_path = Path(cfg["prefix"]).expanduser().absolute()
+    prefix = prefix_path.resolve(strict=True)
+    overlay = Path(cfg["overlay"]).expanduser().resolve(strict=True)
+    wine, server = (runtime / "MacOS" / name for name in ("wine", "wineserver"))
+    exe = prefix / PROGRAM
+    if (prefix.is_relative_to(Path("/Applications")) or prefix != prefix_path
+            or not exe.is_file() or exe.resolve() != exe or not (prefix / "system.reg").is_file()):
+        raise RuntimeError("Use a separate, real ARM64/FEX prefix holding a licensed installation")
+    if not (runtime / "lib/wine/aarch64-unix/libarm64ecfex.so").is_file():
+        raise RuntimeError("This runner does not have the ARM64EC FEX module")
+    if exe.stat().st_nlink != 1 and cfg.get("expected_sldworks_sha256") is None:
+        raise RuntimeError("Set expected_sldworks_sha256 for this shared installation")
+    if cfg.get("expected_sldworks_sha256") and digest(exe) != cfg["expected_sldworks_sha256"]:
+        raise RuntimeError("Unexpected SOLIDWORKS executable")
+    verify_overlay(overlay)
+    for path in (wine, server):
+        sp.run(["/usr/bin/lipo", "-verify_arch", "arm64", path], check=True)
+    if args.check:
+        print("ARM64 launcher, overlay and installed executable checks passed; no prefix changes.")
+        return 0
+    sidecars = (("opengl32.dll", exe.parent / "opengl32.dll"), ("cadmetalgl.dll", exe.parent / "cadmetalgl.dll"))
+    compat = {"wbemprox.dll": "wbem/wbemprox.dll", "msvcp140_atomic_wait.dll": "msvcp140_atomic_wait.dll"}
+    env = {k:v for k,v in os.environ.items() if not k.startswith(
+           ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "CADMETALGL_", "SWV3_WMGL_"))}
+    env.update(FLAGS)
+    overrides = "concrt140=n,b;winedbg.exe=d;opengl32=n,b;cadmetalgl=n,b"
+    for name in compat:
+        if name in cfg:
+            overrides += ";" + name.removesuffix(".dll") + "=n,b"
+    if "msvcp140_atomic_wait.dll" in cfg:
+        env["CADMETALGL_STL_WORKERS"] = "1"
+    env.update(WINEPREFIX=str(prefix), WINESERVER=str(server), WINEDLLPATH=str(overlay),
+               WINEDLLOVERRIDES=overrides, WINEDEBUG="-all,err+all")
+    def drain(timeout):
+        sp.run([server, "-w"], env=env, check=True, timeout=timeout)
+    if args.models:
+        # Only pass already accessible Windows paths; do not expose the whole Mac as Z:.
+        if any(not re.match(r"^[A-Za-z]:\\", item) for item in args.models):
+            raise RuntimeError("Supply Windows drive paths already mapped in your FEX prefix")
+    with ExitStack() as stack:
+        stack.enter_context(lock(Path(cfg.get("lock", prefix / ".swv3-fex.lock")).expanduser()))
+        drain(6)
+        for name, target in sidecars:
+            stack.enter_context(staged_dll(overlay / "aarch64-windows" / name, target,
+                                         cfg.get("original_sidecars", {}).get(name)))
+        for name, target in compat.items():
+            if name in cfg:
+                stack.enter_context(staged_dll(Path(cfg[name]).expanduser().resolve(strict=True),
+                                  prefix / "drive_c/windows/system32" / target))
+        reg = Registry(wine, env)
+        stack.enter_context(graphics_profile(reg, prefix / "drive_c"))
+        try:
+            if args.check_profile:
+                result = 0
+            else:
+                result = sp.run([wine, r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe", *args.models],
+                                env=env, cwd=exe.parent).returncode
+        finally:
+            try:
+                drain(45)
+            except sp.TimeoutExpired:
+                # The exclusive lock was held and this prefix was idle when acquired.
+                # Stop only the local server we started before restoring its DLLs.
+                sp.run([server, "-k"], env=env, check=True, timeout=15)
+                drain(30)
+    drain(30)
+    if args.check_profile:
+        print("Temporary Workarounds=0 readback and original profile restoration passed.")
+    return result
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        raise SystemExit(main())
+    except (OSError, ValueError, RuntimeError, sp.SubprocessError) as error:
+        raise SystemExit(f"SOLIDWORKS ARM64: {error}") from None

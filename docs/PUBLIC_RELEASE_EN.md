@@ -1,5 +1,7 @@
 # SOLIDWORKS 2025 on Apple Silicon
 
+**Main performance build (Apple M4):** [ARM64/FEX + CADMetalGL source and launcher](../experiments/native-arm64-fex/README.md). The V3/Rosetta release below remains the fallback.
+
 V3 is an independent compatibility project for running the Windows edition of SOLIDWORKS 2025 on Apple Silicon through Wine and Rosetta. It provides a macOS setup launcher, Finder integration, graphics patches, and test tooling.
 
 [Download v0.3.0](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/latest) · [Setup guide](SETUP.md) · [Release notes](RELEASE-v0.3.0.md) · [Benchmarks](BENCHMARKS.md)

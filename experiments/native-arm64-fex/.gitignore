@@ -1,0 +1,5 @@
+/build-local/
+/local.json
+*.reg
+*.app/
+__pycache__/

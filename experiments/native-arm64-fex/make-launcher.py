@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Build a tiny Mac launcher that references a private config, not an installed prefix."""
+import argparse
+import os
+from pathlib import Path
+import plistlib
+import shlex
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("output_app", type=Path)
+    args = parser.parse_args()
+    output = args.output_app.expanduser().absolute()
+    config = args.config.expanduser().resolve(strict=True)
+    if output.suffix != ".app" or output.exists() or output.is_symlink() or not config.is_file():
+        parser.error("Provide a private config and a new .app destination")
+    source = Path(__file__).with_name("launch.py").resolve(strict=True)
+    python = shlex.quote(str(Path(sys.executable).absolute()))
+    with tempfile.TemporaryDirectory(prefix=".swv3-build-", dir=output.parent) as temp:
+        app = Path(temp) / output.name
+        macos = app / "Contents/MacOS"
+        resources = app / "Contents/Resources"
+        macos.mkdir(parents=True)
+        resources.mkdir()
+        shutil.copyfile(source, resources / source.name)
+        contents = app / "Contents"
+        script = "#!/bin/sh\nset -eu\numask 077\n"
+        script += """state="$HOME/Library/Logs/SOLIDWORKS-ARM64"
+mkdir -p "$state"
+log=$(mktemp "$state/session.XXXXXXXX")
+chmod 600 "$log"
+here=$(cd "$(dirname "$0")/../Resources" && pwd -P)
+"""
+        script += f'exec {python} "$here/launch.py" --config {shlex.quote(str(config))} "$@" >"$log" 2>&1\n'
+        executable = macos / "SolidWorksARM64"
+        executable.write_text(script)
+        executable.chmod(0o755)
+        with (contents / "Info.plist").open("wb") as file:
+            plistlib.dump({"CFBundleIdentifier": "org.swv3.arm64-fex",
+                "CFBundleName": "SOLIDWORKS 2025 ARM64", "CFBundleDisplayName": "SOLIDWORKS 2025 ARM64",
+                "CFBundleExecutable": executable.name, "CFBundlePackageType": "APPL",
+                "CFBundleVersion": "1", "CFBundleShortVersionString": "0.4.0",
+                "LSApplicationCategoryType": "public.app-category.productivity"}, file)
+        sp.run(["/usr/bin/codesign", "--sign", "-", "--timestamp=none", app], check=True)
+        sp.run(["/usr/bin/codesign", "--verify", "--strict", app], check=True)
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(output)
+        app.rename(output)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    main()

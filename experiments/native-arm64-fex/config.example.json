@@ -1,0 +1,5 @@
+{
+  "runtime_app": "/path/to/MetalSharp-Wine.app",
+  "prefix": "/path/to/your-separate-fex-prefix",
+  "overlay": "/path/to/build-local/overlay"
+}
