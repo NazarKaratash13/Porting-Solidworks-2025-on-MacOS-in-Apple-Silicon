@@ -2,12 +2,21 @@
 from pathlib import Path
 import json,re,subprocess as sp,time
 from PIL import Image,ImageChops
+import importlib.util
+import threading
+def stall_observer():
+    spec=importlib.util.spec_from_file_location('fixture_liveness_sample','/tmp/egp-pane-liveness-sample.py')
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.capture_if_stalling
+
 FIXTURE=r'C:\FexFixtures\MyCNC_V4_2025.SLDASM'
 def run_pane(run,prefix,process,wine_command,guest_probe,env,capture):
  run,prefix=Path(run),Path(prefix)
  result={'stages':[],'production_changed':False}
  guard=run/'egp-pane-toggle.allow'
- watcher=liveness=None
+ watcher=liveness=sample_thread=None
+ stop=threading.Event()
  owns_guard=False
  successful=0
  def guest(file,args,log,timeout=22):
@@ -63,6 +72,9 @@ def run_pane(run,prefix,process,wine_command,guest_probe,env,capture):
    if liveness.poll() is not None or time.monotonic()>=deadline:
     raise RuntimeError('Fixture liveness probe did not start.')
    time.sleep(.1)
+  sample_thread=threading.Thread(target=stall_observer(),
+    args=(stop,run/'pane-liveness.log',run,process,lambda:liveness.poll() is None),daemon=True)
+  sample_thread.start()
   snapshot(0)
   result['tab_inventory']=guest(r'Z:\pane-tab-auth.exe',[pid],'pane-tab-inventory.log',timeout=6)
   result['resources_messages']=guest(r'Z:\pane-resources.exe',[pid],'pane-resources.log',timeout=9)
@@ -87,6 +99,8 @@ def run_pane(run,prefix,process,wine_command,guest_probe,env,capture):
    finally:
     guard.unlink()
   if watcher and watcher.poll() is None:watcher.terminate();watcher.wait(timeout=8)
+  stop.set()
+  if sample_thread:sample_thread.join(timeout=7)
   if liveness and liveness.poll() is None:liveness.terminate();liveness.wait(timeout=8)
   result['confirmed_toggles']=successful
   (run/'pane-result.json').write_text(json.dumps(result,indent=2)+'\n')
