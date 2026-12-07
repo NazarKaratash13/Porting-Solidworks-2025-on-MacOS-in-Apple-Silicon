@@ -40,7 +40,7 @@ def digest(path):
 
 def read_hashes(path):
     if (path / "SHA256SUMS").is_file():
-        return {name: h for h, name in (line.split(None, 1)
+        return {name.removeprefix("./"): h for h, name in (line.split(None, 1)
                 for line in (path / "SHA256SUMS").read_text().splitlines())}
     return json.loads((path / "manifest.json").read_text())
 
@@ -175,18 +175,22 @@ def graphics_profile(reg, drive):
         txn.rmdir()
 
 
-def ui_experiment_lock(config_path, prefix, runtime, overlay, hashes):
+def ui_experiment_lock(config_path, prefix, runtime, overlay, hashes, candidate):
     version = config_path.resolve(strict=True).parent
     local = version.parent.parent
     managed = local / "managed"
     expected_prefix = managed / "prefixes/mycnc-full-detail/prefix"
+    expected_overlay = (version / "overlay" if candidate
+                        else version.parent / "cadmetalgl-10fps-mt-v0.1/overlay")
+    bridge_hash = ("7e2ad5a2df7a7b3518bcd184e996b8c348c2553f2a64a5a088c8dab17bf167b7"
+                   if candidate else
+                   "e4156b23072524a79aba252425845afd3b3d31e5e086a6c30a56893730ad57e9")
     if (version != local / "versions/arm64-fex-v0.4.1-ui-stability"
             or local.name != ".local" or prefix != expected_prefix
             or not (expected_prefix.parent / "recipe.json").is_file()
-            or overlay != version / "overlay"
+            or overlay != expected_overlay
             or runtime != local / "signed/MetalSharp-Wine.app/Contents"
-            or hashes["aarch64-windows/cadmetalgl.dll"]
-            != "7e2ad5a2df7a7b3518bcd184e996b8c348c2553f2a64a5a088c8dab17bf167b7"):
+            or hashes["aarch64-windows/cadmetalgl.dll"] != bridge_hash):
         raise RuntimeError("The UI experiment requires its verified overlay and managed MyCNC slot")
     return managed / "locks/prefix.mycnc-full-detail.lock"
 
@@ -225,6 +229,8 @@ def main():
     mode.add_argument("--check-profile", action="store_true", help="Check reversible profile without opening CAD")
     mode.add_argument("--initialize-adapter", action="store_true",
                       help="Launch the matching overlay without the M4 profile to record the real adapter")
+    parser.add_argument("--taskpane-candidate", action="store_true",
+                        help="Opt into the isolated Task Pane bridge and temporary Gecko")
     parser.add_argument("models", nargs="*")
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
@@ -233,7 +239,14 @@ def main():
     runtime = Path(cfg["runtime_app"]).expanduser().resolve(strict=True) / "Contents"
     prefix_path = Path(cfg["prefix"]).expanduser().absolute()
     prefix = prefix_path.resolve(strict=True)
-    overlay = Path(cfg["overlay"]).expanduser().resolve(strict=True)
+    ui_experiment = cfg.get("ui_experiment") is True
+    if args.taskpane_candidate and not ui_experiment:
+        parser.error("--taskpane-candidate requires the private UI experiment")
+    if ui_experiment and not args.taskpane_candidate:
+        overlay = args.config.resolve(strict=True).parent.parent / "cadmetalgl-10fps-mt-v0.1/overlay"
+        overlay = overlay.resolve(strict=True)
+    else:
+        overlay = Path(cfg["overlay"]).expanduser().resolve(strict=True)
     wine, server = (runtime / "MacOS" / name for name in ("wine", "wineserver"))
     exe = prefix / PROGRAM
     if (prefix.is_relative_to(Path("/Applications")) or prefix != prefix_path
@@ -246,10 +259,12 @@ def main():
     if cfg.get("expected_sldworks_sha256") and digest(exe) != cfg["expected_sldworks_sha256"]:
         raise RuntimeError("Unexpected SOLIDWORKS executable")
     overlay_hashes = verify_overlay(overlay)
-    ui_experiment = cfg.get("ui_experiment") is True
     lock_path = Path(cfg.get("lock", prefix / ".swv3-fex.lock")).expanduser()
     if ui_experiment:
-        lock_path = ui_experiment_lock(args.config, prefix, runtime, overlay, overlay_hashes)
+        lock_path = ui_experiment_lock(args.config, prefix, runtime, overlay, overlay_hashes,
+                                       args.taskpane_candidate)
+        case = "Task Pane candidate" if args.taskpane_candidate else "22.7 FPS checkpoint"
+        print(f"UI experiment profile: {case}", flush=True)
         sp.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", runtime.parent], check=True)
     for path in (wine, server):
         sp.run(["/usr/bin/lipo", "-verify_arch", "arm64", path], check=True)
@@ -262,8 +277,9 @@ def main():
            ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_"))}
     env.update(FLAGS)
     if ui_experiment:
-        env["SWV3_WMGL_TASKPANE_EVENTS"] = "1"
         env["XDG_CACHE_HOME"] = str(lock_path.parent.parent / "cache")
+    if args.taskpane_candidate:
+        env["SWV3_WMGL_TASKPANE_EVENTS"] = "1"
     overrides = "concrt140=n,b;winedbg.exe=d;opengl32=n,b;cadmetalgl=n,b"
     for name in compat:
         if name in cfg:
@@ -290,7 +306,7 @@ def main():
                 stack.enter_context(staged_dll(Path(cfg[name]).expanduser().resolve(strict=True),
                                   prefix / "drive_c/windows/system32" / target))
         reg = Registry(wine, env)
-        if ui_experiment:
+        if args.taskpane_candidate:
             stack.enter_context(temporary_bundled_gecko(reg, runtime, prefix / "drive_c"))
         if not args.initialize_adapter:
             stack.enter_context(graphics_profile(reg, prefix / "drive_c"))
