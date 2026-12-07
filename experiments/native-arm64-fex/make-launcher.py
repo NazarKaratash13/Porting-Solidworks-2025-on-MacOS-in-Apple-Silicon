@@ -15,12 +15,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("output_app", type=Path)
+    parser.add_argument("--ui-experiment", action="store_true",
+                        help="Use the local v0.4.1 identity and write logs beside the config")
     args = parser.parse_args()
     output = args.output_app.expanduser().absolute()
     config = args.config.expanduser().resolve(strict=True)
     if output.suffix != ".app" or output.exists() or output.is_symlink() or not config.is_file():
         parser.error("Provide a private config and a new .app destination")
     source = Path(__file__).with_name("launch.py").resolve(strict=True)
+    bundle_id = "org.swv3.arm64-fex"
+    title = "SOLIDWORKS 2025 ARM64"
+    version = "0.4.0"
+    log_assignment = 'state="$HOME/Library/Logs/SOLIDWORKS-ARM64"'
+    if args.ui_experiment:
+        bundle_id += ".ui-stability"
+        title = "SOLIDWORKS 2025 v0.4.1 UI Stability"
+        version = "0.4.1"
+        log_assignment = f"state={shlex.quote(str(config.parent / 'logs'))}"
     python = shlex.quote(str(Path(sys.executable).absolute()))
     with tempfile.TemporaryDirectory(prefix=".swv3-build-", dir=output.parent) as temp:
         app = Path(temp) / output.name
@@ -31,8 +42,8 @@ def main():
         shutil.copyfile(source, resources / source.name)
         contents = app / "Contents"
         script = "#!/bin/sh\nset -eu\numask 077\n"
-        script += """state="$HOME/Library/Logs/SOLIDWORKS-ARM64"
-mkdir -p "$state"
+        script += log_assignment + "\n"
+        script += """mkdir -p "$state"
 log=$(mktemp "$state/session.XXXXXXXX")
 chmod 600 "$log"
 here=$(cd "$(dirname "$0")/../Resources" && pwd -P)
@@ -42,10 +53,10 @@ here=$(cd "$(dirname "$0")/../Resources" && pwd -P)
         executable.write_text(script)
         executable.chmod(0o755)
         with (contents / "Info.plist").open("wb") as file:
-            plistlib.dump({"CFBundleIdentifier": "org.swv3.arm64-fex",
-                "CFBundleName": "SOLIDWORKS 2025 ARM64", "CFBundleDisplayName": "SOLIDWORKS 2025 ARM64",
+            plistlib.dump({"CFBundleIdentifier": bundle_id,
+                "CFBundleName": title, "CFBundleDisplayName": title,
                 "CFBundleExecutable": executable.name, "CFBundlePackageType": "APPL",
-                "CFBundleVersion": "1", "CFBundleShortVersionString": "0.4.0",
+                "CFBundleVersion": "1", "CFBundleShortVersionString": version,
                 "LSApplicationCategoryType": "public.app-category.productivity"}, file)
         sp.run(["/usr/bin/codesign", "--sign", "-", "--timestamp=none", app], check=True)
         sp.run(["/usr/bin/codesign", "--verify", "--strict", app], check=True)
