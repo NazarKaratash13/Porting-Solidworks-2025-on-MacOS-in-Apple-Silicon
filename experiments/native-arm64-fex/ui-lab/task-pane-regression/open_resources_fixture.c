@@ -43,6 +43,16 @@ static BOOL CALLBACK find_tabs(HWND w,LPARAM data){
     s->candidate=w;
     return ++s->count==1;
 }
+static BOOL click_point(HWND frame,HWND target,POINT pt){
+    if(GetForegroundWindow()!=frame || WindowFromPoint(pt)!=target ||
+       !SetCursorPos(pt.x,pt.y) || GetForegroundWindow()!=frame ||
+       WindowFromPoint(pt)!=target)return FALSE;
+    INPUT input[2]={0};
+    input[0].type=input[1].type=INPUT_MOUSE;
+    input[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;
+    input[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    return SendInput(2,input,sizeof(INPUT))==2;
+}
 static BOOL click_resources(HWND frame,DWORD pid){
     struct scope s={pid,NULL,0};
     EnumChildWindows(frame,find_tabs,(LPARAM)&s);
@@ -55,21 +65,31 @@ static BOOL click_resources(HWND frame,DWORD pid){
      * Refuse if Reflow/A11y changes the size or if an unrelated window covers the tab. */
     if(dpi!=192||frame_rect.right-frame_rect.left!=3606||frame_rect.bottom-frame_rect.top!=2158||
         width<45||width>72||height<300||height>380||tab.right>frame_rect.right||
-        frame_rect.right-tab.right>32||tab.top<frame_rect.top+270||tab.top>frame_rect.top+345)return FALSE;
+        frame_rect.right-tab.right>350||tab.top<frame_rect.top+270||tab.top>frame_rect.top+345)return FALSE;
     POINT pt={tab.left+width/2,tab.top+20};
-    if(WindowFromPoint(pt)!=s.candidate || !ScreenToClient(s.candidate,&pt))return FALSE;
-    printf("guest Resources target frame=%p tab=%p tab_guest_screen=%ld,%ld,%ld,%ld point_client=%ld,%ld\n",
+    if(WindowFromPoint(pt)!=s.candidate || GetForegroundWindow()!=frame)return FALSE;
+    printf("guest Resources target frame=%p tab=%p tab_guest_screen=%ld,%ld,%ld,%ld point_screen=%ld,%ld\n",
            frame,s.candidate,tab.left,tab.top,tab.right,tab.bottom,pt.x,pt.y);
-    const LPARAM pos=MAKELPARAM(pt.x,pt.y);
-    DWORD_PTR out;
-    /* Direct bounded fixture messages do not move the host cursor. Result requires visual readback. */
-    if(!SendMessageTimeoutW(s.candidate,WM_MOUSEMOVE,0,pos,SMTO_ABORTIFHUNG|SMTO_BLOCK,800,&out))return FALSE;
-    if(!SendMessageTimeoutW(s.candidate,WM_LBUTTONDOWN,MK_LBUTTON,pos,SMTO_ABORTIFHUNG|SMTO_BLOCK,800,&out))return FALSE;
-    return !!SendMessageTimeoutW(s.candidate,WM_LBUTTONUP,0,pos,SMTO_ABORTIFHUNG|SMTO_BLOCK,800,&out);
+    return click_point(frame,s.candidate,pt);
 }
+static BOOL move_outside_tab(HWND frame,DWORD pid){
+    RECT bounds;
+    if(GetForegroundWindow()!=frame || !GetWindowRect(frame,&bounds) ||
+       bounds.right-bounds.left!=3606 || bounds.bottom-bounds.top!=2158 ||
+       GetDpiForWindow(frame)!=192)return FALSE;
+    POINT pt={bounds.left+925,bounds.top+875};
+    DWORD actual=0;
+    HWND target=WindowFromPoint(pt);
+    GetWindowThreadProcessId(target,&actual);
+    if(actual!=pid || GetAncestor(target,GA_ROOT)!=frame)return FALSE;
+    printf("guest pointer left Resources at %ld,%ld\n",pt.x,pt.y);
+    return click_point(frame,target,pt);
+}
+
 int wmain(int argc,WCHAR **argv){
     const WCHAR fixture[]=L"C:\\FexFixtures\\MyCNC_V4_2025.SLDASM";
-    if(argc!=2||GetFileAttributesW(L"Z:\\egp-pane-toggle.allow")==INVALID_FILE_ATTRIBUTES)return 2;
+    BOOL outside=argc==3&&!wcscmp(argv[2],L"outside");
+    if((argc!=2&&!outside)||GetFileAttributesW(L"Z:\\egp-pane-toggle.allow")==INVALID_FILE_ATTRIBUTES)return 2;
     WCHAR *tail=NULL;
     DWORD p[2]={wcstoul(argv[1],&tail,10),0};
     if(!p[0]||!tail||*tail)return 2;
@@ -103,7 +123,7 @@ int wmain(int argc,WCHAR **argv){
     VariantClear(&hv);
     if(actual!=p[0])goto done;
     if(!SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE))goto done;
-    status=click_resources(hwnd,p[0])?0:6;
+    status=(outside?move_outside_tab(hwnd,p[0]):click_resources(hwnd,p[0]))?0:6;
 done:
     VariantClear(&path);VariantClear(&frame);
     if(doc)IDispatch_Release(doc);
