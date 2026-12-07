@@ -5,7 +5,7 @@ from PIL import Image,ImageChops
 import importlib.util
 import threading
 def stall_observer():
-    spec=importlib.util.spec_from_file_location('fixture_liveness_sample','/tmp/egp-pane-liveness-sample.py')
+    spec=importlib.util.spec_from_file_location('fixture_liveness_sample',str(Path(__file__).with_name("liveness_sample.py")))
     module=importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.capture_if_stalling
@@ -81,15 +81,20 @@ def run_pane(run,prefix,process,wine_command,guest_probe,env,capture):
   time.sleep(1.0)
   snapshot(1)
   if result['resources_messages']:raise RuntimeError('Resources target did not meet exact fixture geometry or input guard.')
-  result['redraw_exit']=guest(r'Z:\pane-redraw.exe',[pid],'pane-redraw.log',timeout=12)
-  time.sleep(1.0)
-  snapshot(2)
+  # First capture reveal and both closing states without GraphicsRedraw2.
   for i in [3,4]:
    if guest(r'Z:\pane-toggle.exe',[pid],f'pane-toggle-{i}.log'):
     raise RuntimeError(f'Task Pane command {i} not confirmed.')
    successful+=1
    time.sleep(.65)
    snapshot(i)
+  # The explicit redraw is a separate positive control, after all acceptance
+  # screenshots and both visibility transitions have already been recorded.
+  result['resources_reference_messages']=guest(r'Z:\pane-resources.exe',[pid],'pane-resources-reference.log',timeout=9)
+  if result['resources_reference_messages']==0:
+   result['redraw_exit']=guest(r'Z:\pane-redraw.exe',[pid],'pane-redraw.log',timeout=12)
+   time.sleep(1.0)
+   snapshot(2)
   result['observed']=watcher.wait(timeout=42)==0
  finally:
   if owns_guard:
