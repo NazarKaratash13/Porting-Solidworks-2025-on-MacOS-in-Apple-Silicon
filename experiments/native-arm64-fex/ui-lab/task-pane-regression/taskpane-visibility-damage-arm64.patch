@@ -1,0 +1,99 @@
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -3775,6 +3775,7 @@
+ 
+ static pthread_once_t sw_layout_once = PTHREAD_ONCE_INIT;
+ static BOOL sw_layout_opt_in, sw_frame_redraw_opt_in;
++static BOOL sw_visibility_damage_opt_in;
+ 
+ static void sw_read_layout_options(void)
+ {
+@@ -3789,6 +3790,8 @@
+     sw_layout_opt_in = TRUE;
+     value = getenv( "WIN32U_SW_TASKPANE_FULL_REDRAW" );
+     sw_frame_redraw_opt_in = value && !strcmp( value, "1" );
++    value = getenv( "WIN32U_SW_TASKPANE_VISIBILITY_DAMAGE" );
++    sw_visibility_damage_opt_in = value && !strcmp( value, "1" );
+ }
+ 
+ static BOOL sw_taskpane_layout_enabled(void)
+@@ -3868,8 +3871,33 @@
+         parent = NtUserGetAncestor( parent, GA_PARENT );
+     }
+     return FALSE;
++}
++
++/* Known dock windows only. Do not follow all children or infer a target from
++ * pink pixels; the latter could come from a normal appearance. */
++static HWND sw_taskpane_visibility_frame( HWND hwnd )
++{
++    const DWORD_PTR id = get_window_long( hwnd, GWLP_ID );
++    HWND root;
++    if (id != 59421 && id != 59465 && !sw_is_auto_hider( hwnd )) return 0;
++    if (!(root = NtUserGetAncestor( hwnd, GA_ROOT )) || root == hwnd || !sw_resize_frame( root )) return 0;
++    return root;
+ }
+ 
++/* Add only the old or new pane footprint to normal asynchronous painting.
++ * Never repaint the entire CAD frame, set pixel values, or change visibility. */
++static void sw_invalidate_taskpane_footprint( HWND frame, RECT damage )
++{
++    RECT client;
++    const struct ratio dpi = get_thread_dpi();
++    if (!sw_resize_frame( frame ) || !NtUserIsWindowVisible( frame )) return;
++    if (!get_client_rect( frame, &client, dpi )) return;
++    map_window_points( 0, frame, (POINT *)&damage, 2, dpi );
++    if (!intersect_rect( &damage, &damage, &client )) return;
++    TRACE( "SOLIDWORKS Task Pane visibility damage frame=%p rect=%s\n", frame, wine_dbgstr_rect( &damage ) );
++    NtUserRedrawWindow( frame, &damage, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
++}
++
+ /* MFC can request an Auto Hider as wide as the MDI client on restore. */
+ static void sw_fit_auto_hider( WINDOWPOS *winpos )
+ {
+@@ -4293,7 +4321,9 @@
+     struct window_rects old_rects, new_rects;
+     UINT orig_flags, context;
+     BOOL ret = FALSE, resize_frame = FALSE, refresh_frame = FALSE;
+-    BOOL sw_layout = sw_taskpane_layout_enabled();
++    BOOL sw_layout = sw_taskpane_layout_enabled(), was_visible = FALSE, have_hidden_damage = FALSE;
++    HWND visibility_frame = 0;
++    RECT hidden_damage;
+ 
+     orig_flags = winpos->flags;
+ 
+@@ -4348,6 +4378,16 @@
+     {
+         if (NtUserGetAncestor( winpos->hwnd, GA_PARENT ) == get_desktop_window())
+             winpos->hwndInsertAfter = swp_owner_popups( winpos->hwnd, winpos->hwndInsertAfter );
++    }
++
++    if (sw_layout && sw_visibility_damage_opt_in &&
++        !(winpos->flags & (SWP_NOREDRAW | SWP_DEFERERASE)) &&
++        (winpos->flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW)) &&
++        (visibility_frame = sw_taskpane_visibility_frame( winpos->hwnd )))
++    {
++        was_visible = NtUserIsWindowVisible( winpos->hwnd );
++        if (was_visible && (winpos->flags & SWP_HIDEWINDOW))
++            have_hidden_damage = get_window_rect( winpos->hwnd, &hidden_damage, get_thread_dpi() );
+     }
+ 
+     /* Paint pane content in its new position instead of moving its old shared-surface pixels. */
+@@ -4434,6 +4474,17 @@
+ 
+     if (refresh_frame)
+         NtUserRedrawWindow( winpos->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
++
++    if (visibility_frame)
++    {
++        const BOOL is_visible = NtUserIsWindowVisible( winpos->hwnd );
++        RECT shown;
++        if (have_hidden_damage && !is_visible)
++            sw_invalidate_taskpane_footprint( visibility_frame, hidden_damage );
++        else if (!was_visible && is_visible && sw_taskpane_visibility_frame( winpos->hwnd ) == visibility_frame &&
++                 get_window_rect( winpos->hwnd, &shown, get_thread_dpi() ))
++            sw_invalidate_taskpane_footprint( visibility_frame, shown );
++    }
+ 
+     if ((winpos->flags & (SWP_NOSIZE|SWP_NOMOVE|SWP_FRAMECHANGED)) != (SWP_NOSIZE|SWP_NOMOVE))
+         NtUserNotifyWinEvent( EVENT_OBJECT_LOCATIONCHANGE, winpos->hwnd, OBJID_WINDOW, 0 );
