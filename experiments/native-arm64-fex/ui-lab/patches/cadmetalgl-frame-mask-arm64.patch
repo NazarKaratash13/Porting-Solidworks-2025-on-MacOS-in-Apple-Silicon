@@ -1,11 +1,12 @@
 diff --git a/src/wine/unix/unix_window.m b/src/wine/unix/unix_window.m
-index e3aa9c1ae5bb5f35282fc5e2f55514d2ce56907c..a4b76b032e75eb30e54630cc17611b4afb62fd4d 100644
+index e3aa9c1ae5bb5f35282fc5e2f55514d2ce56907c..10bda7be2f615748402be8876ec2244dc221d452 100644
 --- a/src/wine/unix/unix_window.m
 +++ b/src/wine/unix/unix_window.m
-@@ -103,6 +103,10 @@ @interface WineMetalGLHost : NSObject
+@@ -103,6 +103,11 @@ @interface WineMetalGLHost : NSObject
      uint32_t hole_count;
      int hole_wait;                  /* new holes: 1 waiting, 2 due */
      int gone;                       /* wmgl_window_destroy took the view off */
++@package
 +    CGRect mask_bounds, mask_rects[WMGL_WINDOW_MAX_HOLES];
 +    CGFloat mask_scale;
 +    uint32_t mask_count;
@@ -13,7 +14,7 @@ index e3aa9c1ae5bb5f35282fc5e2f55514d2ce56907c..a4b76b032e75eb30e54630cc17611b4a
  }
  @end
  
-@@ -167,6 +171,9 @@ static int has_hole( const struct wmgl_hole *holes, uint32_t count, const struct
+@@ -167,6 +172,9 @@ static int has_hole( const struct wmgl_hole *holes, uint32_t count, const struct
  static void make_holes( WineMetalGLHost *host, NSView *content, const struct wmgl_placement *placement )
  {
      CGRect bounds = CGRectMake( 0, 0, host->view.bounds.size.width, host->view.bounds.size.height );
@@ -23,7 +24,7 @@ index e3aa9c1ae5bb5f35282fc5e2f55514d2ce56907c..a4b76b032e75eb30e54630cc17611b4a
      struct wmgl_hole shown[WMGL_WINDOW_MAX_HOLES];
      uint32_t i, count = 0;
      int waiting = 0;
-@@ -193,29 +200,43 @@ static void make_holes( WineMetalGLHost *host, NSView *content, const struct wmg
+@@ -193,29 +201,43 @@ static void make_holes( WineMetalGLHost *host, NSView *content, const struct wmg
      memcpy( host->holes, shown, sizeof(shown[0]) * count );
      host->hole_count = count;
  
@@ -87,7 +88,7 @@ index e3aa9c1ae5bb5f35282fc5e2f55514d2ce56907c..a4b76b032e75eb30e54630cc17611b4a
  }
  
  /* Puts a host's view over its window's client area (main thread). */
-@@ -254,15 +275,22 @@ static void place_on_main_thread( WineMetalGLHost *host, struct wmgl_placement p
+@@ -254,15 +276,22 @@ static void place_on_main_thread( WineMetalGLHost *host, struct wmgl_placement p
                  addObserverForName:NSWindowWillCloseNotification object:window queue:nil
                          usingBlock:^(NSNotification *note) { __atomic_store_n( &host->placed, 0, __ATOMIC_RELEASE ); }];
          }
