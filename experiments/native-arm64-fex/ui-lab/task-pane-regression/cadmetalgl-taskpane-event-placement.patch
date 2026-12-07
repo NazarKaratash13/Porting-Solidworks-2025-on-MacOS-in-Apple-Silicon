@@ -1,0 +1,79 @@
+--- a/src/wine/pe/winemetalgl.c
++++ b/src/wine/pe/winemetalgl.c
+@@ -791,6 +791,61 @@
+     SetThreadDpiAwarenessContext( awareness );
+ }
+ 
++/* The SOLIDWORKS dock is a sibling of the MDI drawable subtree, not a
++ * child of a tracked Metal drawable. Do not wait for the next 3D swap. */
++static BOOL CALLBACK enable_sw_dock_events( INIT_ONCE *once, void *parameter, void **context )
++{
++    char flag[2];
++    WCHAR path[MAX_PATH], *base;
++    DWORD size = GetModuleFileNameW( NULL, path, MAX_PATH );
++    if (!size || size >= MAX_PATH) return TRUE;
++    base = wcsrchr( path, '\\' );
++    if (lstrcmpiW( base ? base + 1 : path, L"SLDWORKS.exe" )) return TRUE;
++    *(BOOL *)parameter = GetEnvironmentVariableA( "SWV3_WMGL_TASKPANE_EVENTS", flag, sizeof(flag) ) == 1 &&
++                         flag[0] == '1';
++    return TRUE;
++}
++
++static BOOL sw_dock_refresh_event( DWORD event )
++{
++    return event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_LOCATIONCHANGE;
++}
++
++static HWND sw_dock_mdi( HWND pane, HWND parent )
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    static BOOL enabled;
++    WCHAR name[64], cls[64];
++    InitOnceExecuteOnce( &once, enable_sw_dock_events, &enabled, NULL );
++    if (!enabled || GetWindowThreadProcessId( pane, NULL ) != GetCurrentThreadId()) return NULL;
++    if (!GetWindowTextW( pane, name, 64 ) || lstrcmpW( name, L"Auto Hider" )) return NULL;
++    if (!GetClassNameW( parent, cls, 64 ) || lstrcmpW( cls, L"swMdiClient" )) return NULL;
++    return parent;
++}
++
++static void refresh_sw_dock_drawables( HWND mdi, HWND pane, DWORD event )
++{
++    HWND tracked[sizeof(windows) / sizeof(windows[0])];
++    unsigned int count;
++    struct wmgl_place_window_params params;
++
++    AcquireSRWLockShared( &windows_lock );
++    count = window_count;
++    memcpy( tracked, windows, count * sizeof(*tracked) );
++    ReleaseSRWLockShared( &windows_lock );
++
++    for (unsigned int i = 0; i < count; ++i)
++    {
++        HWND target = tracked[i];
++        if (target == pane || !IsWindowVisible( target ) || IsChild( pane, target ) ||
++            !IsChild( mdi, target )) continue;
++        hwnd_placement( target, event == EVENT_OBJECT_HIDE ? pane : NULL, &params.window );
++        WMGL_TRACE( "SOLIDWORKS dock event %lu: placement target %p, dock %p, holes %u\n",
++                    (unsigned long)event, target, pane, params.window.hole_count );
++        wmgl_unix_call( unix_wmgl_place_window, &params );
++    }
++}
++
+ /* A child window of a window with a drawable was created, shown, hidden,
+  * moved, given to another parent or destroyed: the drawable's layer makes
+  * room for it now, as a program that stops swapping while it plays a movie
+@@ -803,7 +858,13 @@
+ 
+     if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
+     if (!(GetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD) || !(parent = GetAncestor( hwnd, GA_PARENT ))) return;
+-    if (!is_tracked( parent )) return;
++    if (!is_tracked( parent ))
++    {
++        HWND mdi;
++        if (sw_dock_refresh_event( event ) && (mdi = sw_dock_mdi( hwnd, parent )))
++            refresh_sw_dock_drawables( mdi, hwnd, event );
++        return;
++    }
+     hwnd_placement( parent, event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY ? hwnd : NULL, &params.window );
+     wmgl_unix_call( unix_wmgl_place_window, &params );
+ }
