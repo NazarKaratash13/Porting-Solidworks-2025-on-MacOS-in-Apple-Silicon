@@ -175,6 +175,48 @@ def graphics_profile(reg, drive):
         txn.rmdir()
 
 
+def ui_experiment_lock(config_path, prefix, runtime, overlay, hashes):
+    version = config_path.resolve(strict=True).parent
+    local = version.parent.parent
+    managed = local / "managed"
+    expected_prefix = managed / "prefixes/mycnc-full-detail/prefix"
+    if (version != local / "versions/arm64-fex-v0.4.1-ui-stability"
+            or local.name != ".local" or prefix != expected_prefix
+            or not (expected_prefix.parent / "recipe.json").is_file()
+            or overlay != version / "overlay"
+            or runtime != local / "signed/MetalSharp-Wine.app/Contents"
+            or hashes["aarch64-windows/cadmetalgl.dll"]
+            != "7e2ad5a2df7a7b3518bcd184e996b8c348c2553f2a64a5a088c8dab17bf167b7"):
+        raise RuntimeError("The UI experiment requires its verified overlay and managed MyCNC slot")
+    return managed / "locks/prefix.mycnc-full-detail.lock"
+
+
+@contextmanager
+def temporary_bundled_gecko(reg, runtime, drive):
+    source = runtime / "share/wine/gecko/wine-gecko-2.47.4-x86_64"
+    if (source.resolve(strict=True) != source or not (source / "xul.dll").is_file()
+            or (source / "VERSION").read_text() != "Wine Gecko 2.47.4"):
+        raise RuntimeError("Unexpected bundled Wine Gecko")
+    parent = r"HKLM\Software\Wine\MSHTML"
+    key = parent + r"\2.47.4"
+    if reg.run("query", key, missing=True) is not None:
+        raise RuntimeError("A Gecko registration already exists in the experimental slot")
+    restore_key = key if reg.run("query", parent, missing=True) is not None else parent
+    with tempfile.TemporaryDirectory(prefix="SWV3Gecko-", dir=drive) as temp:
+        folder = Path(temp)
+        (folder / "Gecko").symlink_to(source, target_is_directory=True)
+        guest = fr"C:\{folder.name}\Gecko"
+        try:
+            reg.run("add", key, "/v", "GeckoPath", "/t", "REG_SZ", "/d", guest, "/f")
+            if reg.value(key, "GeckoPath") != guest:
+                raise RuntimeError("Temporary Gecko registration failed readback")
+            yield
+        finally:
+            reg.run("delete", restore_key, "/f", missing=True)
+            if reg.run("query", restore_key, missing=True) is not None:
+                raise RuntimeError("Could not verify temporary Gecko registration rollback")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="Local JSON; do not commit it")
@@ -203,7 +245,12 @@ def main():
         raise RuntimeError("Set expected_sldworks_sha256 for this shared installation")
     if cfg.get("expected_sldworks_sha256") and digest(exe) != cfg["expected_sldworks_sha256"]:
         raise RuntimeError("Unexpected SOLIDWORKS executable")
-    verify_overlay(overlay)
+    overlay_hashes = verify_overlay(overlay)
+    ui_experiment = cfg.get("ui_experiment") is True
+    lock_path = Path(cfg.get("lock", prefix / ".swv3-fex.lock")).expanduser()
+    if ui_experiment:
+        lock_path = ui_experiment_lock(args.config, prefix, runtime, overlay, overlay_hashes)
+        sp.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", runtime.parent], check=True)
     for path in (wine, server):
         sp.run(["/usr/bin/lipo", "-verify_arch", "arm64", path], check=True)
     if args.check:
@@ -214,6 +261,9 @@ def main():
     env = {k:v for k,v in os.environ.items() if not k.startswith(
            ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_"))}
     env.update(FLAGS)
+    if ui_experiment:
+        env["SWV3_WMGL_TASKPANE_EVENTS"] = "1"
+        env["XDG_CACHE_HOME"] = str(lock_path.parent.parent / "cache")
     overrides = "concrt140=n,b;winedbg.exe=d;opengl32=n,b;cadmetalgl=n,b"
     for name in compat:
         if name in cfg:
@@ -229,7 +279,7 @@ def main():
         if any(not re.match(r"^[A-Za-z]:\\", item) for item in args.models):
             raise RuntimeError("Supply Windows drive paths already mapped in your FEX prefix")
     with ExitStack() as stack:
-        stack.enter_context(lock(Path(cfg.get("lock", prefix / ".swv3-fex.lock")).expanduser()))
+        stack.enter_context(lock(lock_path))
         require_no_interrupted_profile(prefix / "drive_c")
         drain(6)
         for name, target in sidecars:
@@ -240,6 +290,8 @@ def main():
                 stack.enter_context(staged_dll(Path(cfg[name]).expanduser().resolve(strict=True),
                                   prefix / "drive_c/windows/system32" / target))
         reg = Registry(wine, env)
+        if ui_experiment:
+            stack.enter_context(temporary_bundled_gecko(reg, runtime, prefix / "drive_c"))
         if not args.initialize_adapter:
             stack.enter_context(graphics_profile(reg, prefix / "drive_c"))
         try:
