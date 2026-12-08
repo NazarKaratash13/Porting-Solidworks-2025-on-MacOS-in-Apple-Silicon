@@ -195,6 +195,31 @@ def ui_experiment_lock(config_path, prefix, runtime, overlay, hashes, candidate)
     return managed / "locks/prefix.mycnc-full-detail.lock"
 
 
+def cad_native_ui_runtime(config, prefix, stock, overlay, hashes, use_stock):
+    version = config.resolve(strict=True).parent
+    if version.name != "cadnativeui-v0.1":
+        raise RuntimeError("The WineMac candidate requires its private experimental version directory")
+    control_config = version.parent / "arm64-fex-v0.4.1-ui-stability/config.json"
+    shared_lock = ui_experiment_lock(control_config, prefix, stock, overlay, hashes, False)
+    native = stock / "lib/wine/aarch64-unix"
+    original = native / "winemac.so"
+    if use_stock:
+        return stock / "MacOS/wine", shared_lock
+
+    runtime = version / "runtime/lib/wine/aarch64-unix"
+    manifest = json.loads((version / "runtime-manifest.json").read_text())
+    if (digest(original) != manifest["stock_winemac_sha256"]
+            or digest(runtime / "winemac.so") != manifest["winemac_sha256"]):
+        raise RuntimeError("WineMac checksum differs from the laboratory build")
+    for item in ("ntdll.so", "win32u.so", "wine.app/Contents/MacOS/wine"):
+        if digest(runtime / item) != digest(native / item):
+            raise RuntimeError(f"Wine component differs from the signed control: {item}")
+    wine_bundle = runtime / "wine.app"
+    for item in (wine_bundle, runtime / "winemac.so"):
+        sp.run(["/usr/bin/codesign", "--verify", "--strict", item], check=True)
+    return wine_bundle / "Contents/MacOS/wine", shared_lock
+
+
 @contextmanager
 def temporary_bundled_gecko(reg, runtime, drive):
     source = runtime / "share/wine/gecko/wine-gecko-2.47.4-x86_64"
@@ -231,6 +256,8 @@ def main():
                       help="Launch the matching overlay without the M4 profile to record the real adapter")
     parser.add_argument("--taskpane-candidate", action="store_true",
                         help="Opt into the isolated Task Pane bridge and temporary Gecko")
+    parser.add_argument("--stock-winemac", action="store_true",
+                        help="Use the original signed WineMac as the CADNativeUI control")
     parser.add_argument("models", nargs="*")
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
@@ -240,6 +267,11 @@ def main():
     prefix_path = Path(cfg["prefix"]).expanduser().absolute()
     prefix = prefix_path.resolve(strict=True)
     ui_experiment = cfg.get("ui_experiment") is True
+    native_ui = cfg.get("cad_native_ui") is True
+    if args.stock_winemac and not native_ui:
+        parser.error("--stock-winemac requires the private CADNativeUI configuration")
+    if native_ui and (ui_experiment or args.initialize_adapter or args.check_profile):
+        parser.error("CADNativeUI shares the current lab settings and v0.4.1 overlay")
     if args.taskpane_candidate and not ui_experiment:
         parser.error("--taskpane-candidate requires the private UI experiment")
     if ui_experiment and not args.taskpane_candidate:
@@ -266,6 +298,11 @@ def main():
         case = "Task Pane candidate" if args.taskpane_candidate else "22.7 FPS checkpoint"
         print(f"UI experiment profile: {case}", flush=True)
         sp.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", runtime.parent], check=True)
+    if native_ui:
+        wine, lock_path = cad_native_ui_runtime(args.config, prefix, runtime, overlay, overlay_hashes,
+                                                args.stock_winemac)
+        mode = "original WineMac" if args.stock_winemac else "native surface transactions"
+        print(f"CADNativeUI launcher: {mode}", flush=True)
     for path in (wine, server):
         sp.run(["/usr/bin/lipo", "-verify_arch", "arm64", path], check=True)
     if args.check:
@@ -274,9 +311,9 @@ def main():
     sidecars = (("opengl32.dll", exe.parent / "opengl32.dll"), ("cadmetalgl.dll", exe.parent / "cadmetalgl.dll"))
     compat = {"wbemprox.dll": "wbem/wbemprox.dll", "msvcp140_atomic_wait.dll": "msvcp140_atomic_wait.dll"}
     env = {k:v for k,v in os.environ.items() if not k.startswith(
-           ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_"))}
+           ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_", "CADNATIVEUI_"))}
     env.update(FLAGS)
-    if ui_experiment:
+    if ui_experiment or native_ui:
         env["XDG_CACHE_HOME"] = str(lock_path.parent.parent / "cache")
     if args.taskpane_candidate:
         env["SWV3_WMGL_TASKPANE_EVENTS"] = "1"
@@ -308,13 +345,15 @@ def main():
         reg = Registry(wine, env)
         if args.taskpane_candidate:
             stack.enter_context(temporary_bundled_gecko(reg, runtime, prefix / "drive_c"))
-        if not args.initialize_adapter:
+        if not (args.initialize_adapter or native_ui):
             stack.enter_context(graphics_profile(reg, prefix / "drive_c"))
         try:
             if args.check_profile:
                 result = 0
             else:
                 process_env = env.copy()
+                if native_ui and not args.stock_winemac:
+                    process_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_TRACE="1")
                 if cfg.get("shutdown_helper"):
                     helper = Path(cfg["shutdown_helper"]).expanduser().resolve(strict=True)
                     if digest(helper) != cfg["shutdown_helper_sha256"]:

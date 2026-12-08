@@ -15,8 +15,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("output_app", type=Path)
-    parser.add_argument("--ui-experiment", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--ui-experiment", action="store_true",
                         help="Use the local v0.4.1 identity and write logs beside the config")
+    mode.add_argument("--cad-native-ui", action="store_true",
+                      help="Create the private CADNativeUI test application")
     args = parser.parse_args()
     output = args.output_app.expanduser().absolute()
     config = args.config.expanduser().resolve(strict=True)
@@ -31,6 +34,11 @@ def main():
         bundle_id += ".ui-stability"
         title = "SOLIDWORKS 2025 v0.4.1 UI Stability"
         version = "0.4.1"
+        log_assignment = f"state={shlex.quote(str(config.parent / 'logs'))}"
+    if args.cad_native_ui:
+        bundle_id += ".cadnativeui"
+        title = "SOLIDWORKS 2025 CADNativeUI Lab"
+        version = "0.1.0"
         log_assignment = f"state={shlex.quote(str(config.parent / 'logs'))}"
     python = shlex.quote(str(Path(sys.executable).absolute()))
     with tempfile.TemporaryDirectory(prefix=".swv3-build-", dir=output.parent) as temp:
