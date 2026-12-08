@@ -256,8 +256,13 @@ def main():
                       help="Launch the matching overlay without the M4 profile to record the real adapter")
     parser.add_argument("--taskpane-candidate", action="store_true",
                         help="Opt into the isolated Task Pane bridge and temporary Gecko")
-    parser.add_argument("--stock-winemac", action="store_true",
-                        help="Use the original signed WineMac as the CADNativeUI control")
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument("--stock-winemac", action="store_true",
+                         help="Use the original signed WineMac (the CADNativeUI launcher's default)")
+    backend.add_argument("--native-winemac", action="store_true",
+                         help="Opt into the experimental CADNativeUI WineMac driver")
+    parser.add_argument("--taskpane-gecko", action="store_true",
+                        help="Use the bundled Gecko in this CADNativeUI session")
     parser.add_argument("models", nargs="*")
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
@@ -268,8 +273,8 @@ def main():
     prefix = prefix_path.resolve(strict=True)
     ui_experiment = cfg.get("ui_experiment") is True
     native_ui = cfg.get("cad_native_ui") is True
-    if args.stock_winemac and not native_ui:
-        parser.error("--stock-winemac requires the private CADNativeUI configuration")
+    if (args.stock_winemac or args.native_winemac or args.taskpane_gecko) and not native_ui:
+        parser.error("WineMac and Gecko controls require the private CADNativeUI configuration")
     if native_ui and (ui_experiment or args.initialize_adapter or args.check_profile):
         parser.error("CADNativeUI shares the current lab settings and v0.4.1 overlay")
     if args.taskpane_candidate and not ui_experiment:
@@ -300,8 +305,8 @@ def main():
         sp.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", runtime.parent], check=True)
     if native_ui:
         wine, lock_path = cad_native_ui_runtime(args.config, prefix, runtime, overlay, overlay_hashes,
-                                                args.stock_winemac)
-        mode = "original WineMac" if args.stock_winemac else "native surface transactions"
+                                                not args.native_winemac)
+        mode = "native surface transactions" if args.native_winemac else "original WineMac"
         print(f"CADNativeUI launcher: {mode}", flush=True)
     for path in (wine, server):
         sp.run(["/usr/bin/lipo", "-verify_arch", "arm64", path], check=True)
@@ -343,7 +348,7 @@ def main():
                 stack.enter_context(staged_dll(Path(cfg[name]).expanduser().resolve(strict=True),
                                   prefix / "drive_c/windows/system32" / target))
         reg = Registry(wine, env)
-        if args.taskpane_candidate:
+        if args.taskpane_candidate or args.taskpane_gecko:
             stack.enter_context(temporary_bundled_gecko(reg, runtime, prefix / "drive_c"))
         if not (args.initialize_adapter or native_ui):
             stack.enter_context(graphics_profile(reg, prefix / "drive_c"))
@@ -352,7 +357,7 @@ def main():
                 result = 0
             else:
                 process_env = env.copy()
-                if native_ui and not args.stock_winemac:
+                if native_ui and args.native_winemac:
                     process_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_TRACE="1")
                 if cfg.get("shutdown_helper"):
                     helper = Path(cfg["shutdown_helper"]).expanduser().resolve(strict=True)
