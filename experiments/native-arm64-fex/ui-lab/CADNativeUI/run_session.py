@@ -94,6 +94,8 @@ def session_code(path):
             if ui_mode == "candidate":
                 cad_command[0] = str(ui_loader)
                 cad_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_TRACE="1")
+            if ui_wine_signal_test:
+                cad_env["WINEMETALGL_CRASH_HANDLER"] = "0"
             result["cadnativeui_backend"] = ui_mode
             result["cadmetalgl_crash_reporter"] = cad_env.get("WINEMETALGL_CRASH_HANDLER", "default")
             process = sp.Popen(cad_command, cwd=exe.parent,''')
@@ -147,7 +149,10 @@ def main():
     parser.add_argument("--panels", action="store_true",
                         help="Capture an unforced full-window image and Win32 hit targets after editing")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
+    parser.add_argument("--startup-timeout", type=int, default=240, metavar="SECONDS")
     args = parser.parse_args()
+    if not 60 <= args.startup_timeout <= 600:
+        parser.error("--startup-timeout must be between 60 and 600 seconds")
     root = args.lab_root.resolve(strict=True)
     duration = 0 if args.panels_only else (2 if args.smoke else args.minutes)
     rounds = {0: 0, 2: 1, 15: 6, 60: 12, 180: 20}[duration]
@@ -155,6 +160,9 @@ def main():
     version = root / ".local/versions/cadnativeui-v0.1"
     config_path = version / "config.json"
     cfg = json.loads(config_path.read_text())
+    # Opt-in A/B for the renderer's supplementary reporter. Wine's
+    # exception handling stays enabled in both legs.
+    ui_wine_signal_test = os.environ.get("WINEMETALGL_CRASH_HANDLER") == "0"
     source = root / "scripts/cad-smoke.py"
     script = session_code(source)
     launch_path = Path(__file__).resolve().parents[2] / "launch.py"
@@ -176,7 +184,8 @@ def main():
                 str(overlay / "aarch64-unix/libcadmetalgl.dylib"),
                 "--licensed-prefix", str(args.licensed_prefix.resolve(strict=True)),
                 "--prefix-slot", "mycnc-full-detail", "--reuse-prefix-slot",
-                "--pe-compiler", args.pe_compiler, "--motion-message-alias", "--startup-timeout", "240",
+                "--pe-compiler", args.pe_compiler, "--motion-message-alias", "--startup-timeout",
+                str(args.startup_timeout),
                 "--wmi-candidate", cfg["wbemprox.dll"], "--stl-candidate", cfg["msvcp140_atomic_wait.dll"],
                 "--stl-workers", "1", "--shutdown-profiler", cfg["shutdown_helper"],
                 "--assembly", "--tessellation-only", "--quality-sequence", "inspect",
@@ -185,6 +194,7 @@ def main():
     exec(script, {"__name__": "__main__", "__file__": str(source), "ui_mode": args.mode,
                   "ui_panels": args.panels or args.panels_only, "inspect_panels": inspect_panels,
                   "ui_view_tools": VIEW_TOOLS,
+                  "ui_wine_signal_test": ui_wine_signal_test,
                   "ui_loader": loader, "ui_module": version / "runtime/lib/wine/aarch64-unix/winemac.so"})
 
 
