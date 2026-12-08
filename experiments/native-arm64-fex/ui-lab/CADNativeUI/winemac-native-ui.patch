@@ -1,0 +1,472 @@
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index eb92e96..5399ff7 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -28,6 +28,9 @@
+ #import <Metal/Metal.h>
+ #import <QuartzCore/QuartzCore.h>
+ #include <dlfcn.h>
++#include <stdio.h>
++#include <time.h>
++#include <unistd.h>
+
+ #import "cocoa_window.h"
+ #import "cocoa_fullscreen.h"
+@@ -258,6 +261,12 @@ @interface WineContentView : WineBaseView <NSTextInput, NSViewLayerContentScaleD
+
+     WineMetalView *_metalView;
+     NSMutableDictionary<NSNumber*, CALayerHost*>* _caLayerHosts;
++
++@public
++    /* Assigned and retired on the Cocoa main thread. Blocks retain the
++     * view itself, so an HWND or address reused later is a distinct object. */
++    uint64_t cad_native_generation;
++    BOOL cad_native_retired;
+ }
+
+ @property (readonly, nonatomic) BOOL everHadGLContext;
+@@ -3194,6 +3203,79 @@ - (BOOL) wantsPeriodicDraggingUpdates
+ @end
+
+
++/* A native transaction carries one Wine surface update. Leave the existing
++ * Cocoa scheduler and synchronous Win32 boundaries in place. */
++static bool cad_native_ui_enabled;
++static bool cad_native_ui_trace;
++static uint64_t cad_native_generation;
++static uint64_t cad_native_live, cad_native_highwater, cad_native_retired;
++static uint64_t cad_native_commits, cad_native_placements, cad_native_swaps;
++static uint64_t cad_native_skipped, cad_native_pending, cad_native_peak, cad_native_lag;
++static uint64_t cad_native_report_at;
++static uint64_t cad_windows_live, cad_windows_created, cad_windows_closed;
++static uint64_t cad_iosurface_updates, cad_remote_updates;
++
++bool macdrv_native_ui_enabled(void)
++{
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{
++        const char *mode = getenv("CADNATIVEUI_TRANSACTIONS");
++        const char *trace = getenv("CADNATIVEUI_TRACE");
++
++        cad_native_ui_enabled = mode && !strcmp(mode, "1");
++        cad_native_ui_trace = trace && !strcmp(trace, "1");
++    });
++    return cad_native_ui_enabled;
++}
++
++static void cad_native_ui_report(BOOL final_window)
++{
++    uint64_t now;
++
++    if (!cad_native_ui_trace) return;
++    now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    if (!final_window && now < cad_native_report_at) return;
++    cad_native_report_at = now + UINT64_C(10000000000);
++    fprintf(stderr, "CADNativeUI pid=%d backend=%s windows=%lu live=%llu highwater=%llu "
++            "created=%llu retired=%llu commits=%llu placements=%llu swaps=%llu skipped=%llu "
++            "pending=%llu peak=%llu lag_max_us=%llu wine_windows=%llu window_created=%llu "
++            "window_closed=%llu iosurface_updates=%llu remote_updates=%llu\n",
++            getpid(), cad_native_ui_enabled ? "transactions" : "legacy",
++            (unsigned long)[[NSApp windows] count], (unsigned long long)cad_native_live,
++            (unsigned long long)cad_native_highwater, (unsigned long long)cad_native_generation,
++            (unsigned long long)cad_native_retired, (unsigned long long)cad_native_commits,
++            (unsigned long long)cad_native_placements, (unsigned long long)cad_native_swaps,
++            (unsigned long long)cad_native_skipped,
++            (unsigned long long)__atomic_load_n(&cad_native_pending, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&cad_native_peak, __ATOMIC_RELAXED),
++            (unsigned long long)(cad_native_lag / 1000), (unsigned long long)cad_windows_live,
++            (unsigned long long)cad_windows_created, (unsigned long long)cad_windows_closed,
++            (unsigned long long)cad_iosurface_updates, (unsigned long long)cad_remote_updates);
++}
++
++static uint64_t cad_native_ui_submit(void)
++{
++    uint64_t pending, peak;
++    if (!cad_native_ui_trace) return 0;
++    pending = __atomic_add_fetch(&cad_native_pending, 1, __ATOMIC_RELAXED);
++    peak = __atomic_load_n(&cad_native_peak, __ATOMIC_RELAXED);
++    while (pending > peak && !__atomic_compare_exchange_n(&cad_native_peak, &peak, pending, false,
++                                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
++    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++}
++
++static void cad_native_ui_complete(uint64_t submitted, BOOL applied)
++{
++    uint64_t delay;
++    if (!submitted) return;
++    delay = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - submitted;
++    if (delay > cad_native_lag) cad_native_lag = delay;
++    __atomic_sub_fetch(&cad_native_pending, 1, __ATOMIC_RELAXED);
++    if (applied) cad_native_commits++;
++    else cad_native_skipped++;
++    cad_native_ui_report(NO);
++}
++
+ /***********************************************************************
+  *              macdrv_create_cocoa_window
+  *
+@@ -3205,11 +3287,18 @@ - (BOOL) wantsPeriodicDraggingUpdates
+ {
+     __block WineWindow* window;
+
++    macdrv_native_ui_enabled();
+     OnMainThread(^{
+         window = [[WineWindow createWindowWithFeatures:wf
+                                            windowFrame:NSRectFromCGRect(cgrect_mac_from_win_screen(frame))
+                                                   hwnd:hwnd
+                                                  queue:queue] retain];
++        if (window && cad_native_ui_trace)
++        {
++            cad_windows_created++;
++            cad_windows_live++;
++            cad_native_ui_report(NO);
++        }
+     });
+
+     return window;
+@@ -3225,9 +3314,17 @@ void macdrv_destroy_cocoa_window(WineWindow *window)
+ @autoreleasepool
+ {
+     OnMainThread(^{
++        BOOL first_close = window && !window.closing;
++
+         window.closing = TRUE;
+         [window doOrderOut];
+         [window close];
++        if (first_close && cad_native_ui_trace)
++        {
++            cad_windows_closed++;
++            cad_windows_live--;
++            cad_native_ui_report(!cad_windows_live);
++        }
+     });
+     [window.queue discardEventsMatchingMask:-1 forWindow:window];
+     [window release];
+@@ -3381,17 +3478,29 @@ void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rec
+ @autoreleasepool
+ {
+     IOSurface* surface = (IOSurface*)s;
++    BOOL transaction = macdrv_native_ui_enabled();
++    uint64_t submitted = transaction ? cad_native_ui_submit() : 0;
+
+     [surface retain];
+
+     OnMainThreadAsync(^{
+         WineContentView *view = [window contentView];
+
++        if (transaction && (window.closing || !view))
++        {
++            [surface release];
++            cad_native_ui_complete(submitted, NO);
++            return;
++        }
++        if (transaction) [CATransaction begin];
+         [view setIOSurface:surface];
+         [view setSurfaceRect:cgrect_mac_from_win(rect)];
+         [view setNeedsDisplayInRect:NSRectFromCGRect(cgrect_mac_from_win(dirty))];
++        if (transaction) [CATransaction commit];
+
+         [surface release];
++        if (submitted) cad_iosurface_updates++;
++        cad_native_ui_complete(submitted, YES);
+     });
+ }
+ }
+@@ -3524,12 +3633,20 @@ void macdrv_set_window_min_max_sizes(WineWindow *window, CGSize min_size, CGSize
+ {
+     __block WineContentView* view;
+
++    macdrv_native_ui_enabled();
+     if (CGRectIsNull(rect)) rect = CGRectZero;
+
+     OnMainThread(^{
+         NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+
+         view = [[WineContentView alloc] initWithFrame:NSRectFromCGRect(cgrect_mac_from_win(rect))];
++        if (view && (cad_native_ui_enabled || cad_native_ui_trace))
++        {
++            view->cad_native_generation = ++cad_native_generation;
++            cad_native_live++;
++            if (cad_native_live > cad_native_highwater) cad_native_highwater = cad_native_live;
++            cad_native_ui_report(NO);
++        }
+         [view setAutoresizingMask:NSViewNotSizable];
+         [view setHidden:YES];
+ #pragma clang diagnostic push
+@@ -3563,6 +3680,15 @@ void macdrv_dispose_view(WineContentView *view)
+         NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+         WineWindow* window = (WineWindow*)[view window];
+
++        if (view && view->cad_native_generation)
++        {
++            if (view->cad_native_retired) return;
++            view->cad_native_retired = YES;
++            cad_native_live--;
++            cad_native_retired++;
++            cad_native_ui_report(NO);
++        }
++
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+         [nc removeObserver:view
+@@ -3582,6 +3708,26 @@ void macdrv_dispose_view(WineContentView *view)
+ /***********************************************************************
+  *              macdrv_set_view_frame
+  */
++static void apply_view_frame(WineContentView *view, CGRect rect)
++{
++    NSRect newFrame = NSRectFromCGRect(cgrect_mac_from_win(rect));
++    NSRect oldFrame = [view frame];
++
++    if (!NSEqualRects(oldFrame, newFrame))
++    {
++        [[view superview] setNeedsDisplayInRect:oldFrame];
++        if (NSEqualPoints(oldFrame.origin, newFrame.origin))
++            [view setFrameSize:newFrame.size];
++        else if (NSEqualSizes(oldFrame.size, newFrame.size))
++            [view setFrameOrigin:newFrame.origin];
++        else
++            [view setFrame:newFrame];
++        [view setNeedsDisplay:YES];
++        [view wine_setBackingSize:(int[2]){ 0 }];
++        [(WineWindow*)[view window] updateForGLSubviews];
++    }
++}
++
+ void macdrv_set_view_frame(WineContentView *view, CGRect rect)
+ {
+ @autoreleasepool
+@@ -3589,22 +3735,8 @@ void macdrv_set_view_frame(WineContentView *view, CGRect rect)
+     if (CGRectIsNull(rect)) rect = CGRectZero;
+
+     OnMainThreadAsync(^{
+-        NSRect newFrame = NSRectFromCGRect(cgrect_mac_from_win(rect));
+-        NSRect oldFrame = [view frame];
+-
+-        if (!NSEqualRects(oldFrame, newFrame))
+-        {
+-            [[view superview] setNeedsDisplayInRect:oldFrame];
+-            if (NSEqualPoints(oldFrame.origin, newFrame.origin))
+-                [view setFrameSize:newFrame.size];
+-            else if (NSEqualSizes(oldFrame.size, newFrame.size))
+-                [view setFrameOrigin:newFrame.origin];
+-            else
+-                [view setFrame:newFrame];
+-            [view setNeedsDisplay:YES];
+-            [view wine_setBackingSize:(int[2]){ 0 }];
+-            [(WineWindow*)[view window] updateForGLSubviews];
+-        }
++        if (cad_native_ui_enabled && view && view->cad_native_retired) return;
++        apply_view_frame(view, rect);
+     });
+ }
+ }
+@@ -3617,41 +3749,50 @@ void macdrv_set_view_frame(WineContentView *view, CGRect rect)
+  * Otherwise, the view is ordered above n.  If s is NULL, use the
+  * content view of w as the new superview.
+  */
+-void macdrv_set_view_superview(WineContentView *view, WineContentView *parent, WineWindow *window, WineContentView *prev, WineContentView *next)
+-{
+-@autoreleasepool
++static void apply_view_superview(WineContentView *view, WineContentView *parent, WineWindow *window,
++                                 WineContentView *prev, WineContentView *next)
+ {
+-    OnMainThreadAsync(^{
+-        WineContentView* superview = parent;
++    WineContentView* superview = parent;
+
+-        if (!superview)
+-            superview = [window contentView];
++    if (!superview)
++        superview = [window contentView];
+
+-        if (superview == [view superview])
+-        {
+-            NSArray* subviews = [superview subviews];
+-            NSUInteger index = [subviews indexOfObjectIdenticalTo:view];
+-            if (!prev && !next && index == [subviews count] - 1)
+-                return;
+-            if (prev && index + 1 < [subviews count] && subviews[index + 1] == prev)
+-                return;
+-            if (!prev && next && index > 0 && subviews[index - 1] == next)
+-                return;
+-        }
++    if (superview == [view superview])
++    {
++        NSArray* subviews = [superview subviews];
++        NSUInteger index = [subviews indexOfObjectIdenticalTo:view];
++        if (!prev && !next && index == [subviews count] - 1)
++            return;
++        if (prev && index + 1 < [subviews count] && subviews[index + 1] == prev)
++            return;
++        if (!prev && next && index > 0 && subviews[index - 1] == next)
++            return;
++    }
+
+-        WineWindow* oldWindow = (WineWindow*)[view window];
+-        WineWindow* newWindow = (WineWindow*)[superview window];
++    WineWindow* oldWindow = (WineWindow*)[view window];
++    WineWindow* newWindow = (WineWindow*)[superview window];
+
+-        if (prev)
+-            [superview addSubview:view positioned:NSWindowBelow relativeTo:prev];
+-        else
+-            [superview addSubview:view positioned:NSWindowAbove relativeTo:next];
++    if (prev)
++        [superview addSubview:view positioned:NSWindowBelow relativeTo:prev];
++    else
++        [superview addSubview:view positioned:NSWindowAbove relativeTo:next];
+
+-        if (oldWindow != newWindow)
+-        {
+-            [oldWindow updateForGLSubviews];
+-            [newWindow updateForGLSubviews];
+-        }
++    if (oldWindow != newWindow)
++    {
++        [oldWindow updateForGLSubviews];
++        [newWindow updateForGLSubviews];
++    }
++}
++
++void macdrv_set_view_superview(WineContentView *view, WineContentView *parent, WineWindow *window, WineContentView *prev, WineContentView *next)
++{
++@autoreleasepool
++{
++    OnMainThreadAsync(^{
++        if (cad_native_ui_enabled && ((view && view->cad_native_retired) ||
++                                      (parent && parent->cad_native_retired) ||
++                                      (window && window.closing))) return;
++        apply_view_superview(view, parent, window, prev, next);
+     });
+ }
+ }
+@@ -3664,12 +3805,57 @@ void macdrv_set_view_hidden(WineContentView *view, bool hidden)
+ @autoreleasepool
+ {
+     OnMainThreadAsync(^{
++        if (cad_native_ui_enabled && view && view->cad_native_retired) return;
+         [view setHidden:hidden];
+         [(WineWindow*)view.window updateForGLSubviews];
+     });
+ }
+ }
+
++void macdrv_place_client_view(WineContentView *view, CGRect rect, WineContentView *parent, WineWindow *window)
++{
++    uint64_t submitted = cad_native_ui_submit();
++    if (CGRectIsNull(rect)) rect = CGRectZero;
++    OnMainThreadAsync(^{
++        NSView *host = parent ? parent : [window contentView];
++        if (!view || view->cad_native_retired || !host || (window && window.closing) ||
++            (parent && parent->cad_native_retired) || [host isDescendantOf:view])
++        {
++            cad_native_ui_complete(submitted, NO);
++            return;
++        }
++        [CATransaction begin];
++        apply_view_frame(view, rect);
++        apply_view_superview(view, parent, window, nil, nil);
++        [CATransaction commit];
++        if (submitted) cad_native_placements++;
++        cad_native_ui_complete(submitted, YES);
++    });
++}
++
++void macdrv_exchange_client_views(WineContentView *previous, WineContentView *view)
++{
++    uint64_t submitted = cad_native_ui_submit();
++    OnMainThreadAsync(^{
++        if (!view || view->cad_native_retired)
++        {
++            cad_native_ui_complete(submitted, NO);
++            return;
++        }
++        [CATransaction begin];
++        if (previous && !previous->cad_native_retired)
++        {
++            [previous setHidden:YES];
++            [(WineWindow*)previous.window updateForGLSubviews];
++        }
++        [view setHidden:NO];
++        [(WineWindow*)view.window updateForGLSubviews];
++        [CATransaction commit];
++        if (submitted) cad_native_swaps++;
++        cad_native_ui_complete(submitted, YES);
++    });
++}
++
+ /***********************************************************************
+  *              macdrv_add_view_opengl_context
+  *
+@@ -3996,10 +4182,18 @@ void macdrv_window_set_remote_child_host(WineWindow *window, unsigned int contex
+     OnMainThreadAsync(^{
+         NSView* content_view = [window contentView];
+
++        if (cad_native_ui_enabled && window.closing) return;
+         if ([content_view isKindOfClass:[WineContentView class]])
++        {
+             [(WineContentView*)content_view setRemoteChildHost:context_id
+                                                          frame:cgrect_mac_from_win(frame)
+                                                        visible:visible];
++            if (cad_native_ui_trace)
++            {
++                cad_remote_updates++;
++                cad_native_ui_report(NO);
++            }
++        }
+     });
+ }
+ }
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 01cd944..33b62ae 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -546,6 +546,9 @@ extern void macdrv_dispose_view(WineContentView *view);
+ extern void macdrv_set_view_frame(WineContentView *view, CGRect rect);
+ extern void macdrv_set_view_superview(WineContentView *view, WineContentView *parent, WineWindow *window, WineContentView *prev, WineContentView *next);
+ extern void macdrv_set_view_hidden(WineContentView *view, bool hidden);
++extern bool macdrv_native_ui_enabled(void);
++extern void macdrv_place_client_view(WineContentView *, CGRect, WineContentView *, WineWindow *);
++extern void macdrv_exchange_client_views(WineContentView *, WineContentView *);
+ extern void macdrv_add_view_opengl_context(WineContentView *view, WineOpenGLContext *context);
+ extern void macdrv_remove_view_opengl_context(WineContentView *view, WineOpenGLContext *context);
+ extern MTLDevice_id macdrv_create_metal_device(void);
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 9340f98..0882f3e 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1222,8 +1222,15 @@ static void macdrv_client_surface_update(struct client_surface *client)
+     TRACE("%s\n", debugstr_client_surface(client));
+
+     if (!(data = get_win_data(toplevel))) return;
+-    macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
+-    macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view, data->cocoa_window, NULL, NULL);
++    if (macdrv_native_ui_enabled())
++        macdrv_place_client_view(surface->cocoa_view, cgrect_from_rect(client->monitor_rect),
++                                 toplevel == hwnd ? NULL : data->client_view, data->cocoa_window);
++    else
++    {
++        macdrv_set_view_frame(surface->cocoa_view, cgrect_from_rect(client->monitor_rect));
++        macdrv_set_view_superview(surface->cocoa_view, toplevel == hwnd ? NULL : data->client_view,
++                                  data->cocoa_window, NULL, NULL);
++    }
+     release_win_data(data);
+ }
+
+@@ -1237,8 +1244,13 @@ static void macdrv_client_surface_present(struct client_surface *client, HDC hdc
+     if (!(data = get_win_data(surface->client.hwnd))) return;
+     if (data->client_view != surface->cocoa_view)
+     {
+-        if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
+-        macdrv_set_view_hidden(surface->cocoa_view, FALSE);
++        if (macdrv_native_ui_enabled())
++            macdrv_exchange_client_views(data->client_view, surface->cocoa_view);
++        else
++        {
++            if (data->client_view) macdrv_set_view_hidden(data->client_view, TRUE);
++            macdrv_set_view_hidden(surface->cocoa_view, FALSE);
++        }
+         data->client_view = surface->cocoa_view;
+     }
+     release_win_data(data);
