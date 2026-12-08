@@ -7,6 +7,8 @@ The patches are separate to keep measurements attributable:
 - Source-only WineMac native Open: same CAD process and existing COM bridge, confined to an approved mapped directory. No Finder or save interception.
 - Instrumentation-only WineMac/Win32u timing: logs only with the explicit WINEMAC_SW_RESIZE_TRACE environment flag plus macdrv/win tracing. It does not measure WPF or Metal completion directly.
 
+- [CADNativeInput](CADNativeInput/README_RU.md) compares AppKit and GCMouse arrivals in its own native window. A Win32 positive control verifies raw mouse registration tracing.
+
 Wine patches target 4baf68bd767aff04f3671cb8a80adca41c9a3eaf.
 CADMetalGL patches target the source from ARM64/FEX v0.4.0. Do not mix
 with the historic CrossOver patch series or touch the stable signed runtime.
