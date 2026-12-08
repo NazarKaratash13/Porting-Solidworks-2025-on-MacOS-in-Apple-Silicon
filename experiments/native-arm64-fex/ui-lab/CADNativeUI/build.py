@@ -39,7 +39,7 @@ def extract_driver(archive, target):
                 shutil.copyfileobj(original, copy)
 
 
-def compile_driver(source, tools, stock, output):
+def compile_driver(source, tools, stock, output, provenance=False):
     configured = tools / "arm64x-relative"
     headers = tools.parents[1] / "runtime/metalsharp-wine-11.0-arm64/include/wine/windows"
     commands = json.loads((configured / "compile_commands.json").read_text())
@@ -59,6 +59,10 @@ def compile_driver(source, tools, stock, output):
     sp.run(["git", "init", "--quiet"], cwd=source, check=True)
     sp.run(["git", "apply", "--check", patch], cwd=source, check=True)
     sp.run(["git", "apply", "--verbose", patch], cwd=source, check=True)
+    if provenance:
+        trace_patch = patch.with_name("surface-provenance.patch")
+        sp.run(["git", "apply", "--check", trace_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", trace_patch], cwd=source, check=True)
 
     def build_object(name):
         candidates = [ext for ext in (".m", ".c") if (source / DRIVER / (name + ext)).is_file()]
@@ -134,7 +138,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lab", type=Path)
     parser.add_argument("version", type=Path)
-    parser.add_argument("--stock-test", action="store_true", help="Reuse the stock driver to test thin runtime relocation")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stock-test", action="store_true", help="Reuse the stock driver to test thin runtime relocation")
+    mode.add_argument("--provenance", action="store_true", help="Add opt-in GDI, IOSurface and input checkpoints")
     args = parser.parse_args()
     local = args.lab.resolve(strict=True) / ".local"
     stock = local / SIGNED
@@ -153,7 +159,7 @@ def main():
             source = staging / "source"
             extract_driver(tools / "wine-source.tar.gz", source)
             candidate = staging / "winemac.so"
-            compile_driver(source, tools, stock, candidate)
+            compile_driver(source, tools, stock, candidate, args.provenance)
         thin_runtime(stock, staging / name, candidate)
         (staging / name).rename(target)
     if not args.stock_test:

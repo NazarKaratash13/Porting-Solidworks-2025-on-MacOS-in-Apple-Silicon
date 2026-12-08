@@ -1,0 +1,229 @@
+diff --git a/dlls/winemac.drv/cadnativeui_provenance.h b/dlls/winemac.drv/cadnativeui_provenance.h
+new file mode 100644
+index 0000000..6fe2969
+--- /dev/null
++++ b/dlls/winemac.drv/cadnativeui_provenance.h
+@@ -0,0 +1,64 @@
++/* Opt-in laboratory provenance for one surface-local patch of pixels. */
++#ifndef CADNATIVEUI_PROVENANCE_H
++#define CADNATIVEUI_PROVENANCE_H
++
++#include <IOSurface/IOSurface.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <time.h>
++
++static inline int cadui_roi(unsigned *x, unsigned *y, unsigned *w, unsigned *h)
++{
++    const char *point = getenv("CADNATIVEUI_SURFACE_ROI");
++    char tail;
++    return point && sscanf(point,"%u,%u,%u,%u%c", x,y,w,h,&tail)==4 && *w && *h &&
++           *w <= 512 && *h <= 512;
++}
++
++static inline void cadui_stamp(const char *stage, uint64_t frame, void *hwnd, IOSurfaceRef surface,
++                               int locked, const void *gdi, size_t width, size_t height,
++                               size_t stride, int bottom_up, CGRect rect, CGRect dirty)
++{
++    unsigned x,y,w,h;
++    uint64_t rgb = UINT64_C(14695981039346656037), alpha = rgb;
++    uint32_t seed = 0;
++    uint32_t surface_id = surface ? IOSurfaceGetID(surface) : 0;
++    if (!frame || !cadui_roi(&x,&y,&w,&h)) return;
++
++    if (!gdi && surface)
++    {
++        if (!locked && IOSurfaceLock(surface,kIOSurfaceLockReadOnly,&seed)) return;
++        gdi = IOSurfaceGetBaseAddress(surface);
++        width = IOSurfaceGetWidth(surface);
++        height = IOSurfaceGetHeight(surface);
++        stride = IOSurfaceGetBytesPerRow(surface);
++        seed = IOSurfaceGetSeed(surface);
++    }
++    if (gdi && x < width && y < height && w <= width-x && h <= height-y && stride/4 >= width)
++    {
++        for (size_t j = y; j < y+h; ++j)
++        {
++            const unsigned char *p = (const unsigned char *)gdi +
++                (bottom_up ? height-1-j : j)*stride + x*4;
++            for (size_t i = 0; i < w; ++i, p += 4)
++            {
++                rgb = (rgb ^ p[0]) * UINT64_C(1099511628211);
++                rgb = (rgb ^ p[1]) * UINT64_C(1099511628211);
++                rgb = (rgb ^ p[2]) * UINT64_C(1099511628211);
++                alpha = (alpha ^ p[3]) * UINT64_C(1099511628211);
++            }
++        }
++        fprintf(stderr, "CADNativeUI_S stage=%s pid=%d frame=%llu hwnd=%p surface=%u seed=%u "
++                "monotonic_ns=%llu pixels=%zu,%zu rgb=%016llx alpha=%016llx roi=%u,%u,%u,%u "
++                "rect=%.0f,%.0f,%.0f,%.0f dirty=%.0f,%.0f,%.0f,%.0f\n",
++                stage, getpid(), (unsigned long long)frame, hwnd, surface_id, seed,
++                (unsigned long long)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), width, height,
++                (unsigned long long)rgb, (unsigned long long)alpha, x,y,w,h,
++                rect.origin.x,rect.origin.y,rect.size.width,rect.size.height,
++                dirty.origin.x,dirty.origin.y,dirty.size.width,dirty.size.height);
++    }
++    if (surface && !locked) IOSurfaceUnlock(surface,kIOSurfaceLockReadOnly,NULL);
++}
++#endif
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 7f267c6..20151e9 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -1,3 +1,4 @@
++#include <stdio.h>
+ /*
+  * MACDRV Cocoa application class
+  *
+@@ -1663,6 +1664,10 @@ - (void) handleMouseButton:(NSEvent*)theEvent
+         NSEventType type = [theEvent type];
+         WineWindow* windowBroughtForward = nil;
+         BOOL process = FALSE, toggleConfine = FALSE;
++        static unsigned cad_native_mouse_rows;
++        BOOL cad_native_trace = cad_native_mouse_rows < 48 && getenv("CADNATIVEUI_MOUSE_TRACE");
++        CGPoint cad_native_pt = cad_native_trace ? CGEventGetLocation([theEvent CGEvent]) : CGPointZero;
++        NSInteger cad_native_window_number = cad_native_trace ? theEvent.window.windowNumber : 0;
+
+         if ([window isKindOfClass:[WineWindow class]] &&
+             type == NSEventTypeLeftMouseDown &&
+@@ -1775,12 +1780,28 @@ - (void) handleMouseButton:(NSEvent*)theEvent
+                 event->mouse_button.toggle_confine = toggleConfine;
+                 event->mouse_button.clipping = self.clippingCursor;
+
++                if (cad_native_trace)
++                {
++                    fprintf(stderr, "CADNativeUI_M queued button=%ld pressed=%d hwnd=%p guest=%d,%d time=%lu\n",
++                            (long)theEvent.buttonNumber, pressed, macdrv_get_window_hwnd(window),
++                            event->mouse_button.x, event->mouse_button.y, (unsigned long)event->mouse_button.time_ms);
++                }
+                 [window.queue postEvent:event];
+
+                 macdrv_release_event(event);
+             }
+         }
+
++        if (cad_native_trace)
++        {
++            cad_native_mouse_rows++;
++            fprintf(stderr, "CADNativeUI_M appkit event=%ld button=%ld native=%ld host=%.2f,%.2f "
++                    "captured=%d dragging=%d dispatched=%d confine=%d unmatched=%lu\n",
++                    (long)type, (long)theEvent.buttonNumber, (long)cad_native_window_number,
++                    cad_native_pt.x, cad_native_pt.y, mouseCaptureWindow != nil, [windowsBeingDragged count] != 0,
++                    process, toggleConfine, (unsigned long)unmatchedMouseDowns);
++        }
++
+         if (windowBroughtForward)
+         {
+             WineWindow* ancestor = [windowBroughtForward ancestorWineWindow];
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 5399ff7..95d1378 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -33,6 +33,7 @@
+ #include <unistd.h>
+
+ #import "cocoa_window.h"
++#include "cadnativeui_provenance.h"
+ #import "cocoa_fullscreen.h"
+
+ #import "cocoa_app.h"
+@@ -267,6 +268,8 @@ @interface WineContentView : WineBaseView <NSTextInput, NSViewLayerContentScaleD
+      * view itself, so an HWND or address reused later is a distinct object. */
+     uint64_t cad_native_generation;
+     BOOL cad_native_retired;
++    uint64_t cad_native_pixel_frame;
++    CGRect cad_native_pixel_dirty;
+ }
+
+ @property (readonly, nonatomic) BOOL everHadGLContext;
+@@ -420,6 +423,9 @@ - (void) updateLayer
+
+         layer.position = surfaceRect.origin;
+         layer.contents = _ioSurface;
++        cadui_stamp("calayer-assigned", cad_native_pixel_frame, window.hwnd, (IOSurfaceRef)_ioSurface, 0,
++                    NULL, 0,0,0,0, surfaceRect, cad_native_pixel_dirty);
++        cad_native_pixel_frame = 0;
+         [window windowDidDrawContent];
+
+         // If the window may be transparent, then we have to invalidate the
+@@ -3473,7 +3479,7 @@ void macdrv_set_cocoa_parent_window(WineWindow *window, WineWindow *parent)
+  * Push a window surface color pixel update in a specified rect (in non-client
+  * area coordinates).
+  */
+-void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rect, CGRect dirty)
++void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rect, CGRect dirty, uint64_t frame)
+ {
+ @autoreleasepool
+ {
+@@ -3493,6 +3499,13 @@ void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rec
+             return;
+         }
+         if (transaction) [CATransaction begin];
++        cadui_stamp("appkit-dequeue", frame, window.hwnd, (IOSurfaceRef)surface, 0,
++                    NULL, 0,0,0,0, rect, dirty);
++        if (view)
++        {
++            view->cad_native_pixel_frame = frame;
++            view->cad_native_pixel_dirty = dirty;
++        }
+         [view setIOSurface:surface];
+         [view setSurfaceRect:cgrect_mac_from_win(rect)];
+         [view setNeedsDisplayInRect:NSRectFromCGRect(cgrect_mac_from_win(dirty))];
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 33b62ae..44f1a81 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -530,7 +530,7 @@ extern void macdrv_hide_cocoa_window(WineWindow *window);
+ extern void macdrv_set_cocoa_window_frame(WineWindow *window, const CGRect* new_frame);
+ extern void macdrv_get_cocoa_window_frame(WineWindow *window, CGRect* out_frame);
+ extern void macdrv_set_cocoa_parent_window(WineWindow *window, WineWindow *parent);
+-extern void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rect, CGRect dirty);
++extern void macdrv_window_set_io_surface(WineWindow *window, IOSurfaceRef s, CGRect rect, CGRect dirty, uint64_t frame);
+ extern void macdrv_window_shape_changed(WineWindow *window, bool has_shape);
+ extern void macdrv_set_window_shape(WineWindow *window, const CGRect *rects, int count);
+ extern void macdrv_set_window_alpha(WineWindow *window, CGFloat alpha);
+diff --git a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+index 9c02793..c7544b2 100644
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -27,6 +27,8 @@
+ #include "config.h"
+ #include "macdrv.h"
+
++#include "cadnativeui_provenance.h"
++
+ WINE_DEFAULT_DEBUG_CHANNEL(bitblt);
+
+ static inline int get_dib_stride(int width, int bpp)
+@@ -198,6 +200,16 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+
+     if (shape_changed && shape_bits) update_shape(&surface->shape_mask, shape_info, shape_bits);
+
++    static uint64_t cadui_frame;
++    uint64_t frame = 0;
++    if (getenv("CADNATIVEUI_SURFACE_ROI") &&
++        __atomic_load_n(&cadui_frame, __ATOMIC_RELAXED) < 96)
++        frame = __atomic_add_fetch(&cadui_frame, 1, __ATOMIC_RELAXED);
++    if (frame > 96) frame = 0;
++
++    cadui_stamp("wine-dib", frame, window_surface->hwnd, NULL, 0,
++                color_bits, src.width, src.height, src.rowBytes,
++                color_info->bmiHeader.biHeight > 0, cgrect_from_rect(*rect), cgrect_from_rect(*dirty));
+     IOSurfaceLock(io_surface, 0, NULL);
+     if (use_alpha)
+     {
+@@ -223,9 +235,11 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+         vImageClipToAlpha_BGRA8888(&dst, &dst, kvImageNoFlags);
+     }
+     IOSurfaceUnlock(io_surface, 0, NULL);
++    cadui_stamp("iosurface-queued", frame, window_surface->hwnd, io_surface, 0,
++                NULL, 0,0,0,0, cgrect_from_rect(*rect), cgrect_from_rect(*dirty));
+
+     surface->back_buffer = surface->front_buffer;
+     surface->front_buffer = io_surface;
+-    macdrv_window_set_io_surface(surface->window, io_surface, cgrect_from_rect(*rect), cgrect_from_rect(*dirty));
++    macdrv_window_set_io_surface(surface->window, io_surface, cgrect_from_rect(*rect), cgrect_from_rect(*dirty), frame);
+
+     if (shape_changed) macdrv_window_shape_changed(surface->window, !!shape_bits);
