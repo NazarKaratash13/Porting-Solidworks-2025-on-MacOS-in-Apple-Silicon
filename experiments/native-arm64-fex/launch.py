@@ -303,17 +303,32 @@ def registry_defaults(path):
 @contextmanager
 def mac_document_associations(reg, prefix):
     """Session-only shell associations for MAC_DOCUMENTS: winebrowser hands them to macOS open.
-    Extensions the prefix already associates keep their handler; what is added is removed."""
+
+    They are machine keys: HKEY_CLASSES_ROOT in this Wine is HKLM\\Software\\Classes alone, and
+    ShellExecute never saw associations under HKCU.  Extensions the prefix already associates
+    keep their handler; what is added is taken away when the session ends."""
     user, machine = (registry_defaults(prefix / name) for name in ("user.reg", "system.reg"))
-    missing = [extension for extension in MAC_DOCUMENTS
-               if f"software\\classes\\{extension}" not in machine
-               and user.get(f"software\\classes\\{extension}", MAC_DOCUMENT_CLASS) == MAC_DOCUMENT_CLASS]
-    root = "HKEY_CURRENT_USER\\Software\\Classes\\"
+    root = "HKEY_LOCAL_MACHINE\\Software\\Classes\\"
     added = [f"[{root}{MAC_DOCUMENT_CLASS}\\shell\\open\\command]",
              '@="C:\\\\windows\\\\system32\\\\winebrowser.exe \\"%1\\""', ""]
-    for extension in missing:
+    removed = [f"[-{root}{MAC_DOCUMENT_CLASS}]", ""]
+    for extension in MAC_DOCUMENTS:
+        key = f"software\\classes\\{extension}"
+        if key not in machine or machine[key] == MAC_DOCUMENT_CLASS:
+            removed += [f"[-{root}{extension}]", ""]
+        elif machine[key] is None:
+            # The key holds other values (a content type): only its default value is added.
+            removed += [f"[{root}{extension}]", "@=-", ""]
+        else:
+            continue
         added += [f"[{root}{extension}]", f'@="{MAC_DOCUMENT_CLASS}"', ""]
-    removed = [f"[-{root}{name}]" for name in (*missing, MAC_DOCUMENT_CLASS)]
+    # Earlier launchers wrote them under HKCU, where a session that did not end cleanly left them.
+    classes = "software\\classes\\"
+    stale = [key.removeprefix(classes) for key, value in user.items()
+             if key.startswith(classes + ".") and value == MAC_DOCUMENT_CLASS]
+    if f"{classes}{MAC_DOCUMENT_CLASS.lower()}\\shell\\open\\command" in user:
+        stale.append(MAC_DOCUMENT_CLASS)
+    removed += [f"[-HKEY_CURRENT_USER\\Software\\Classes\\{name}]" for name in stale]
     reg.import_lines(added, prefix / "drive_c")
     try:
         yield
