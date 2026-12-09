@@ -126,6 +126,14 @@ class Registry:
             raise RuntimeError(f"Wine registry command failed: {args[0]} ({done.returncode})")
         return done.stdout
 
+    def import_lines(self, lines, drive):
+        """reg import of REGEDIT4 lines, through a temporary file on C:."""
+        with tempfile.NamedTemporaryFile("w", suffix=".reg", prefix=".CADNativeUI-", dir=drive,
+                                         encoding="ascii", newline="\r\n") as file:
+            file.write("\n".join(["REGEDIT4", "", *lines, ""]))
+            file.flush()
+            self.run("import", "C:\\" + Path(file.name).name)
+
     def value(self, key, name, missing=False):
         data = self.run("query", key, "/v", name, missing=missing)
         if data is None:
@@ -191,6 +199,11 @@ def ui_experiment_lock(config_path, prefix, runtime, overlay, hashes, candidate)
                 "e4156b23072524a79aba252425845afd3b3d31e5e086a6c30a56893730ad57e9",
             version.parent / "cadmetalgl-10fps-mt-v0.2-shaped-holes/overlay":
                 "d76c39933a881cd30f55dbebd53ff25fe863406e414d56d267052716d5bf0d51",
+            # The released v0.4.0 core with its own bridge, and with the shaped-holes bridge.
+            version.parent / "arm64-fex-v0.4.0/overlay":
+                "5f79285e2a5564344fc5e97c1499f39ea05dabe785ef974a61d5989d77cf864b",
+            version.parent / "arm64-fex-v0.4.1-shaped-holes/overlay":
+                "c0a36c187bfda604709540824bc74ca717a8f83b4a93df6801e3f704a4eca0fd",
         }
     if (version != local / "versions/arm64-fex-v0.4.1-ui-stability"
             or local.name != ".local" or prefix != expected_prefix
@@ -208,12 +221,14 @@ WINE_MODULES = Path("lib/wine/aarch64-unix")
 def tree_wine(app, stock, replaced):
     """Entry of a symlink tree of the signed Wine in which only `replaced` was rebuilt.
 
+    `replaced` names one module of lib/wine/aarch64-unix, or a tuple of them.
+
     ui-lab/CADNativeUI/build.py copies the loaders and links everything else.
     The tree is entered through Contents/MacOS/wine, like the signed app:
     entering through lib/wine/aarch64-unix/wine.app stops SOLIDWORKS at its
     splash screen (ui-lab/CADNativeUI/WINDOWS_RU.md, 4.1).
     """
-    module = WINE_MODULES / replaced
+    modules = {WINE_MODULES / name for name in ((replaced,) if isinstance(replaced, str) else replaced)}
 
     def check(relative):
         names = {item.name for item in (app / relative).iterdir()}
@@ -221,7 +236,7 @@ def tree_wine(app, stock, replaced):
             raise RuntimeError(f"The Wine tree lists other files than the signed app in {relative}")
         for name in sorted(names):
             path, item = relative / name, app / relative / name
-            if path == module:
+            if path in modules:
                 continue
             original = stock / path
             if item.is_symlink():
@@ -240,9 +255,85 @@ def tree_wine(app, stock, replaced):
         raise RuntimeError("The Wine tree must hold its own Contents/MacOS/wine")
     # The outer bundle seal lists the signed module, so only the nested bundle
     # and the rebuilt library are checked with codesign.
-    for item in (WINE_MODULES / "wine.app", module):
+    for item in (WINE_MODULES / "wine.app", *sorted(modules)):
         sp.run(["/usr/bin/codesign", "--verify", "--strict", app / item], check=True)
     return app / "MacOS/wine"
+
+
+def release_runtime(version, stock):
+    """CADNativeUI release (ui-lab/CADNativeUI/build_release.py): one tree with winemac.so and
+    win32u.so rebuilt, and the guest bridge for the macOS menu bar and Finder panels."""
+    version = version.resolve(strict=True)
+    manifest = json.loads((version / "runtime-manifest.json").read_text())
+    app = version / "MetalSharp-Wine.app/Contents"
+    for name in ("winemac.so", "win32u.so"):
+        key = name.removesuffix(".so")
+        if (digest(stock / WINE_MODULES / name) != manifest[f"stock_{key}_sha256"]
+                or digest(app / WINE_MODULES / name) != manifest[f"{key}_sha256"]):
+            raise RuntimeError(f"{name} differs from the CADNativeUI release build")
+    bridge = version / "cadnativeui_bridge.exe"
+    if digest(bridge) != manifest["bridge_sha256"]:
+        raise RuntimeError("The CADNativeUI bridge differs from its release checksum")
+    return tree_wine(app, stock, ("winemac.so", "win32u.so")), bridge
+
+
+# Documents SOLIDWORKS hands to the shell (BOM and table exports, PDFs, reports) open in
+# the Mac application LaunchServices chooses: Excel or Numbers, Preview, Word or Pages.
+MAC_DOCUMENTS = (".xlsx", ".xls", ".xlsm", ".csv", ".docx", ".doc", ".rtf", ".pptx", ".pdf", ".txt",
+                 ".htm", ".html", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".zip")
+MAC_DOCUMENT_CLASS = "CADNativeUI.MacDocument"
+
+
+def registry_defaults(path):
+    """{lower-case key: default value or None} of a Wine registry file such as user.reg."""
+    keys, key = {}, None
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        for line in stream:
+            if line.startswith("["):
+                key = line[1:line.rindex("]")].replace("\\\\", "\\").lower()
+                keys[key] = None
+            elif key and line.startswith("@="):
+                keys[key] = line[2:].strip().strip('"')
+    return keys
+
+
+@contextmanager
+def mac_document_associations(reg, prefix):
+    """Session-only shell associations for MAC_DOCUMENTS: winebrowser hands them to macOS open.
+    Extensions the prefix already associates keep their handler; what is added is removed."""
+    user, machine = (registry_defaults(prefix / name) for name in ("user.reg", "system.reg"))
+    missing = [extension for extension in MAC_DOCUMENTS
+               if f"software\\classes\\{extension}" not in machine
+               and user.get(f"software\\classes\\{extension}", MAC_DOCUMENT_CLASS) == MAC_DOCUMENT_CLASS]
+    root = "HKEY_CURRENT_USER\\Software\\Classes\\"
+    added = [f"[{root}{MAC_DOCUMENT_CLASS}\\shell\\open\\command]",
+             '@="C:\\\\windows\\\\system32\\\\winebrowser.exe \\"%1\\""', ""]
+    for extension in missing:
+        added += [f"[{root}{extension}]", f'@="{MAC_DOCUMENT_CLASS}"', ""]
+    removed = [f"[-{root}{name}]" for name in (*missing, MAC_DOCUMENT_CLASS)]
+    reg.import_lines(added, prefix / "drive_c")
+    try:
+        yield
+    finally:
+        reg.import_lines(removed, prefix / "drive_c")
+
+
+@contextmanager
+def mapped_drive(prefix, letter, target):
+    """dosdevices/<letter>: -> target for this session (an existing different mapping is an error)."""
+    target = target.resolve(strict=True)
+    drive = prefix / f"dosdevices/{letter.lower()}:"
+    if drive.is_symlink() and drive.resolve() == target:
+        yield
+        return
+    if drive.exists() or drive.is_symlink():
+        raise RuntimeError(f"The {letter.upper()}: drive already maps another folder")
+    drive.symlink_to(target, target_is_directory=True)
+    try:
+        yield
+    finally:
+        if drive.is_symlink() and drive.resolve() == target:
+            drive.unlink()
 
 
 def cad_native_ui_runtime(config, prefix, stock, overlay, hashes, use_stock):
@@ -330,6 +421,9 @@ def main():
     prefix = prefix_path.resolve(strict=True)
     ui_experiment = cfg.get("ui_experiment") is True
     native_ui = cfg.get("cad_native_ui") is True
+    release = cfg.get("cadnativeui_release")
+    if release and (ui_experiment or native_ui or args.taskpane_candidate or args.initialize_adapter):
+        parser.error("The CADNativeUI release configuration does not combine with laboratory modes")
     if (args.stock_winemac or args.native_winemac or args.taskpane_gecko or args.sw_compat) and not native_ui:
         parser.error("WineMac and Gecko controls require the private CADNativeUI configuration")
     if args.sw_compat and args.native_winemac:
@@ -370,6 +464,11 @@ def main():
             wine = sw_compat_runtime(args.config, runtime)
             mode += ", SOLIDWORKS compatibility win32u"
         print(f"CADNativeUI launcher: {mode}", flush=True)
+    bridge = None
+    if release:
+        wine, bridge = release_runtime(Path(release).expanduser(), runtime)
+        print("CADNativeUI release: macOS menu bar, Finder panels, partial flush, PropertyManager fixes",
+              flush=True)
     for path in (wine, server):
         sp.run(["/usr/bin/lipo", "-verify_arch", "arm64", path], check=True)
     if args.check:
@@ -409,7 +508,14 @@ def main():
             if name in cfg:
                 stack.enter_context(staged_dll(Path(cfg[name]).expanduser().resolve(strict=True),
                                   prefix / "drive_c/windows/system32" / target))
+        if not args.check_profile and cfg.get("local_workspace"):
+            stack.enter_context(mapped_drive(prefix, "W", Path(cfg["local_workspace"]).expanduser()))
+        if release and not args.check_profile and cfg.get("home_drive", "H"):
+            # Finder panels save and open anywhere in the home folder.
+            stack.enter_context(mapped_drive(prefix, cfg.get("home_drive", "H"), Path.home()))
         reg = Registry(wine, env)
+        if release and not args.check_profile:
+            stack.enter_context(mac_document_associations(reg, prefix))
         if args.taskpane_candidate or args.taskpane_gecko:
             stack.enter_context(temporary_bundled_gecko(reg, runtime, prefix / "drive_c"))
         if not (args.initialize_adapter or native_ui):
@@ -423,6 +529,9 @@ def main():
                     process_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_TRACE="1")
                 if args.sw_compat:
                     process_env["CADNATIVEUI_SW_COMPAT"] = "1"
+                if release:
+                    process_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_SW_COMPAT="1",
+                                       CADNATIVEUI_NATIVE_MENU="1", CADNATIVEUI_MAC_KEYS="1")
                 if cfg.get("shutdown_helper"):
                     helper = Path(cfg["shutdown_helper"]).expanduser().resolve(strict=True)
                     if digest(helper) != cfg["shutdown_helper_sha256"]:
@@ -434,8 +543,27 @@ def main():
                     process_env.update(COR_ENABLE_PROFILING="1",
                                        COR_PROFILER="{86A1CA73-3E58-4AB7-B760-E6B0799152C1}",
                                        COR_PROFILER_PATH=guest_profiler, COR_PROFILER_PATH_64=guest_profiler)
-                result = sp.run([wine, r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe", *args.models],
-                                env=process_env, cwd=exe.parent).returncode
+                cad = sp.Popen([wine, r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe", *args.models],
+                               env=process_env, cwd=exe.parent)
+                helper = None
+                if bridge:
+                    bridge_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                                      prefix="CADNativeUI-", dir=prefix / "drive_c")))
+                    shutil.copyfile(bridge, bridge_dir / bridge.name)
+                    bridge_env = {k: v for k, v in process_env.items()
+                                  if not k.startswith(("COR_", "CADNATIVEUI_NATIVE_MENU"))}
+                    helper = sp.Popen([wine, fr"C:\{bridge_dir.name}\{bridge.name}"], env=bridge_env,
+                                      cwd=prefix / "drive_c", stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                try:
+                    result = cad.wait()
+                finally:
+                    if helper:
+                        # The bridge leaves within a poll interval once the frame is gone.
+                        try:
+                            helper.wait(timeout=20)
+                        except sp.TimeoutExpired:
+                            helper.terminate()
+                            helper.wait(timeout=10)
         finally:
             try:
                 drain(45)

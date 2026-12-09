@@ -78,6 +78,10 @@ def compile_driver(source, tools, stock, output, provenance=False):
         flush_patch = patch.with_name("winemac-partial-flush.patch")
         sp.run(["git", "apply", "--check", flush_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", flush_patch], cwd=source, check=True)
+        # The application's Win32 menu in the macOS menu bar, Finder panels; runtime opt-in.
+        menu_patch = patch.with_name("winemac-native-menu.patch")
+        sp.run(["git", "apply", "--check", menu_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", menu_patch], cwd=source, check=True)
     if provenance:
         trace_patch = patch.with_name("surface-provenance.patch")
         sp.run(["git", "apply", "--check", trace_patch], cwd=source, check=True)
@@ -116,7 +120,7 @@ def compile_driver(source, tools, stock, output, provenance=False):
             "-weak_framework", "GameController"], check=True)
     symbols = sp.check_output(["/usr/bin/nm", output], text=True)
     expected = ("_macdrv_place_client_view", "_macdrv_exchange_client_views",
-                *(() if provenance else ("_macdrv_partial_flush_enabled",)))
+                *(() if provenance else ("_macdrv_partial_flush_enabled", "_macdrv_set_native_menu_bar")))
     for symbol in expected:
         if not any(row.endswith(" " + symbol) for row in symbols.splitlines()):
             raise RuntimeError(f"The linked WineMac lacks the transaction implementation: {symbol}")
@@ -131,8 +135,11 @@ REAL = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionprofile"
         Path("_CodeSignature"), MODULES)
 
 
-def wine_tree(stock, output, module, candidate):
-    """Mirror `stock` (a signed Contents directory) at `output`, with `module` rebuilt."""
+def wine_tree(stock, output, module, candidate=None):
+    """Mirror `stock` (a signed Contents directory) at `output`, with `module` rebuilt.
+
+    `module` may instead map several module names to their rebuilt files."""
+    modules = module if isinstance(module, dict) else {module: candidate}
     def populate(relative):
         (output / relative).mkdir()
         for item in (stock / relative).iterdir():
@@ -149,15 +156,16 @@ def wine_tree(stock, output, module, candidate):
 
     output.parent.mkdir()
     populate(Path("."))
-    replaced = output / MODULES / module
-    replaced.unlink()
-    shutil.copy2(candidate, replaced)
+    for name, rebuilt in modules.items():
+        replaced = output / MODULES / name
+        replaced.unlink()
+        shutil.copy2(rebuilt, replaced)
     for path in (Path("MacOS/wine"), MODULES / "ntdll.so", MODULES / "win32u.so", MODULES / "winemac.so"):
-        if path != MODULES / module and digest(output / path) != digest(stock / path):
+        if path.name not in modules and digest(output / path) != digest(stock / path):
             raise RuntimeError(f"The tree changed {path}")
     # codesign on MacOS/wine would check the outer bundle seal, which lists the
-    # signed module; the nested wine.app bundle and the rebuilt module are whole.
-    for path in (MODULES / "wine.app", MODULES / module):
+    # signed module; the nested wine.app bundle and the rebuilt modules are whole.
+    for path in (MODULES / "wine.app", *(MODULES / name for name in modules)):
         sp.run(["/usr/bin/codesign", "--verify", "--strict", output / path], check=True)
 
 

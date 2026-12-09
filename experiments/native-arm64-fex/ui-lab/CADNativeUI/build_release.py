@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Assemble the CADNativeUI release runtime.
+
+One symlink tree of the signed MetalSharp Wine (build.wine_tree) in which two
+modules are rebuilt from verified laboratory builds, plus the guest bridge:
+
+- winemac.so from build.py: native UI transactions, foreground rule, partial
+  surface flush and the native menu bar with Finder panels (all opt-in);
+- win32u.so from build_win32u.py: SOLIDWORKS PropertyManager compatibility
+  (CADNATIVEUI_SW_COMPAT=1);
+- cadnativeui_bridge.exe, compiled here with MinGW.
+
+  build_release.py LAB VERSION --winemac-from DIR --win32u-from DIR
+
+DIR are version directories whose runtime-manifest.json names the module hash.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess as sp
+import tempfile
+
+from build import MODULES, REV, SIGNED, wine_tree
+
+HERE = Path(__file__).resolve().parent
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verified_module(version, name):
+    manifest = json.loads((version / "runtime-manifest.json").read_text())
+    module = version / "MetalSharp-Wine.app/Contents" / MODULES / name
+    expected = manifest[name.replace(".so", "_sha256")]
+    if digest(module) != expected:
+        raise RuntimeError(f"{module} differs from its manifest")
+    return module, manifest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("lab", type=Path)
+    parser.add_argument("version", type=Path, help="new directory under .local/versions")
+    parser.add_argument("--winemac-from", type=Path, required=True)
+    parser.add_argument("--win32u-from", type=Path, required=True)
+    parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
+    args = parser.parse_args()
+    local = args.lab.resolve(strict=True) / ".local"
+    stock = local / SIGNED
+    version = args.version.absolute()
+    if version.parent != local / "versions" or version.exists():
+        raise RuntimeError("Give a new directory under .local/versions")
+    winemac, winemac_manifest = verified_module(args.winemac_from.resolve(strict=True), "winemac.so")
+    win32u, win32u_manifest = verified_module(args.win32u_from.resolve(strict=True), "win32u.so")
+    for name, manifest in (("winemac.so", winemac_manifest), ("win32u.so", win32u_manifest)):
+        key = "stock_" + name.replace(".so", "_sha256")
+        if manifest.get("wine_revision") != REV or digest(stock / MODULES / name) != manifest[key]:
+            raise RuntimeError(f"{name} was not built against the pinned signed Wine")
+
+    version.mkdir()
+    with tempfile.TemporaryDirectory(prefix=".build-", dir=version) as temp:
+        staging = Path(temp)
+        wine_tree(stock, staging / "MetalSharp-Wine.app/Contents", {"winemac.so": winemac, "win32u.so": win32u})
+        bridge = staging / "cadnativeui_bridge.exe"
+        sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                HERE / "cadnativeui_bridge.c", "-o", bridge,
+                "-lole32", "-loleaut32", "-luser32", "-lshell32", "-luuid"], check=True)
+        (staging / "MetalSharp-Wine.app").rename(version / "MetalSharp-Wine.app")
+        bridge.rename(version / "cadnativeui_bridge.exe")
+    app = version / "MetalSharp-Wine.app/Contents"
+    (version / "runtime-manifest.json").write_text(json.dumps({
+        "wine_revision": REV,
+        "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, winemac.so and win32u.so rebuilt",
+        "entry": "MetalSharp-Wine.app/Contents/MacOS/wine",
+        "stock_winemac_sha256": winemac_manifest["stock_winemac_sha256"],
+        "winemac_sha256": digest(app / MODULES / "winemac.so"),
+        "stock_win32u_sha256": win32u_manifest["stock_win32u_sha256"],
+        "win32u_sha256": digest(app / MODULES / "win32u.so"),
+        "bridge_sha256": digest(version / "cadnativeui_bridge.exe"),
+        "winemac_patches": ["winemac-native-ui.patch", "winemac-foreground.patch", "winemac-partial-flush.patch",
+                            "winemac-native-menu.patch"],
+        "win32u_patch": win32u_manifest.get("patch"),
+        "opt_in": ["CADNATIVEUI_PARTIAL_FLUSH", "CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_NATIVE_MENU=1",
+                   "CADNATIVEUI_MAC_KEYS=1"],
+    }, indent=2) + "\n")
+    print(version)
+
+
+if __name__ == "__main__":
+    main()
