@@ -24,6 +24,7 @@ import tempfile
 REV = "4baf68bd767aff04f3671cb8a80adca41c9a3eaf"
 DRIVER = Path("dlls/winemac.drv")
 MODULES = Path("lib/wine/aarch64-unix")
+WINE_LIB = Path("lib/wine")
 SIGNED = "signed/MetalSharp-Wine.app/Contents"
 STOCK_DRIVER = "f085e8238eeaa2d4d90c18621aaef013e890e06c7c585f2e65b2c4dcff681e87"
 
@@ -138,8 +139,13 @@ REAL = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionprofile"
 def wine_tree(stock, output, module, candidate=None):
     """Mirror `stock` (a signed Contents directory) at `output`, with `module` rebuilt.
 
-    `module` may instead map several module names to their rebuilt files."""
+    `module` may instead map several modules to their rebuilt files: a bare name is a
+    library in lib/wine/aarch64-unix, a path such as aarch64-windows/mshtml.dll is
+    relative to lib/wine."""
     modules = module if isinstance(module, dict) else {module: candidate}
+    replaced = {(WINE_LIB / name if "/" in str(name) else MODULES / name): rebuilt
+                for name, rebuilt in modules.items()}
+
     def populate(relative):
         (output / relative).mkdir()
         for item in (stock / relative).iterdir():
@@ -147,7 +153,7 @@ def wine_tree(stock, output, module, candidate=None):
             dest = output / path
             if path in REAL:
                 sp.run(["/bin/cp", "-c", "-R", "-p", item, dest], check=True)
-            elif any(leaf.is_relative_to(path) for leaf in REAL):
+            elif any(leaf != path and leaf.is_relative_to(path) for leaf in (*REAL, *replaced)):
                 populate(path)
             elif item.is_symlink() and not Path(item.readlink()).is_absolute():
                 dest.symlink_to(item.readlink())
@@ -156,16 +162,16 @@ def wine_tree(stock, output, module, candidate=None):
 
     output.parent.mkdir()
     populate(Path("."))
-    for name, rebuilt in modules.items():
-        replaced = output / MODULES / name
-        replaced.unlink()
-        shutil.copy2(rebuilt, replaced)
+    for path, rebuilt in replaced.items():
+        (output / path).unlink()
+        shutil.copy2(rebuilt, output / path)
     for path in (Path("MacOS/wine"), MODULES / "ntdll.so", MODULES / "win32u.so", MODULES / "winemac.so"):
-        if path.name not in modules and digest(output / path) != digest(stock / path):
+        if path not in replaced and digest(output / path) != digest(stock / path):
             raise RuntimeError(f"The tree changed {path}")
     # codesign on MacOS/wine would check the outer bundle seal, which lists the
-    # signed module; the nested wine.app bundle and the rebuilt modules are whole.
-    for path in (MODULES / "wine.app", *(MODULES / name for name in modules)):
+    # signed module; the nested wine.app bundle and the rebuilt libraries are whole.
+    # Rebuilt PE modules are not code-signed, as in the signed app.
+    for path in (MODULES / "wine.app", *(path for path in replaced if path.suffix == ".so")):
         sp.run(["/usr/bin/codesign", "--verify", "--strict", output / path], check=True)
 
 

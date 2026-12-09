@@ -1,0 +1,13 @@
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -275,7 +275,9 @@
+ */
+ static inline FT_Fixed FT_FixedFromFIXED(FIXED f)
+ {
+-    return (FT_Fixed)((int)f.value << 16 | (unsigned int)f.fract);
++    /* Build the 16.16 value in 32 bits and sign-extend it: FT_Fixed is 64-bit
++     * here, and a negative MAT2 entry such as -1.0 must not become +65535.0. */
++    return (FT_Fixed)(int)((unsigned int)(unsigned short)f.value << 16 | f.fract);
+ }
+ 
+ static BOOL is_hinting_enabled(void)

@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Build the pinned win32u.so with the opt-in SOLIDWORKS compatibility patch.
+"""Build the pinned win32u.so with the SOLIDWORKS patches.
 
 The result is a symlink tree of the signed MetalSharp-Wine.app with the
 loaders and bundle metadata copied and only win32u.so rebuilt
-(build.wine_tree), entered through Contents/MacOS/wine like the signed build.  The patch does nothing unless the
-process runs with CADNATIVEUI_SW_COMPAT=1.
+(build.wine_tree), entered through Contents/MacOS/wine like the signed build.
+
+- win32u-solidworks-compat.patch does nothing unless the process runs with
+  CADNATIVEUI_SW_COMPAT=1.
+- win32u-glyph-matrix-sign.patch always applies: GetGlyphOutline turned a
+  negative MAT2 entry into +65535 on 64-bit hosts, so rotated glyphs came back
+  65535 times too large (SOLIDWORKS drawing dimension values disappeared).
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -26,8 +31,9 @@ STOCK_WIN32U = "d28c7ff5223547bdfd4efc9852a01a168932975289b15b3b83bba701b3b58f40
 # The configured wmi-build tree was set up without Vulkan; the signed MetalSharp
 # win32u.so loads this library, so the rebuild must keep the same backend.
 DEFINES = ['-DSONAME_LIBVULKAN="libvulkan.1.dylib"']
-PATCH = Path(__file__).with_name("win32u-solidworks-compat.patch")
-VERSION = "cadnativeui-swcompat-v0.3"
+PATCHES = tuple(Path(__file__).with_name(name) for name in
+                ("win32u-solidworks-compat.patch", "win32u-glyph-matrix-sign.patch"))
+VERSION = "cadnativeui-swcompat-v0.4"
 
 
 def digest(path):
@@ -147,8 +153,9 @@ def main():
         extract(tools / "wine-source.tar.gz", source)
         if not args.plain:
             sp.run(["git", "init", "--quiet"], cwd=source, check=True)
-            sp.run(["git", "apply", "--check", PATCH], cwd=source, check=True)
-            sp.run(["git", "apply", "--verbose", PATCH], cwd=source, check=True)
+            for patch in PATCHES:
+                sp.run(["git", "apply", "--check", patch], cwd=source, check=True)
+                sp.run(["git", "apply", "--verbose", patch], cwd=source, check=True)
         candidate = staging / "win32u.so"
         with (staging / "build.log").open("w") as log:
             compile_win32u(source, configured, stock, candidate, log)
@@ -157,11 +164,11 @@ def main():
         wine_tree(stock, result / "MetalSharp-Wine.app/Contents", "win32u.so", candidate)
         shutil.copy2(staging / "build.log", result / "build.log")
         if not args.plain:
-            shutil.copy2(PATCH, result / PATCH.name)
+            for patch in PATCHES:
+                shutil.copy2(patch, result / patch.name)
         (result / "runtime-manifest.json").write_text(json.dumps({
             "wine_revision": REV,
-            "patch": None if args.plain else PATCH.name,
-            "patch_sha256": None if args.plain else digest(PATCH),
+            "patches": {} if args.plain else {patch.name: digest(patch) for patch in PATCHES},
             "stock_win32u_sha256": STOCK_WIN32U,
             "win32u_sha256": digest(result / "MetalSharp-Wine.app/Contents" / MODULES / "win32u.so"),
             "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, win32u.so rebuilt",
