@@ -1,0 +1,190 @@
+diff --git a/src/wine/include/wmgl_wine.h b/src/wine/include/wmgl_wine.h
+index 0ca8543..ac944a8 100644
+--- a/src/wine/include/wmgl_wine.h
++++ b/src/wine/include/wmgl_wine.h
+@@ -54,7 +54,7 @@ struct wmgl_pixel_format
+ };
+ 
+ /* Child windows a window's layer leaves room for (wmgl_window_placement). */
+-#define WMGL_MAX_HOLES 8
++#define WMGL_MAX_HOLES 32
+ 
+ struct wmgl_rect
+ {
+diff --git a/src/wine/pe/winemetalgl.c b/src/wine/pe/winemetalgl.c
+index f4d6ddc..07b215c 100644
+--- a/src/wine/pe/winemetalgl.c
++++ b/src/wine/pe/winemetalgl.c
+@@ -664,6 +664,17 @@ static BOOL is_tracked( HWND hwnd )
+     return found;
+ }
+ 
++/* The windows that have a drawable, up to `max`. */
++static unsigned int tracked_windows( HWND *hwnds, unsigned int max )
++{
++    unsigned int i, count;
++
++    AcquireSRWLockShared( &windows_lock );
++    for (i = count = 0; i < window_count && count < max; i++) hwnds[count++] = windows[i];
++    ReleaseSRWLockShared( &windows_lock );
++    return count;
++}
++
+ static BOOL CALLBACK enable_zorder_clip( INIT_ONCE *once, void *parameter, void **context )
+ {
+     char value[2];
+@@ -672,17 +683,58 @@ static BOOL CALLBACK enable_zorder_clip( INIT_ONCE *once, void *parameter, void
+     return TRUE;
+ }
+ 
++static BOOL zorder_clip_enabled(void)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    static BOOL enabled;
++    InitOnceExecuteOnce( &once, enable_zorder_clip, &enabled, NULL );
++    return enabled;
++}
++
++/* `shaped`: a window shows only its window region (SetWindowRgn), as user32
++ * draws and hit-tests it. SOLIDWORKS's CommandManager is a full-width window
++ * over the top of the model view whose region keeps of that strip only its
++ * tabs: the rest is the model view with its Heads-Up toolbar, which a hole
++ * the size of the window rectangle replaced with what Wine painted there. */
+ static BOOL union_window_rect( HRGN holes, HRGN temporary, HWND window, HWND root, HWND gone,
+-                               const RECT *clip )
++                               const RECT *clip, BOOL shaped )
+ {
+-    RECT rect;
++    RECT rect, whole;
++    HRGN shape;
++    BOOL ok;
++
+     if (window == gone || !IsWindowVisible( window ) ||
+         (GetWindowLongW( window, GWL_EXSTYLE ) & WS_EX_TRANSPARENT)) return TRUE;
+     if (!GetWindowRect( window, &rect )) return FALSE;
+     MapWindowPoints( HWND_DESKTOP, root, (POINT *)&rect, 2 );
++    whole = rect;
+     if (!IntersectRect( &rect, &rect, clip )) return TRUE;
+-    return SetRectRgn( temporary, rect.left, rect.top, rect.right, rect.bottom ) &&
+-           CombineRgn( holes, holes, temporary, RGN_OR ) != ERROR;
++    if (!SetRectRgn( temporary, rect.left, rect.top, rect.right, rect.bottom )) return FALSE;
++    if (shaped && (shape = CreateRectRgn( 0, 0, 0, 0 )))
++    {
++        /* The region is relative to the window rectangle's top left corner. */
++        ok = GetWindowRgn( window, shape ) == ERROR ||
++             (OffsetRgn( shape, whole.left, whole.top ) != ERROR &&
++              CombineRgn( temporary, temporary, shape, RGN_AND ) != ERROR);
++        DeleteObject( shape );
++        if (!ok) return FALSE;
++    }
++    return CombineRgn( holes, holes, temporary, RGN_OR ) != ERROR;
++}
++
++static BOOL union_holes( HRGN holes, HRGN temporary, HWND hwnd, HWND root, HWND gone, const RECT *clip,
++                         BOOL shaped )
++{
++    HWND win, other;
++
++    if (SetRectRgn( holes, 0, 0, 0, 0 ) == ERROR) return FALSE;
++    for (other = GetWindow( hwnd, GW_CHILD ); other; other = GetWindow( other, GW_HWNDNEXT ))
++        if (!is_tracked( other ) && !union_window_rect( holes, temporary, other, root, gone, clip, shaped ))
++            return FALSE;
++    for (win = hwnd; win && win != root; win = GetAncestor( win, GA_PARENT ))
++        for (other = GetWindow( win, GW_HWNDPREV ); other; other = GetWindow( other, GW_HWNDPREV ))
++            if (!union_window_rect( holes, temporary, other, root, gone, clip, shaped )) return FALSE;
++    return TRUE;
+ }
+ 
+ /* The Metal view is composited over the complete Wine content view.
+@@ -692,27 +744,25 @@ static BOOL union_window_rect( HRGN holes, HRGN temporary, HWND window, HWND roo
+ static BOOL zorder_clip_holes( HWND hwnd, HWND root, HWND gone, const RECT *clip,
+                                struct wmgl_window_placement *placement )
+ {
+-    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+-    static BOOL enabled;
+     struct { RGNDATAHEADER header; RECT rects[WMGL_MAX_HOLES]; } data;
+-    HWND win, other;
+     HRGN holes, temporary;
+     BOOL ok = FALSE;
+-    DWORD size;
++    DWORD size = 0;
++    int pass;
+ 
+-    InitOnceExecuteOnce( &once, enable_zorder_clip, &enabled, NULL );
+-    if (!enabled || !placement->visible || IsRectEmpty( clip )) return FALSE;
++    if (!zorder_clip_enabled() || !placement->visible || IsRectEmpty( clip )) return FALSE;
+     holes = CreateRectRgn( 0, 0, 0, 0 );
+     temporary = CreateRectRgn( 0, 0, 0, 0 );
+     if (!holes || !temporary) goto done;
+-    for (other = GetWindow( hwnd, GW_CHILD ); other; other = GetWindow( other, GW_HWNDNEXT ))
+-        if (!is_tracked( other ) && !union_window_rect( holes, temporary, other, root, gone, clip )) goto done;
+-    for (win = hwnd; win && win != root; win = GetAncestor( win, GA_PARENT ))
+-        for (other = GetWindow( win, GW_HWNDPREV ); other; other = GetWindow( other, GW_HWNDPREV ))
+-            if (!union_window_rect( holes, temporary, other, root, gone, clip )) goto done;
+-
+-    size = GetRegionData( holes, sizeof(data), (RGNDATA *)&data );
+-    if (!size || data.header.nCount > WMGL_MAX_HOLES) goto done;
++    /* Window regions first; when their outline takes more rectangles than
++     * a placement has, the windows' rectangles as before. */
++    for (pass = 0; pass < 2 && !size; pass++)
++    {
++        if (!union_holes( holes, temporary, hwnd, root, gone, clip, !pass )) goto done;
++        if ((size = GetRegionData( holes, sizeof(data), (RGNDATA *)&data )) && data.header.nCount > WMGL_MAX_HOLES)
++            size = 0;
++    }
++    if (!size) goto done;
+     for (DWORD i = 0; i < data.header.nCount; ++i)
+     {
+         const RECT *rect = &data.rects[i];
+@@ -799,13 +849,34 @@ static void CALLBACK child_window_event( HWINEVENTHOOK hook, DWORD event, HWND h
+                                          DWORD thread, DWORD time )
+ {
+     struct wmgl_place_window_params params;
+-    HWND parent;
++    BOOL going = event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY;
++    HWND parent, drawables[16];
++    unsigned int i, count;
+ 
+     if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
+     if (!(GetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD) || !(parent = GetAncestor( hwnd, GA_PARENT ))) return;
+-    if (!is_tracked( parent )) return;
+-    hwnd_placement( parent, event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY ? hwnd : NULL, &params.window );
+-    wmgl_unix_call( unix_wmgl_place_window, &params );
++    if (is_tracked( parent ))
++    {
++        hwnd_placement( parent, going ? hwnd : NULL, &params.window );
++        wmgl_unix_call( unix_wmgl_place_window, &params );
++        return;
++    }
++    /* A window beside one of a drawable's ancestors changes what of the
++     * drawable shows too (SOLIDWORKS's Task Pane sliding out over the model
++     * view; SetWindowRgn, which moves nothing, sends a location change). A
++     * drawable that is not drawing (a model at rest) would keep its old holes
++     * until its next swap. */
++    if (!going && event != EVENT_OBJECT_SHOW && event != EVENT_OBJECT_LOCATIONCHANGE) return;
++    if (!zorder_clip_enabled()) return;
++    count = tracked_windows( drawables, sizeof(drawables) / sizeof(drawables[0]) );
++    for (i = 0; i < count; i++)
++    {
++        if (!IsChild( parent, drawables[i] )) continue;
++        /* Not when the window holds the drawable: then it is no hole. */
++        hwnd_placement( drawables[i], going && drawables[i] != hwnd && !IsChild( hwnd, drawables[i] ) ? hwnd : NULL,
++                        &params.window );
++        wmgl_unix_call( unix_wmgl_place_window, &params );
++    }
+ }
+ 
+ static BOOL CALLBACK watch_child_windows( INIT_ONCE *once, void *param, void **context )
+diff --git a/src/wine/unix/wmgl_window.h b/src/wine/unix/wmgl_window.h
+index ebb955a..7e5a6dd 100644
+--- a/src/wine/unix/wmgl_window.h
++++ b/src/wine/unix/wmgl_window.h
+@@ -7,7 +7,7 @@
+ #include <stdint.h>
+ 
+ /* WMGL_MAX_HOLES and struct wmgl_rect of wmgl_wine.h. */
+-#define WMGL_WINDOW_MAX_HOLES 8
++#define WMGL_WINDOW_MAX_HOLES 32
+ 
+ struct wmgl_hole
+ {

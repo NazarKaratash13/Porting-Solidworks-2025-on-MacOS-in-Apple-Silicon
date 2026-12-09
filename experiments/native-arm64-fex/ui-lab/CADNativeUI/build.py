@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Build a pinned WineMac in a thin local runtime, reusing signed Wine components."""
+"""Build a pinned WineMac into a symlink tree of the signed Wine.
+
+Wine finds ntdll.so next to the executable it starts from and its modules next
+to ntdll.so, so the tree holds real copies of Contents/MacOS/wine, the loader
+modules and wine.app, and links everything else to MetalSharp-Wine.app.  It is
+entered through Contents/MacOS/wine like the signed build: the earlier thin
+runtime was entered through lib/wine/aarch64-unix/wine.app, and SOLIDWORKS
+never got past its splash screen that way (WINDOWS_RU.md, 4.1).  An APFS clone
+would work as well, but the laboratory storage budget charges clones in full.
+"""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -59,6 +68,16 @@ def compile_driver(source, tools, stock, output, provenance=False):
     sp.run(["git", "init", "--quiet"], cwd=source, check=True)
     sp.run(["git", "apply", "--check", patch], cwd=source, check=True)
     sp.run(["git", "apply", "--verbose", patch], cwd=source, check=True)
+    # A process that has been active once no longer takes the foreground when it shows a window.
+    foreground_patch = patch.with_name("winemac-foreground.patch")
+    sp.run(["git", "apply", "--check", foreground_patch], cwd=source, check=True)
+    sp.run(["git", "apply", "--verbose", foreground_patch], cwd=source, check=True)
+    # Copy only the changed part of a window surface; runtime opt-in, on with the transactions.
+    # The provenance build compares the whole DIB with the IOSurface and keeps full copies.
+    if not provenance:
+        flush_patch = patch.with_name("winemac-partial-flush.patch")
+        sp.run(["git", "apply", "--check", flush_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", flush_patch], cwd=source, check=True)
     if provenance:
         trace_patch = patch.with_name("surface-provenance.patch")
         sp.run(["git", "apply", "--check", trace_patch], cwd=source, check=True)
@@ -96,42 +115,50 @@ def compile_driver(source, tools, stock, output, provenance=False):
             *(arg for framework in frameworks for arg in ("-framework", framework)),
             "-weak_framework", "GameController"], check=True)
     symbols = sp.check_output(["/usr/bin/nm", output], text=True)
-    for symbol in ("_macdrv_place_client_view", "_macdrv_exchange_client_views"):
+    expected = ("_macdrv_place_client_view", "_macdrv_exchange_client_views",
+                *(() if provenance else ("_macdrv_partial_flush_enabled",)))
+    for symbol in expected:
         if not any(row.endswith(" " + symbol) for row in symbols.splitlines()):
             raise RuntimeError(f"The linked WineMac lacks the transaction implementation: {symbol}")
     sp.run(["/usr/bin/codesign", "--sign", "-", "--timestamp=none", output], check=True)
     sp.run(["/usr/bin/codesign", "--verify", "--strict", output], check=True)
 
 
-def thin_runtime(stock, output, candidate):
-    # The loader path and ntdll.so determine Wine's built-in DLL directory.
-    # Keep these real files and preserve the original signed loader bundles.
-    copies = {MODULES / "ntdll.so", MODULES / "win32u.so", MODULES / "wine.app"}
-    leaves = copies | {MODULES / "winemac.so"}
+# Real files (APFS clones); everything else links to the signed app.  The
+# kernel kills Contents/MacOS/wine (SIGKILL at exec) unless the bundle's
+# Info.plist, provisioning profile and signature files are real files too.
+REAL = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionprofile"), Path("CodeResources"),
+        Path("_CodeSignature"), MODULES)
 
+
+def wine_tree(stock, output, module, candidate):
+    """Mirror `stock` (a signed Contents directory) at `output`, with `module` rebuilt."""
     def populate(relative):
-        target = output / relative
-        target.mkdir()
+        (output / relative).mkdir()
         for item in (stock / relative).iterdir():
             path = relative / item.name
             dest = output / path
-            if path == MODULES / "winemac.so":
-                shutil.copy2(candidate, dest)
-            elif path in copies:
-                if item.is_dir():
-                    sp.run(["/usr/bin/ditto", item, dest], check=True)
-                else:
-                    sp.run(["/bin/cp", "-p", item, dest], check=True)
-            elif any(leaf.is_relative_to(path) for leaf in leaves):
+            if path in REAL:
+                sp.run(["/bin/cp", "-c", "-R", "-p", item, dest], check=True)
+            elif any(leaf.is_relative_to(path) for leaf in REAL):
                 populate(path)
             elif item.is_symlink() and not Path(item.readlink()).is_absolute():
                 dest.symlink_to(item.readlink())
             else:
                 dest.symlink_to(item, target_is_directory=item.is_dir())
 
+    output.parent.mkdir()
     populate(Path("."))
-    for name in ("wine.app", "ntdll.so", "win32u.so", "winemac.so"):
-        sp.run(["/usr/bin/codesign", "--verify", "--strict", output / MODULES / name], check=True)
+    replaced = output / MODULES / module
+    replaced.unlink()
+    shutil.copy2(candidate, replaced)
+    for path in (Path("MacOS/wine"), MODULES / "ntdll.so", MODULES / "win32u.so", MODULES / "winemac.so"):
+        if path != MODULES / module and digest(output / path) != digest(stock / path):
+            raise RuntimeError(f"The tree changed {path}")
+    # codesign on MacOS/wine would check the outer bundle seal, which lists the
+    # signed module; the nested wine.app bundle and the rebuilt module are whole.
+    for path in (MODULES / "wine.app", MODULES / module):
+        sp.run(["/usr/bin/codesign", "--verify", "--strict", output / path], check=True)
 
 
 def main():
@@ -139,7 +166,7 @@ def main():
     parser.add_argument("lab", type=Path)
     parser.add_argument("version", type=Path)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--stock-test", action="store_true", help="Reuse the stock driver to test thin runtime relocation")
+    mode.add_argument("--stock-test", action="store_true", help="Use the stock driver to test the tree layout")
     mode.add_argument("--provenance", action="store_true", help="Add opt-in GDI, IOSurface and input checkpoints")
     args = parser.parse_args()
     local = args.lab.resolve(strict=True) / ".local"
@@ -147,7 +174,7 @@ def main():
     version = args.version.resolve(strict=True)
     if version.parent != local / "versions" or digest(stock / MODULES / "winemac.so") != STOCK_DRIVER:
         raise RuntimeError("Expected the pinned local Wine and a managed version directory")
-    name = "stock-layout" if args.stock_test else "runtime"
+    name = "MetalSharp-Wine-stock-layout.app" if args.stock_test else "MetalSharp-Wine.app"
     target = version / name
     if target.exists() or target.is_symlink():
         raise FileExistsError(target)
@@ -160,12 +187,18 @@ def main():
             extract_driver(tools / "wine-source.tar.gz", source)
             candidate = staging / "winemac.so"
             compile_driver(source, tools, stock, candidate, args.provenance)
-        thin_runtime(stock, staging / name, candidate)
+        wine_tree(stock, staging / name / "Contents", "winemac.so", candidate)
         (staging / name).rename(target)
     if not args.stock_test:
-        (version / "runtime-manifest.json").write_text(json.dumps({
-            "wine_revision": REV, "stock_winemac_sha256": STOCK_DRIVER,
-            "winemac_sha256": digest(target / MODULES / "winemac.so"),
+        manifest = version / "runtime-manifest.json"
+        built = digest(target / "Contents" / MODULES / "winemac.so")
+        if manifest.exists():
+            previous = json.loads(manifest.read_text()).get("winemac_sha256")
+            print(f"winemac.so {'matches' if previous == built else 'differs from'} the previous build")
+        manifest.write_text(json.dumps({
+            "wine_revision": REV, "stock_winemac_sha256": STOCK_DRIVER, "winemac_sha256": built,
+            "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, winemac.so rebuilt",
+            "entry": f"{name}/Contents/MacOS/wine",
         }, indent=2) + "\n")
     print(target)
 

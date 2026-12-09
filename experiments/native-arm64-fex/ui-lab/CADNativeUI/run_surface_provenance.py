@@ -94,12 +94,14 @@ def main():
     prefix = root/".local/managed/prefixes/mycnc-full-detail/prefix"
     if prefix != Path(cfg["prefix"]).resolve(strict=True):
         parser.error("Use the existing laboratory slot")
-    module = version/"runtime/lib/wine/aarch64-unix"
+    # Tree from build.py --provenance, entered like the signed app.
+    app = version/"MetalSharp-Wine.app/Contents"
+    module = app/"lib/wine/aarch64-unix"
     manifest = json.loads((version/"runtime-manifest.json").read_text())
     if digest(module/"winemac.so") != manifest["winemac_sha256"]:
         raise RuntimeError("The diagnostic module does not match the manifest")
     sp.run(["/usr/bin/codesign","--verify","--strict",module/"winemac.so"],check=True)
-    wine = module/"wine.app/Contents/MacOS/wine"
+    wine = app/"MacOS/wine"
     server = Path(cfg["runtime_app"])/"Contents/MacOS/wineserver"
     slot_lock = prefix.parents[2]/"locks/prefix.mycnc-full-detail.lock"
     env = {k:v for k,v in os.environ.items()

@@ -1,0 +1,45 @@
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index c0195df..c1e7704 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1651,6 +1651,20 @@ - (void) getSiblingWindowsForWindow:(WineWindow*)other ancestor:(WineWindow**)an
+         *ancestorOfOther = otherAncestors.lastObject;;
+     }
+ 
++    /* Main thread only, like the rest of window ordering. */
++    static BOOL shown_foreground_window;
++
++    static BOOL activate_on_every_show(void)
++    {
++        static dispatch_once_t once;
++        static BOOL enabled;
++        dispatch_once(&once, ^{
++            const char *value = getenv("CADNATIVEUI_ACTIVATE_ON_SHOW");
++            enabled = value && value[0] == '1' && !value[1];
++        });
++        return enabled;
++    }
++
+     /* Returns whether or not the window was ordered in, which depends on if
+        its frame intersects any screen. */
+     - (void) orderBelow:(WineWindow*)prev orAbove:(WineWindow*)next activate:(BOOL)activate
+@@ -1677,8 +1691,18 @@ - (void) orderBelow:(WineWindow*)prev orAbove:(WineWindow*)next activate:(BOOL)a
+             /* MetalSharp: bring Wine to the front whenever one of its windows
+                is shown, so a game or launcher doesn't open behind the app that
+                started it. Windows that don't take the foreground (tooltips,
+-               WS_EX_NOACTIVATE) still don't. */
++               WS_EX_NOACTIVATE) still don't.
++               CADNativeUI: only for the first such window of the process. A
++               later one appears while the user may be working in another
++               application, and on Windows a background process that shows a
++               window does not take the foreground. Activation that Win32
++               requests (activate) is unchanged. CADNATIVEUI_ACTIVATE_ON_SHOW=1
++               restores the MetalSharp behaviour for every window. */
+             bringToFront = !wasVisible && !self.noForeground && !self.preventsAppActivation;
++            if (bringToFront && shown_foreground_window && !activate_on_every_show())
++                bringToFront = FALSE;
++            else if (bringToFront)
++                shown_foreground_window = TRUE;
+             if (bringToFront)
+                 activate = TRUE;
+ 

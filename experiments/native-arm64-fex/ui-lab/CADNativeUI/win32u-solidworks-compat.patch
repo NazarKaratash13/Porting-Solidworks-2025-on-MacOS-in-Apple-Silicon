@@ -1,0 +1,106 @@
+diff -ru a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c	2026-12-08 13:53:52
++++ b/dlls/win32u/input.c	2026-12-08 13:53:52
+@@ -2010,6 +2010,27 @@
+     return TRUE;
+ }
+ 
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_SW_COMPAT=1.
++ * PropertyManager buttons in SOLIDWORKS take the mouse capture while hovered and
++ * call SetCapture() on themselves again from WM_LBUTTONDOWN.  Like Windows in
++ * test_DoubleSetCapture, Wine then sends WM_CAPTURECHANGED to the same window;
++ * the button handles it as a lost capture, releases it and drops the click.
++ * Upstream discusses the same opt-in quirk for SOLIDWORKS (Wine bug 27403,
++ * merge request 11578).  A SetCapture() that keeps the owner sends nothing. */
++static BOOL sw_compat_keep_capture( HWND hwnd, HWND previous )
++{
++    static int enabled = -1;
++
++    if (!hwnd || hwnd != previous) return FALSE;
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_SW_COMPAT" );
++        enabled = value && !strcmp( value, "1" );
++    }
++    if (enabled) TRACE( "capture stays on %p, no WM_CAPTURECHANGED\n", hwnd );
++    return enabled;
++}
++
+ /**********************************************************************
+  *		set_capture_window
+  */
+@@ -2037,6 +2058,12 @@
+     if (ret)
+     {
+         user_driver->pSetCapture( NtUserGetAncestor( hwnd, GA_ROOT ), gui_flags, NtUserGetAncestor( previous, GA_ROOT ) );
++
++        if (sw_compat_keep_capture( hwnd, previous ))
++        {
++            if (prev_ret) *prev_ret = previous;
++            return ret;
++        }
+ 
+         if (previous)
+             NtUserNotifyWinEvent( EVENT_SYSTEM_CAPTUREEND, previous, OBJID_WINDOW, 0 );
+diff -ru a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c	2026-12-08 13:53:52
++++ b/dlls/win32u/window.c	2026-12-08 13:53:52
+@@ -24,6 +24,7 @@
+ #endif
+ 
+ #include <assert.h>
++#include <stdlib.h>
+ 
+ #include "ntstatus.h"
+ #include "ntgdi_private.h"
+@@ -4298,6 +4299,35 @@
+ /*******************************************************************
+  *           NtUserSetWindowPos (win32u.@)
+  */
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_SW_COMPAT=1.
++ * PropertyManager section headers (child "Button" windows two levels under a
++ * "dvePage ScrollView") receive SetWindowPos(HWND_TOPMOST, ..., 0) as a restack
++ * request.  Applying the supplied geometry retriggers the MFC layout, which
++ * insets the header again until it has no width and its caption disappears
++ * (Wine bug 27403).  Keep the header geometry for exactly that call. */
++static BOOL sw_compat_keep_header( HWND hwnd )
++{
++    static const WCHAR buttonW[] = {'B','u','t','t','o','n',0};
++    static const WCHAR scrollviewW[] = {'d','v','e','P','a','g','e',' ','S','c','r','o','l','l','V','i','e','w',0};
++    static int enabled = -1;
++    WCHAR class_name[32], title[48];
++    UNICODE_STRING class_str = {.MaximumLength = sizeof(class_name), .Buffer = class_name};
++    HWND parent, scrollview;
++
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_SW_COMPAT" );
++        enabled = value && !strcmp( value, "1" );
++    }
++    if (!enabled) return FALSE;
++    if ((get_window_long( hwnd, GWL_STYLE ) & (WS_CHILD | WS_POPUP)) != WS_CHILD) return FALSE;
++    if (!NtUserGetClassName( hwnd, FALSE, &class_str ) || wcscmp( class_name, buttonW )) return FALSE;
++    if (!(parent = NtUserGetAncestor( hwnd, GA_PARENT ))) return FALSE;
++    if (!(scrollview = NtUserGetAncestor( parent, GA_PARENT ))) return FALSE;
++    return NtUserInternalGetWindowText( scrollview, title, ARRAY_SIZE(title) ) &&
++           !wcscmp( title, scrollviewW );
++}
++
+ BOOL WINAPI NtUserSetWindowPos( HWND hwnd, HWND after, INT x, INT y, INT cx, INT cy, UINT flags )
+ {
+     WINDOWPOS winpos;
+@@ -4322,7 +4352,14 @@
+     map_dpi_winpos( &winpos );
+ 
+     if (is_current_thread_window( hwnd ))
++    {
++        if (!flags && after == HWND_TOPMOST && sw_compat_keep_header( winpos.hwnd ))
++        {
++            TRACE( "keeping PropertyManager header geometry for %p\n", winpos.hwnd );
++            return TRUE;
++        }
+         return set_window_pos( &winpos, 0, 0 );
++    }
+ 
+     if (flags & SWP_ASYNCWINDOWPOS)
+         return NtUserMessageCall( winpos.hwnd, WM_WINE_SETWINDOWPOS, 0, (LPARAM)&winpos,
