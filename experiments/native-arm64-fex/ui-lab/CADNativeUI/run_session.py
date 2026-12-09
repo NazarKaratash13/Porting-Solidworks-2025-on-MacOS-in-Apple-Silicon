@@ -93,7 +93,8 @@ def session_code(path):
                           '''cad_command = wine_command(guest_exe, part)
             if ui_mode == "candidate":
                 cad_command[0] = str(ui_loader)
-                cad_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_TRACE="1")
+                cad_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_TRACE="1", **ui_flush_env)
+                result["cadnativeui_partial_flush"] = ui_flush_mode
             if ui_wine_signal_test:
                 cad_env["WINEMETALGL_CRASH_HANDLER"] = "0"
             result["cadnativeui_backend"] = ui_mode
@@ -150,7 +151,12 @@ def main():
                         help="Capture an unforced full-window image and Win32 hit targets after editing")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     parser.add_argument("--startup-timeout", type=int, default=240, metavar="SECONDS")
+    parser.add_argument("--partial-flush", choices=("on", "off", "verify"), default="on",
+                        help="Candidate only: copy changed window-surface areas (on), whole surfaces (off), "
+                             "or partial copies checked against the DIB after every flush (verify)")
     args = parser.parse_args()
+    if args.partial_flush != "on" and args.mode != "candidate":
+        parser.error("--partial-flush applies to the candidate WineMac")
     if not 60 <= args.startup_timeout <= 600:
         parser.error("--startup-timeout must be between 60 and 600 seconds")
     root = args.lab_root.resolve(strict=True)
@@ -195,7 +201,10 @@ def main():
                   "ui_panels": args.panels or args.panels_only, "inspect_panels": inspect_panels,
                   "ui_view_tools": VIEW_TOOLS,
                   "ui_wine_signal_test": ui_wine_signal_test,
-                  "ui_loader": loader, "ui_module": version / "runtime/lib/wine/aarch64-unix/winemac.so"})
+                  "ui_flush_mode": args.partial_flush,
+                  "ui_flush_env": {"on": {}, "off": {"CADNATIVEUI_PARTIAL_FLUSH": "0"},
+                                   "verify": {"CADNATIVEUI_PARTIAL_FLUSH_VERIFY": "1"}}[args.partial_flush],
+                  "ui_loader": loader, "ui_module": Path(loader).parents[1] / "lib/wine/aarch64-unix/winemac.so"})
 
 
 if __name__ == "__main__":

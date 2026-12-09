@@ -180,19 +180,69 @@ def ui_experiment_lock(config_path, prefix, runtime, overlay, hashes, candidate)
     local = version.parent.parent
     managed = local / "managed"
     expected_prefix = managed / "prefixes/mycnc-full-detail/prefix"
-    expected_overlay = (version / "overlay" if candidate
-                        else version.parent / "cadmetalgl-10fps-mt-v0.1/overlay")
-    bridge_hash = ("7e2ad5a2df7a7b3518bcd184e996b8c348c2553f2a64a5a088c8dab17bf167b7"
-                   if candidate else
-                   "e4156b23072524a79aba252425845afd3b3d31e5e086a6c30a56893730ad57e9")
+    # Verified (overlay, bridge) pairs. cadmetalgl-10fps-mt-v0.2-shaped-holes is the 10fps-mt core
+    # with the v0.4.0 bridge plus patches/cadmetalgl-window-shape-holes.patch (Heads-Up View and
+    # Task Pane over the model view); v0.1 is the measured 22.7 FPS checkpoint.
+    if candidate:
+        verified = {version / "overlay": "7e2ad5a2df7a7b3518bcd184e996b8c348c2553f2a64a5a088c8dab17bf167b7"}
+    else:
+        verified = {
+            version.parent / "cadmetalgl-10fps-mt-v0.1/overlay":
+                "e4156b23072524a79aba252425845afd3b3d31e5e086a6c30a56893730ad57e9",
+            version.parent / "cadmetalgl-10fps-mt-v0.2-shaped-holes/overlay":
+                "d76c39933a881cd30f55dbebd53ff25fe863406e414d56d267052716d5bf0d51",
+        }
     if (version != local / "versions/arm64-fex-v0.4.1-ui-stability"
             or local.name != ".local" or prefix != expected_prefix
             or not (expected_prefix.parent / "recipe.json").is_file()
-            or overlay != expected_overlay
+            or overlay not in verified
             or runtime != local / "signed/MetalSharp-Wine.app/Contents"
-            or hashes["aarch64-windows/cadmetalgl.dll"] != bridge_hash):
+            or hashes["aarch64-windows/cadmetalgl.dll"] != verified[overlay]):
         raise RuntimeError("The UI experiment requires its verified overlay and managed MyCNC slot")
     return managed / "locks/prefix.mycnc-full-detail.lock"
+
+
+WINE_MODULES = Path("lib/wine/aarch64-unix")
+
+
+def tree_wine(app, stock, replaced):
+    """Entry of a symlink tree of the signed Wine in which only `replaced` was rebuilt.
+
+    ui-lab/CADNativeUI/build.py copies the loaders and links everything else.
+    The tree is entered through Contents/MacOS/wine, like the signed app:
+    entering through lib/wine/aarch64-unix/wine.app stops SOLIDWORKS at its
+    splash screen (ui-lab/CADNativeUI/WINDOWS_RU.md, 4.1).
+    """
+    module = WINE_MODULES / replaced
+
+    def check(relative):
+        names = {item.name for item in (app / relative).iterdir()}
+        if names != {item.name for item in (stock / relative).iterdir()}:
+            raise RuntimeError(f"The Wine tree lists other files than the signed app in {relative}")
+        for name in sorted(names):
+            path, item = relative / name, app / relative / name
+            if path == module:
+                continue
+            original = stock / path
+            if item.is_symlink():
+                # Relative links (bin -> MacOS) stay relative and resolve inside the tree.
+                relative_link = original.is_symlink() and not Path(original.readlink()).is_absolute()
+                if (item.readlink() != original.readlink() if relative_link
+                        else item.resolve() != original.resolve()):
+                    raise RuntimeError(f"The Wine tree links {path} elsewhere")
+            elif item.is_dir():
+                check(path)
+            elif digest(item) != digest(original):
+                raise RuntimeError(f"Wine component differs from the signed control: {path}")
+
+    check(Path("."))
+    if not (app / "MacOS/wine").is_file() or (app / "MacOS/wine").is_symlink():
+        raise RuntimeError("The Wine tree must hold its own Contents/MacOS/wine")
+    # The outer bundle seal lists the signed module, so only the nested bundle
+    # and the rebuilt library are checked with codesign.
+    for item in (WINE_MODULES / "wine.app", module):
+        sp.run(["/usr/bin/codesign", "--verify", "--strict", app / item], check=True)
+    return app / "MacOS/wine"
 
 
 def cad_native_ui_runtime(config, prefix, stock, overlay, hashes, use_stock):
@@ -201,23 +251,27 @@ def cad_native_ui_runtime(config, prefix, stock, overlay, hashes, use_stock):
         raise RuntimeError("The WineMac candidate requires its private experimental version directory")
     control_config = version.parent / "arm64-fex-v0.4.1-ui-stability/config.json"
     shared_lock = ui_experiment_lock(control_config, prefix, stock, overlay, hashes, False)
-    native = stock / "lib/wine/aarch64-unix"
-    original = native / "winemac.so"
     if use_stock:
         return stock / "MacOS/wine", shared_lock
 
-    runtime = version / "runtime/lib/wine/aarch64-unix"
+    # Tree from ui-lab/CADNativeUI/build.py, only winemac.so rebuilt.
+    app = version / "MetalSharp-Wine.app/Contents"
     manifest = json.loads((version / "runtime-manifest.json").read_text())
-    if (digest(original) != manifest["stock_winemac_sha256"]
-            or digest(runtime / "winemac.so") != manifest["winemac_sha256"]):
+    if (digest(stock / WINE_MODULES / "winemac.so") != manifest["stock_winemac_sha256"]
+            or digest(app / WINE_MODULES / "winemac.so") != manifest["winemac_sha256"]):
         raise RuntimeError("WineMac checksum differs from the laboratory build")
-    for item in ("ntdll.so", "win32u.so", "wine.app/Contents/MacOS/wine"):
-        if digest(runtime / item) != digest(native / item):
-            raise RuntimeError(f"Wine component differs from the signed control: {item}")
-    wine_bundle = runtime / "wine.app"
-    for item in (wine_bundle, runtime / "winemac.so"):
-        sp.run(["/usr/bin/codesign", "--verify", "--strict", item], check=True)
-    return wine_bundle / "Contents/MacOS/wine", shared_lock
+    return tree_wine(app, stock, "winemac.so"), shared_lock
+
+
+def sw_compat_runtime(config, stock):
+    """Signed Wine tree with only win32u.so rebuilt (ui-lab/CADNativeUI/build_win32u.py)."""
+    version = config.resolve(strict=True).parent.parent / "cadnativeui-swcompat-v0.3"
+    app = version / "MetalSharp-Wine.app/Contents"
+    manifest = json.loads((version / "runtime-manifest.json").read_text())
+    if (digest(stock / WINE_MODULES / "win32u.so") != manifest["stock_win32u_sha256"]
+            or digest(app / WINE_MODULES / "win32u.so") != manifest["win32u_sha256"]):
+        raise RuntimeError("win32u.so differs from the SOLIDWORKS compatibility build")
+    return tree_wine(app, stock, "win32u.so")
 
 
 @contextmanager
@@ -263,6 +317,9 @@ def main():
                          help="Opt into the experimental CADNativeUI WineMac driver")
     parser.add_argument("--taskpane-gecko", action="store_true",
                         help="Use the bundled Gecko in this CADNativeUI session")
+    parser.add_argument("--sw-compat", action="store_true",
+                        help="Original WineMac with the rebuilt win32u and CADNATIVEUI_SW_COMPAT=1 "
+                             "(PropertyManager capture and header rules)")
     parser.add_argument("models", nargs="*")
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
@@ -273,8 +330,10 @@ def main():
     prefix = prefix_path.resolve(strict=True)
     ui_experiment = cfg.get("ui_experiment") is True
     native_ui = cfg.get("cad_native_ui") is True
-    if (args.stock_winemac or args.native_winemac or args.taskpane_gecko) and not native_ui:
+    if (args.stock_winemac or args.native_winemac or args.taskpane_gecko or args.sw_compat) and not native_ui:
         parser.error("WineMac and Gecko controls require the private CADNativeUI configuration")
+    if args.sw_compat and args.native_winemac:
+        parser.error("--sw-compat uses the original WineMac")
     if native_ui and (ui_experiment or args.initialize_adapter or args.check_profile):
         parser.error("CADNativeUI shares the current lab settings and v0.4.1 overlay")
     if args.taskpane_candidate and not ui_experiment:
@@ -307,6 +366,9 @@ def main():
         wine, lock_path = cad_native_ui_runtime(args.config, prefix, runtime, overlay, overlay_hashes,
                                                 not args.native_winemac)
         mode = "native surface transactions" if args.native_winemac else "original WineMac"
+        if args.sw_compat:
+            wine = sw_compat_runtime(args.config, runtime)
+            mode += ", SOLIDWORKS compatibility win32u"
         print(f"CADNativeUI launcher: {mode}", flush=True)
     for path in (wine, server):
         sp.run(["/usr/bin/lipo", "-verify_arch", "arm64", path], check=True)
@@ -359,6 +421,8 @@ def main():
                 process_env = env.copy()
                 if native_ui and args.native_winemac:
                     process_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_TRACE="1")
+                if args.sw_compat:
+                    process_env["CADNATIVEUI_SW_COMPAT"] = "1"
                 if cfg.get("shutdown_helper"):
                     helper = Path(cfg["shutdown_helper"]).expanduser().resolve(strict=True)
                     if digest(helper) != cfg["shutdown_helper_sha256"]:

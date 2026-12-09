@@ -128,10 +128,11 @@ def replay(args, root, cfg, out):
         driver_mode = "--stock-winemac"
         if args.provenance_version:
             version = str(args.provenance_version)
-            code = once(code, '    runtime = version / "runtime/lib/wine/aarch64-unix"',
-                        f'    runtime = Path({version!r}) / "runtime/lib/wine/aarch64-unix"')
-            code = once(code, '    manifest = json.loads((version / "runtime-manifest.json").read_text())',
-                        f'    manifest = json.loads((Path({version!r}) / "runtime-manifest.json").read_text())')
+            anchor = '    # Tree from ui-lab/CADNativeUI/build.py, only winemac.so rebuilt.\n'
+            code = once(code, anchor + '    app = version / "MetalSharp-Wine.app/Contents"\n'
+                        '    manifest = json.loads((version / "runtime-manifest.json").read_text())\n',
+                        anchor + f'    app = Path({version!r}) / "MetalSharp-Wine.app/Contents"\n'
+                        f'    manifest = json.loads((Path({version!r}) / "runtime-manifest.json").read_text())\n')
             # Keep the transaction experiment off to preserve the control's layout.
             code = once(code, '                    process_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_TRACE="1")',
                         '                    process_env.update(CADNATIVEUI_MOUSE_TRACE="1", '

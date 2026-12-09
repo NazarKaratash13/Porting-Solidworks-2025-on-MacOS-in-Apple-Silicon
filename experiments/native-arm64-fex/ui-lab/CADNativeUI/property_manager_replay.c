@@ -13,15 +13,27 @@ static int replay_boss_count(IDispatch *app, const WCHAR *path)
     IDispatch *doc = get_object(app, L"ActiveDoc", DISPATCH_PROPERTYGET);
     if (!doc) return 4;
     unsigned features = 0, bosses = 0;
+    WCHAR last[128] = L"";
     IDispatch *feature = get_object(doc, L"FirstFeature", DISPATCH_METHOD);
     IDispatch_Release(doc);
     while (feature && features < 1024) {
         VARIANT type;
         VariantInit(&type);
         invoke(feature, L"GetTypeName2", DISPATCH_METHOD, NULL, 0, &type);
+        /* SOLIDWORKS 2025 types the Boss-Extrude accepted here as "ICE"; the
+           control part already holds one as "Extrusion". */
         if (V_VT(&type) == VT_BSTR && V_BSTR(&type) &&
-            (!wcscmp(V_BSTR(&type), L"Boss") || !wcscmp(V_BSTR(&type), L"BossThin")))
+            (!wcscmp(V_BSTR(&type), L"Boss") || !wcscmp(V_BSTR(&type), L"BossThin") ||
+             !wcscmp(V_BSTR(&type), L"Extrusion") || !wcscmp(V_BSTR(&type), L"ICE")))
             bosses++;
+        if (V_VT(&type) == VT_BSTR && V_BSTR(&type)) {
+            VARIANT name;
+            VariantInit(&name);
+            invoke(feature, L"Name", DISPATCH_PROPERTYGET, NULL, 0, &name);
+            _snwprintf(last, ARRAYSIZE(last) - 1, L"%ls:%ls", V_BSTR(&type),
+                       V_VT(&name) == VT_BSTR && V_BSTR(&name) ? V_BSTR(&name) : L"?");
+            VariantClear(&name);
+        }
         features++;
         VariantClear(&type);
         IDispatch *next = get_object(feature, L"GetNextFeature", DISPATCH_METHOD);
@@ -32,7 +44,7 @@ static int replay_boss_count(IDispatch *app, const WCHAR *path)
         IDispatch_Release(feature);
         return 5;
     }
-    printf("cad_state features=%u bosses=%u\n", features, bosses);
+    printf("cad_state features=%u bosses=%u last=%ls\n", features, bosses, last);
     return features ? 0 : 6;
 }
 

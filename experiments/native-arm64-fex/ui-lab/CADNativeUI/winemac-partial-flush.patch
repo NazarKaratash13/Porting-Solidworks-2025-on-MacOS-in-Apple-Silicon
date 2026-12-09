@@ -1,0 +1,162 @@
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 5399ff7..c0195df 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -3215,19 +3215,36 @@ - (BOOL) wantsPeriodicDraggingUpdates
+ static uint64_t cad_windows_live, cad_windows_created, cad_windows_closed;
+ static uint64_t cad_iosurface_updates, cad_remote_updates;
+ 
++/* Window surface flushes (surface.c), counted on the thread that flushes. */
++uint64_t cad_flush_full, cad_flush_partial, cad_flush_bytes, cad_flush_surface_bytes, cad_flush_mismatch;
++static bool cad_partial_flush;
++bool cad_partial_flush_verify;
++
+ bool macdrv_native_ui_enabled(void)
+ {
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+         const char *mode = getenv("CADNATIVEUI_TRANSACTIONS");
+         const char *trace = getenv("CADNATIVEUI_TRACE");
++        const char *partial = getenv("CADNATIVEUI_PARTIAL_FLUSH");
+ 
+         cad_native_ui_enabled = mode && !strcmp(mode, "1");
+         cad_native_ui_trace = trace && !strcmp(trace, "1");
++        /* On with the transactions unless CADNATIVEUI_PARTIAL_FLUSH=0, or on its own with =1. */
++        cad_partial_flush = partial ? !strcmp(partial, "1") : cad_native_ui_enabled;
++        /* Test mode: compare the whole buffer with the DIB after every partial copy. */
++        partial = getenv("CADNATIVEUI_PARTIAL_FLUSH_VERIFY");
++        cad_partial_flush_verify = cad_partial_flush && partial && !strcmp(partial, "1");
+     });
+     return cad_native_ui_enabled;
+ }
+ 
++bool macdrv_partial_flush_enabled(void)
++{
++    macdrv_native_ui_enabled();
++    return cad_partial_flush;
++}
++
+ static void cad_native_ui_report(BOOL final_window)
+ {
+     uint64_t now;
+@@ -3239,7 +3256,9 @@ static void cad_native_ui_report(BOOL final_window)
+     fprintf(stderr, "CADNativeUI pid=%d backend=%s windows=%lu live=%llu highwater=%llu "
+             "created=%llu retired=%llu commits=%llu placements=%llu swaps=%llu skipped=%llu "
+             "pending=%llu peak=%llu lag_max_us=%llu wine_windows=%llu window_created=%llu "
+-            "window_closed=%llu iosurface_updates=%llu remote_updates=%llu\n",
++            "window_closed=%llu iosurface_updates=%llu remote_updates=%llu partial_flush=%d "
++            "flush_full=%llu flush_partial=%llu flush_mb=%llu flush_full_equivalent_mb=%llu "
++            "flush_verify=%d flush_mismatch_pixels=%llu\n",
+             getpid(), cad_native_ui_enabled ? "transactions" : "legacy",
+             (unsigned long)[[NSApp windows] count], (unsigned long long)cad_native_live,
+             (unsigned long long)cad_native_highwater, (unsigned long long)cad_native_generation,
+@@ -3250,7 +3269,14 @@ static void cad_native_ui_report(BOOL final_window)
+             (unsigned long long)__atomic_load_n(&cad_native_peak, __ATOMIC_RELAXED),
+             (unsigned long long)(cad_native_lag / 1000), (unsigned long long)cad_windows_live,
+             (unsigned long long)cad_windows_created, (unsigned long long)cad_windows_closed,
+-            (unsigned long long)cad_iosurface_updates, (unsigned long long)cad_remote_updates);
++            (unsigned long long)cad_iosurface_updates, (unsigned long long)cad_remote_updates,
++            cad_partial_flush,
++            (unsigned long long)__atomic_load_n(&cad_flush_full, __ATOMIC_RELAXED),
++            (unsigned long long)__atomic_load_n(&cad_flush_partial, __ATOMIC_RELAXED),
++            (unsigned long long)(__atomic_load_n(&cad_flush_bytes, __ATOMIC_RELAXED) >> 20),
++            (unsigned long long)(__atomic_load_n(&cad_flush_surface_bytes, __ATOMIC_RELAXED) >> 20),
++            cad_partial_flush_verify,
++            (unsigned long long)__atomic_load_n(&cad_flush_mismatch, __ATOMIC_RELAXED));
+ }
+ 
+ static uint64_t cad_native_ui_submit(void)
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 33b62ae..1ececcc 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -547,6 +547,9 @@ extern void macdrv_order_cocoa_window(WineWindow *window, WineWindow *prev,
+ extern void macdrv_set_view_superview(WineContentView *view, WineContentView *parent, WineWindow *window, WineContentView *prev, WineContentView *next);
+ extern void macdrv_set_view_hidden(WineContentView *view, bool hidden);
+ extern bool macdrv_native_ui_enabled(void);
++extern bool macdrv_partial_flush_enabled(void);
++extern uint64_t cad_flush_full, cad_flush_partial, cad_flush_bytes, cad_flush_surface_bytes, cad_flush_mismatch;
++extern bool cad_partial_flush_verify;
+ extern void macdrv_place_client_view(WineContentView *, CGRect, WineContentView *, WineWindow *);
+ extern void macdrv_exchange_client_views(WineContentView *, WineContentView *);
+ extern void macdrv_add_view_opengl_context(WineContentView *view, WineOpenGLContext *context);
+diff --git a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+index 9c02793..a268a8d 100644
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -48,10 +48,24 @@ struct macdrv_window_surface
+     IOSurfaceRef            front_buffer;
+     IOSurfaceRef            back_buffer;
+     vImage_Buffer           shape_mask;
++    /* CADNativeUI partial flush: the back buffer was last written two flushes
++     * ago, so it lacks the previous flush's dirty area as well as this one's. */
++    RECT                    cad_previous_dirty;
++    int                     cad_full_flushes;
++    int                     cad_mode;
+ };
+ 
+ static struct macdrv_window_surface *get_mac_surface(struct window_surface *surface);
+ 
++/* Bounding box of two rectangles; an empty one contributes nothing. */
++static bool cad_union_rect(RECT *dst, const RECT *a, const RECT *b)
++{
++    if (IsRectEmpty(a)) *dst = *b;
++    else if (IsRectEmpty(b)) *dst = *a;
++    else SetRect(dst, min(a->left, b->left), min(a->top, b->top), max(a->right, b->right), max(a->bottom, b->bottom));
++    return !IsRectEmpty(dst);
++}
++
+ static IOSurfaceRef create_io_surface(int width, int height)
+ {
+     CFStringRef keys[] = { kIOSurfaceWidth, kIOSurfaceHeight, kIOSurfaceBytesPerElement, kIOSurfacePixelFormat };
+@@ -215,7 +229,41 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+     }
+     else if (!shape_bits)
+     {
+-        vImageOverwriteChannelsWithScalar_ARGB8888(255, &src, &dst, 0x1, kvImageNoFlags);
++        vImage_Buffer from = src, to = dst;
++        RECT copy = { 0, 0, (LONG)src.width, (LONG)src.height }, area;
++
++        if (macdrv_partial_flush_enabled())
++        {
++            /* Both buffers need a complete copy after creation and after a flush in another mode. */
++            if (surface->cad_mode != 1) surface->cad_full_flushes = 2;
++            if (surface->cad_full_flushes) surface->cad_full_flushes--;
++            else if (cad_union_rect(&area, dirty, &surface->cad_previous_dirty))
++                intersect_rect(&copy, &copy, &area);
++            surface->cad_previous_dirty = *dirty;
++            if (IsRectEmpty(&copy)) SetRect(&copy, 0, 0, (LONG)src.width, (LONG)src.height);
++            from.data = (BYTE *)src.data + copy.top * src.rowBytes + copy.left * 4;
++            to.data = (BYTE *)dst.data + copy.top * dst.rowBytes + copy.left * 4;
++            from.width = to.width = copy.right - copy.left;
++            from.height = to.height = copy.bottom - copy.top;
++            __atomic_add_fetch(from.width == src.width && from.height == src.height ?
++                               &cad_flush_full : &cad_flush_partial, 1, __ATOMIC_RELAXED);
++            __atomic_add_fetch(&cad_flush_bytes, (uint64_t)from.width * from.height * 4, __ATOMIC_RELAXED);
++            __atomic_add_fetch(&cad_flush_surface_bytes, (uint64_t)src.width * src.height * 4, __ATOMIC_RELAXED);
++        }
++        vImageOverwriteChannelsWithScalar_ARGB8888(255, &from, &to, 0x1, kvImageNoFlags);
++        if (cad_partial_flush_verify)
++        {
++            uint64_t mismatches = 0;
++            size_t x, y;
++
++            for (y = 0; y < src.height; y++)
++            {
++                const UINT32 *in = (const UINT32 *)((const BYTE *)src.data + y * src.rowBytes);
++                const UINT32 *out = (const UINT32 *)((const BYTE *)dst.data + y * dst.rowBytes);
++                for (x = 0; x < src.width; x++) mismatches += out[x] != (in[x] | 0xff000000);
++            }
++            if (mismatches) __atomic_add_fetch(&cad_flush_mismatch, mismatches, __ATOMIC_RELAXED);
++        }
+     }
+     else
+     {
+@@ -223,6 +271,7 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+         vImageClipToAlpha_BGRA8888(&dst, &dst, kvImageNoFlags);
+     }
+     IOSurfaceUnlock(io_surface, 0, NULL);
++    surface->cad_mode = use_alpha ? 2 : shape_bits ? 3 : 1;
+ 
+     surface->back_buffer = surface->front_buffer;
+     surface->front_buffer = io_surface;
