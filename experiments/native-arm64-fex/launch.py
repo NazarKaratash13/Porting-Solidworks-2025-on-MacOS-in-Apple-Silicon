@@ -30,7 +30,12 @@ FLAGS = dict.fromkeys((
     "SWV3_WMGL_MERGE_IMMEDIATE", "SWV3_WMGL_ZORDER_CLIP",
     "CADMETALGL_COMPACT_NORMALS", "CADMETALGL_IMMEDIATE_FAST_PATH",
     "CADMETALGL_INDEXED_IMMEDIATE", "CADMETALGL_FUSED_IMMEDIATE",
-), "1") | {"CADMETALGL_PARALLEL_IMMEDIATE": "0", "WINEMETALGL_X87": "0"}
+), "1") | {"CADMETALGL_PARALLEL_IMMEDIATE": "0", "WINEMETALGL_X87": "0",
+           # SOLIDWORKS asks for an OpenGL 1.x context, which CADMetalGL gives a GL_EXTENSIONS cut to
+           # 3900 bytes (for Quake III-era fixed buffers). The cut drops GL_ARB_shader_objects and
+           # GL_ARB_vertex_shader, so RealView stayed "on" without its shaders. SOLIDWORKS reads
+           # the whole string, as it does from Windows drivers.
+           "WINEMETALGL_EXTENSIONS_LENGTH": "0"}
 
 
 def digest(path):
@@ -285,6 +290,9 @@ def release_runtime(version, stock):
 MAC_DOCUMENTS = (".xlsx", ".xls", ".xlsm", ".csv", ".docx", ".doc", ".rtf", ".pptx", ".pdf", ".txt",
                  ".htm", ".html", ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".zip")
 MAC_DOCUMENT_CLASS = "CADNativeUI.MacDocument"
+# macOS font folders outside the home folder, read-only: system fonts, downloaded system font
+# assets, fonts installed for all users.
+MAC_FONT_DRIVES = (("S", "/System/Library/Fonts"), ("T", "/System/Library/AssetsV2"), ("L", "/Library/Fonts"))
 
 
 def registry_defaults(path):
@@ -429,6 +437,8 @@ def main():
     parser.add_argument("--sw-compat", action="store_true",
                         help="Original WineMac with the rebuilt win32u and CADNATIVEUI_SW_COMPAT=1 "
                              "(PropertyManager capture and header rules)")
+    parser.add_argument("--gl-stats", action="store_true",
+                        help="Log every presented frame's time to ~/Library/Logs/WineMetalGL (FPS measurement)")
     parser.add_argument("models", nargs="*")
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
@@ -497,6 +507,8 @@ def main():
     env = {k:v for k,v in os.environ.items() if not k.startswith(
            ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_", "CADNATIVEUI_"))}
     env.update(FLAGS)
+    if args.gl_stats:
+        env.update(WINEMETALGL_STATS="1", WINEMETALGL_LOG="perf:2")
     if ui_experiment or native_ui:
         env["XDG_CACHE_HOME"] = str(lock_path.parent.parent / "cache")
     if args.taskpane_candidate:
@@ -531,6 +543,13 @@ def main():
         if release and not args.check_profile and cfg.get("home_drive", "H"):
             # Finder panels save and open anywhere in the home folder.
             stack.enter_context(mapped_drive(prefix, cfg.get("home_drive", "H"), Path.home()))
+        if release and not args.check_profile:
+            # WPF makes a URI of every font file path. A macOS font outside all drives only has
+            # a \\??\\unix path, and the Dimension PropertyManager died on it (UriFormatException
+            # while measuring ⌀ with a fallback font). Read-only system font folders get letters.
+            for letter, folder in MAC_FONT_DRIVES:
+                if Path(folder).is_dir():
+                    stack.enter_context(mapped_drive(prefix, letter, Path(folder)))
         reg = Registry(wine, env)
         if release and not args.check_profile:
             stack.enter_context(mac_document_associations(reg, prefix))
