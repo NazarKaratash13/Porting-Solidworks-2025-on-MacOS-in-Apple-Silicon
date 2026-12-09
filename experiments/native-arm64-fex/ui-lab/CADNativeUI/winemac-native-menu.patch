@@ -72,7 +72,7 @@ new file mode 100644
 index 0000000..e9aa458
 --- /dev/null
 +++ b/dlls/winemac.drv/cocoa_native_menu.h
-@@ -0,0 +1,608 @@
+@@ -0,0 +1,611 @@
 +/*
 + * CADNativeUI: the Win32 menu of a frame window in the macOS menu bar,
 + * with Finder panels for opening, saving and Pack and Go (native_menu.h).
@@ -445,11 +445,14 @@ index 0000000..e9aa458
 +        NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift |
 +                                                            NSEventModifierFlagOption | NSEventModifierFlagControl);
 +        NSString *key = event.charactersIgnoringModifiers.lowercaseString;
++        /* A non-Latin layout gives щ for the O key; with ⌘ it gives the Latin letter. */
++        NSString *latin = event.characters.lowercaseString;
 +
 +        for (NSMenuItem *item in menu.itemArray)
 +        {
 +            if (item.submenu || !item.keyEquivalent.length || !item.enabled) continue;
-+            if (![item.keyEquivalent isEqualToString:key] || item.keyEquivalentModifierMask != flags) continue;
++            if (item.keyEquivalentModifierMask != flags) continue;
++            if (![item.keyEquivalent isEqualToString:key] && ![item.keyEquivalent isEqualToString:latin]) continue;
 +            if (![self fileRequestFor:item]) return NO;
 +            *target = self;
 +            *action = @selector(chooseItem:);
