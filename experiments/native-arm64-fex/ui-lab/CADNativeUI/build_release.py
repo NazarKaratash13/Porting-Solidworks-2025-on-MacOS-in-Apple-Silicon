@@ -7,10 +7,11 @@ modules are rebuilt from verified laboratory builds, plus the guest bridge:
 - winemac.so from build.py: native UI transactions, foreground rule, partial
   surface flush and the native menu bar with Finder panels (all opt-in);
 - win32u.so from build_win32u.py: SOLIDWORKS PropertyManager compatibility
-  (CADNATIVEUI_SW_COMPAT=1);
+  (CADNATIVEUI_SW_COMPAT=1) and rotated glyph metrics (drawing dimensions);
+- aarch64-windows/mshtml.dll from build_mshtml.py: SOLIDWORKS Simulation studies;
 - cadnativeui_bridge.exe, compiled here with MinGW.
 
-  build_release.py LAB VERSION --winemac-from DIR --win32u-from DIR
+  build_release.py LAB VERSION --winemac-from DIR --win32u-from DIR --mshtml FILE
 
 DIR are version directories whose runtime-manifest.json names the module hash.
 """
@@ -21,7 +22,7 @@ from pathlib import Path
 import subprocess as sp
 import tempfile
 
-from build import MODULES, REV, SIGNED, wine_tree
+from build import MODULES, REV, SIGNED, WINE_LIB, wine_tree
 
 HERE = Path(__file__).resolve().parent
 
@@ -46,6 +47,7 @@ def main():
     parser.add_argument("version", type=Path, help="new directory under .local/versions")
     parser.add_argument("--winemac-from", type=Path, required=True)
     parser.add_argument("--win32u-from", type=Path, required=True)
+    parser.add_argument("--mshtml", type=Path, required=True, help="mshtml.dll from build_mshtml.py")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     args = parser.parse_args()
     local = args.lab.resolve(strict=True) / ".local"
@@ -60,10 +62,15 @@ def main():
         if manifest.get("wine_revision") != REV or digest(stock / MODULES / name) != manifest[key]:
             raise RuntimeError(f"{name} was not built against the pinned signed Wine")
 
+    mshtml = args.mshtml.resolve(strict=True)
+    header = sp.run(["/usr/bin/file", mshtml], capture_output=True, text=True, check=True).stdout
+    if "Aarch64" not in header or b"Wine builtin DLL" not in mshtml.read_bytes()[:0x200]:
+        raise RuntimeError("mshtml.dll is not a Wine ARM64X module")
     version.mkdir()
     with tempfile.TemporaryDirectory(prefix=".build-", dir=version) as temp:
         staging = Path(temp)
-        wine_tree(stock, staging / "MetalSharp-Wine.app/Contents", {"winemac.so": winemac, "win32u.so": win32u})
+        wine_tree(stock, staging / "MetalSharp-Wine.app/Contents", {"winemac.so": winemac, "win32u.so": win32u,
+                                                                  "aarch64-windows/mshtml.dll": mshtml})
         bridge = staging / "cadnativeui_bridge.exe"
         sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
                 HERE / "cadnativeui_bridge.c", "-o", bridge,
@@ -73,16 +80,19 @@ def main():
     app = version / "MetalSharp-Wine.app/Contents"
     (version / "runtime-manifest.json").write_text(json.dumps({
         "wine_revision": REV,
-        "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, winemac.so and win32u.so rebuilt",
+        "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, winemac.so, win32u.so and mshtml.dll rebuilt",
         "entry": "MetalSharp-Wine.app/Contents/MacOS/wine",
         "stock_winemac_sha256": winemac_manifest["stock_winemac_sha256"],
         "winemac_sha256": digest(app / MODULES / "winemac.so"),
         "stock_win32u_sha256": win32u_manifest["stock_win32u_sha256"],
         "win32u_sha256": digest(app / MODULES / "win32u.so"),
+        "stock_mshtml_sha256": digest(stock / WINE_LIB / "aarch64-windows/mshtml.dll"),
+        "mshtml_sha256": digest(app / WINE_LIB / "aarch64-windows/mshtml.dll"),
         "bridge_sha256": digest(version / "cadnativeui_bridge.exe"),
         "winemac_patches": ["winemac-native-ui.patch", "winemac-foreground.patch", "winemac-partial-flush.patch",
                             "winemac-native-menu.patch"],
-        "win32u_patch": win32u_manifest.get("patch"),
+        "win32u_patches": sorted(win32u_manifest.get("patches") or [win32u_manifest["patch"]]),
+        "mshtml_patch": "mshtml-document-open-null.patch",
         "opt_in": ["CADNATIVEUI_PARTIAL_FLUSH", "CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_NATIVE_MENU=1",
                    "CADNATIVEUI_MAC_KEYS=1"],
     }, indent=2) + "\n")

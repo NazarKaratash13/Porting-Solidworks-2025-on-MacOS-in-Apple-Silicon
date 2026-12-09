@@ -221,14 +221,16 @@ WINE_MODULES = Path("lib/wine/aarch64-unix")
 def tree_wine(app, stock, replaced):
     """Entry of a symlink tree of the signed Wine in which only `replaced` was rebuilt.
 
-    `replaced` names one module of lib/wine/aarch64-unix, or a tuple of them.
+    `replaced` names one module of lib/wine/aarch64-unix, or a tuple of them; a name with a
+    slash (aarch64-windows/mshtml.dll) is relative to lib/wine.
 
     ui-lab/CADNativeUI/build.py copies the loaders and links everything else.
     The tree is entered through Contents/MacOS/wine, like the signed app:
     entering through lib/wine/aarch64-unix/wine.app stops SOLIDWORKS at its
     splash screen (ui-lab/CADNativeUI/WINDOWS_RU.md, 4.1).
     """
-    modules = {WINE_MODULES / name for name in ((replaced,) if isinstance(replaced, str) else replaced)}
+    modules = {WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
+               for name in ((replaced,) if isinstance(replaced, str) else replaced)}
 
     def check(relative):
         names = {item.name for item in (app / relative).iterdir()}
@@ -255,26 +257,27 @@ def tree_wine(app, stock, replaced):
         raise RuntimeError("The Wine tree must hold its own Contents/MacOS/wine")
     # The outer bundle seal lists the signed module, so only the nested bundle
     # and the rebuilt library are checked with codesign.
-    for item in (WINE_MODULES / "wine.app", *sorted(modules)):
+    for item in (WINE_MODULES / "wine.app", *sorted(path for path in modules if path.suffix == ".so")):
         sp.run(["/usr/bin/codesign", "--verify", "--strict", app / item], check=True)
     return app / "MacOS/wine"
 
 
 def release_runtime(version, stock):
-    """CADNativeUI release (ui-lab/CADNativeUI/build_release.py): one tree with winemac.so and
-    win32u.so rebuilt, and the guest bridge for the macOS menu bar and Finder panels."""
+    """CADNativeUI release (ui-lab/CADNativeUI/build_release.py): one tree with winemac.so,
+    win32u.so and mshtml.dll rebuilt, and the guest bridge for the macOS menu bar and Finder panels."""
     version = version.resolve(strict=True)
     manifest = json.loads((version / "runtime-manifest.json").read_text())
     app = version / "MetalSharp-Wine.app/Contents"
-    for name in ("winemac.so", "win32u.so"):
-        key = name.removesuffix(".so")
-        if (digest(stock / WINE_MODULES / name) != manifest[f"stock_{key}_sha256"]
-                or digest(app / WINE_MODULES / name) != manifest[f"{key}_sha256"]):
+    modules = {"winemac.so": "winemac", "win32u.so": "win32u", "aarch64-windows/mshtml.dll": "mshtml"}
+    for name, key in modules.items():
+        path = WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
+        if (digest(stock / path) != manifest[f"stock_{key}_sha256"]
+                or digest(app / path) != manifest[f"{key}_sha256"]):
             raise RuntimeError(f"{name} differs from the CADNativeUI release build")
     bridge = version / "cadnativeui_bridge.exe"
     if digest(bridge) != manifest["bridge_sha256"]:
         raise RuntimeError("The CADNativeUI bridge differs from its release checksum")
-    return tree_wine(app, stock, ("winemac.so", "win32u.so")), bridge
+    return tree_wine(app, stock, tuple(modules)), bridge
 
 
 # Documents SOLIDWORKS hands to the shell (BOM and table exports, PDFs, reports) open in
