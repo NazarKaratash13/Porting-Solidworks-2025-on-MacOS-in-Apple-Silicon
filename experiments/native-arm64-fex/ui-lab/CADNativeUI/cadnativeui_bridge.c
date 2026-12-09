@@ -6,10 +6,17 @@
  * Started by the launcher next to SLDWORKS.exe; exits when SOLIDWORKS exits.
  *
  * - SOLIDWORKS keeps its menu off the frame window (GetMenu is 0) and draws its
- *   own bar.  Every 400 ms this asks IFrame::GetMenu for the current handle (it
- *   changes with the document type) and names it in the frame's window property
+ *   own bar.  This asks IFrame::GetMenu for the current handle (it changes with
+ *   the document type) and names it in the frame's window property
  *   "CADNativeUI.MenuBar", where WineMac reads it (winemac-native-menu.patch).
  *   The in-window bar is kept collapsed behind the SOLIDWORKS logo.
+ * - Every call into SOLIDWORKS is served by its main thread whenever that thread
+ *   pumps messages, also inside ExitApp: asking IFrame::GetMenu every 400 ms
+ *   there left SOLIDWORKS rebuilding the menus of a half torn-down frame at
+ *   100 % CPU after its window had closed.  The frame is therefore watched with
+ *   plain Win32 calls, and GetMenu is asked only for a few ticks after the frame
+ *   shows another document (its title changes), now and then as a fallback,
+ *   and never while the frame is hidden or disabled by a modal dialog.
  * - WineMac hands over Finder panel results in WM_COPYDATA to the message-only
  *   window "CADNativeUI.Bridge": open, save as / export, Pack and Go.  They run
  *   through the SOLIDWORKS API as in tools/solidworks-v3-file-bridge.c, outside
@@ -26,6 +33,8 @@
 #include <wchar.h>
 
 #define POLL_MS 400
+#define MENU_TICKS 3          /* GetMenu calls after a title change */
+#define FALLBACK_TICKS 25     /* about every 10 s while nothing changes */
 #define REQUEST_OPEN 1
 #define REQUEST_SAVE_AS 2
 #define REQUEST_PACK_AND_GO 3
@@ -37,6 +46,8 @@ static const WCHAR property_name[] = L"CADNativeUI.MenuBar";
 static IDispatch *app, *frame;
 static HWND frame_hwnd;
 static LONG published_menu = -1;
+static WCHAR frame_title[512];
+static int menu_ticks = 5, idle_ticks;
 
 struct request
 {
@@ -394,15 +405,28 @@ static void handle_request(struct request *request)
 /* Name the current menu on the frame; FALSE once SOLIDWORKS is gone. */
 static BOOL publish_menu(void)
 {
+    WCHAR title[ARRAYSIZE(frame_title)];
     LONG hwnd, menu;
 
-    if (!get_long(frame, L"GetHWnd", DISPATCH_METHOD, &hwnd)) return frame_hwnd && IsWindow(frame_hwnd);
-    if ((HWND)(ULONG_PTR)(DWORD)hwnd != frame_hwnd)
+    if (!frame_hwnd)
     {
+        if (!get_long(frame, L"GetHWnd", DISPATCH_METHOD, &hwnd) || !hwnd) return TRUE;
         frame_hwnd = (HWND)(ULONG_PTR)(DWORD)hwnd;
-        published_menu = -1;
     }
     if (!IsWindow(frame_hwnd)) return FALSE;
+    if (!IsWindowVisible(frame_hwnd) || !IsWindowEnabled(frame_hwnd)) return TRUE;
+    title[0] = 0;
+    GetWindowTextW(frame_hwnd, title, ARRAYSIZE(title));
+    if (wcscmp(title, frame_title))
+    {
+        wcscpy(frame_title, title);
+        menu_ticks = MENU_TICKS;
+    }
+    if (menu_ticks > 0)
+        menu_ticks--;
+    else if (++idle_ticks < FALLBACK_TICKS)
+        return TRUE;
+    idle_ticks = 0;
     if (get_long(frame, L"GetMenu", DISPATCH_METHOD, &menu) && menu != published_menu &&
         SetPropW(frame_hwnd, property_name, (HANDLE)(ULONG_PTR)(DWORD)menu))
         published_menu = menu;
