@@ -1,0 +1,45 @@
+diff --git a/include/winemetalgl/driver.h b/include/winemetalgl/driver.h
+index 07cdd68..c97a461 100644
+--- a/include/winemetalgl/driver.h
++++ b/include/winemetalgl/driver.h
+@@ -39,6 +39,7 @@ struct wmgl_pixel_format
+     int srgb_capable;
+     int float_components;
+     int max_pbuffer_width, max_pbuffer_height, max_pbuffer_pixels;
++    int swap_copy;         /* WGL_SWAP_COPY_ARB: SwapBuffers keeps the back buffer (copies it to the front) */
+ };
+ 
+ /* Context creation errors reported through *error. */
+diff --git a/src/wine/include/wmgl_wine.h b/src/wine/include/wmgl_wine.h
+index ac944a8..c33f56a 100644
+--- a/src/wine/include/wmgl_wine.h
++++ b/src/wine/include/wmgl_wine.h
+@@ -51,6 +51,7 @@ struct wmgl_pixel_format
+     int depth_bits, stencil_bits, accum_bits, aux_buffers;
+     int sample_buffers, samples, srgb_capable, float_components;
+     int max_pbuffer_width, max_pbuffer_height, max_pbuffer_pixels;
++    int swap_copy;
+ };
+ 
+ /* Child windows a window's layer leaves room for (wmgl_window_placement). */
+diff --git a/src/wine/pe/wgl_formats.c b/src/wine/pe/wgl_formats.c
+index 0e4cc14..9a41300 100644
+--- a/src/wine/pe/wgl_formats.c
++++ b/src/wine/pe/wgl_formats.c
+@@ -52,6 +52,7 @@ void wmgl_init_pixel_formats( const struct wmgl_pixel_format *formats, UINT coun
+         d->pfd.dwFlags = PFD_SUPPORT_OPENGL | PFD_SUPPORT_COMPOSITION;
+         if (f->draw_to_window) d->pfd.dwFlags |= PFD_DRAW_TO_WINDOW;
+         if (f->double_buffer) d->pfd.dwFlags |= PFD_DOUBLEBUFFER;
++        if (f->swap_copy) d->pfd.dwFlags |= PFD_SWAP_COPY;
+         if (f->stereo) d->pfd.dwFlags |= PFD_STEREO;
+         d->pfd.iPixelType = PFD_TYPE_RGBA;
+         d->pfd.cColorBits = f->color_bits;
+@@ -70,7 +71,7 @@ void wmgl_init_pixel_formats( const struct wmgl_pixel_format *formats, UINT coun
+         d->pfd.cStencilBits = f->stencil_bits;
+         d->pfd.cAuxBuffers = f->aux_buffers;
+         d->pfd.iLayerType = PFD_MAIN_PLANE;
+-        d->swap_method = WGL_SWAP_UNDEFINED_ARB;
++        d->swap_method = f->swap_copy ? WGL_SWAP_COPY_ARB : WGL_SWAP_UNDEFINED_ARB;
+         d->transparent = FALSE;
+         d->pixel_type = f->float_components ? WGL_TYPE_RGBA_FLOAT_ARB : WGL_TYPE_RGBA_ARB;
+         d->draw_to_pbuffer = f->draw_to_pbuffer;

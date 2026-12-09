@@ -308,6 +308,31 @@ def registry_defaults(path):
     return keys
 
 
+GRAPHICS_OPTIONS = r"HKCU\Software\SolidWorks\SOLIDWORKS 2025\graphics\options"
+FORCE_RENDER_SYSTEM = "Force RenderSystem"
+
+
+@contextmanager
+def render_system(reg):
+    r"""SOLIDWORKS's own "Force RenderSystem" option for the session.
+
+    With Enhanced Graphics Performance on, SOLIDWORKS 2025 draws with its OpenGL 4.5 render system
+    (sldrgl4u.dll: RealView, shadows, ambient occlusion, VBO geometry) only for GL vendors it
+    recognises (Intel, AMD/ATI, NVIDIA). For "WineMetalGL" it fell back to the old immediate-mode
+    module, where RealView never drew. sldappu.dll reads graphics\options "Force RenderSystem" and,
+    when it is "true", takes the render system whatever the vendor. A value the user set is kept.
+    """
+    original = reg.value(GRAPHICS_OPTIONS, FORCE_RENDER_SYSTEM, missing=True)
+    if original is not None:
+        yield
+        return
+    reg.run("add", GRAPHICS_OPTIONS, "/v", FORCE_RENDER_SYSTEM, "/t", "REG_SZ", "/d", "true", "/f")
+    try:
+        yield
+    finally:
+        reg.run("delete", GRAPHICS_OPTIONS, "/v", FORCE_RENDER_SYSTEM, "/f", missing=True)
+
+
 @contextmanager
 def mac_document_associations(reg, prefix):
     """Session-only shell associations for MAC_DOCUMENTS: winebrowser hands them to macOS open.
@@ -437,8 +462,14 @@ def main():
     parser.add_argument("--sw-compat", action="store_true",
                         help="Original WineMac with the rebuilt win32u and CADNATIVEUI_SW_COMPAT=1 "
                              "(PropertyManager capture and header rules)")
+    parser.add_argument("--render-system", action="store_true",
+                        help="Set SOLIDWORKS's Force RenderSystem option for the session (GL4 engine, RealView)")
     parser.add_argument("--gl-stats", action="store_true",
                         help="Log every presented frame's time to ~/Library/Logs/WineMetalGL (FPS measurement)")
+    parser.add_argument("--gl-log", metavar="LEVELS",
+                        help="WINEMETALGL_LOG levels for the session, such as wine:3,driver:2 (diagnostics)")
+    parser.add_argument("--gl-env", metavar="NAME=VALUE", action="append", default=[],
+                        help="Extra WINEMETALGL_* or CADMETALGL_* variable for the session (diagnostics)")
     parser.add_argument("models", nargs="*")
     args = parser.parse_args()
     cfg = json.loads(args.config.read_text())
@@ -509,6 +540,13 @@ def main():
     env.update(FLAGS)
     if args.gl_stats:
         env.update(WINEMETALGL_STATS="1", WINEMETALGL_LOG="perf:2")
+    if args.gl_log:
+        env["WINEMETALGL_LOG"] = args.gl_log
+    for item in args.gl_env:
+        name, sep, value = item.partition("=")
+        if not sep or not name.startswith(("WINEMETALGL_", "CADMETALGL_")):
+            parser.error(f"--gl-env takes WINEMETALGL_NAME=VALUE or CADMETALGL_NAME=VALUE, not {item!r}")
+        env[name] = value
     if ui_experiment or native_ui:
         env["XDG_CACHE_HOME"] = str(lock_path.parent.parent / "cache")
     if args.taskpane_candidate:
@@ -553,6 +591,8 @@ def main():
         reg = Registry(wine, env)
         if release and not args.check_profile:
             stack.enter_context(mac_document_associations(reg, prefix))
+        if args.render_system and not args.check_profile:
+            stack.enter_context(render_system(reg))
         if args.taskpane_candidate or args.taskpane_gecko:
             stack.enter_context(temporary_bundled_gecko(reg, runtime, prefix / "drive_c"))
         if not (args.initialize_adapter or native_ui):
