@@ -168,6 +168,33 @@ static BOOL can_save_as(const WCHAR *path, LONG kind, LONG *options)
     return kind == 3 ? one_of(ext, drawing) : (kind == 1 || kind == 2) && one_of(ext, model);
 }
 
+#define SW_STEP_AP 75 /* swUserPreferenceIntegerValue_e.swStepAP */
+
+/* The Save As panel names .step AP214 and .stp AP203, as the SOLIDWORKS dialog
+ * does; SOLIDWORKS writes the protocol of its STEP export option. */
+static LONG step_protocol(const WCHAR *path)
+{
+    const WCHAR *ext = extension_of(path);
+    return !_wcsicmp(ext, L".step") ? 214 : !_wcsicmp(ext, L".stp") ? 203 : 0;
+}
+
+static BOOL get_user_integer(LONG preference, LONG *value)
+{
+    VARIANT result, arg = integer(preference);
+    BOOL ok = SUCCEEDED(invoke(app, L"GetUserPreferenceIntegerValue", DISPATCH_METHOD, &arg, 1, &result)) &&
+              SUCCEEDED(VariantChangeType(&result, &result, 0, VT_I4));
+    if (ok) *value = V_I4(&result);
+    VariantClear(&result);
+    return ok;
+}
+
+static void set_user_integer(LONG preference, LONG value)
+{
+    VARIANT result, args[] = {integer(value), integer(preference)};
+    invoke(app, L"SetUserPreferenceIntegerValue", DISPATCH_METHOD, args, 2, &result);
+    VariantClear(&result);
+}
+
 static IDispatch *active_document(void)
 {
     VARIANT active;
@@ -193,7 +220,7 @@ static void save_as(const WCHAR *path, LONG options)
 {
     IDispatch *doc = active_document();
     VARIANT extension, result, args[7];
-    LONG kind = 0, errors = 0, warnings = 0;
+    LONG kind = 0, errors = 0, warnings = 0, protocol = step_protocol(path), saved_protocol = 0;
     WCHAR message[512];
     HRESULT hr = E_FAIL;
 
@@ -209,6 +236,11 @@ static void save_as(const WCHAR *path, LONG options)
         IDispatch_Release(doc);
         return;
     }
+    /* For this save only: the user's export option is put back below. */
+    if (protocol && get_user_integer(SW_STEP_AP, &saved_protocol) && saved_protocol != protocol)
+        set_user_integer(SW_STEP_AP, protocol);
+    else
+        protocol = 0;
     if (SUCCEEDED(hr = invoke(doc, L"Extension", DISPATCH_PROPERTYGET, NULL, 0, &extension)) &&
         V_VT(&extension) == VT_DISPATCH && V_DISPATCH(&extension))
     {
@@ -225,6 +257,7 @@ static void save_as(const WCHAR *path, LONG options)
         VariantClear(&args[6]);
     }
     VariantClear(&extension);
+    if (protocol) set_user_integer(SW_STEP_AP, saved_protocol);
     IDispatch_Release(doc);
     if (FAILED(hr) || errors)
     {
@@ -307,7 +340,7 @@ static void pack_and_go(const WCHAR *folder, LONG mask)
     VARIANT extended, title, result, statuses, args[2], value;
     WCHAR target[MAX_PATH], name[MAX_PATH], *dot, message[512];
     HRESULT hr = E_FAIL;
-    BOOL packed = FALSE;
+    BOOL packed = FALSE, created = FALSE;
     int i;
 
     VariantInit(&extended);
@@ -336,6 +369,7 @@ static void pack_and_go(const WCHAR *folder, LONG mask)
         hr = HRESULT_FROM_WIN32(GetLastError());
         goto done;
     }
+    created = TRUE;
 
     /* Dual-interface slots of IModelDocExtension in the installed x64 type library. */
     hr = invoke(doc, L"Extension", DISPATCH_PROPERTYGET, NULL, 0, &extended);
@@ -349,10 +383,11 @@ static void pack_and_go(const WCHAR *folder, LONG mask)
         if (FAILED(hr = invoke(pack, (WCHAR *)options[i], DISPATCH_PROPERTYPUT, &value, 1, &result))) goto done;
         VariantClear(&result);
     }
-    args[0] = flag(TRUE);
-    args[1] = string(target);
+    /* SetSaveToName(Override, SaveToName): arguments go last first. */
+    args[0] = string(target);
+    args[1] = flag(TRUE);
     hr = invoke(pack, L"SetSaveToName", DISPATCH_METHOD, args, 2, &result);
-    VariantClear(&args[1]);
+    VariantClear(&args[0]);
     if (FAILED(hr) || !(V_VT(&result) == VT_BOOL && V_BOOL(&result))) goto done;
     VariantInit(&statuses);
     hr = ((save_pack_and_go *)typed->lpVtbl)[220](typed, pack, &statuses);
@@ -374,6 +409,7 @@ done:
     }
     else if (V_VT(&title) == VT_BSTR)
         tell_user(L"Pack and Go could not copy every file.");
+    if (!packed && created) RemoveDirectoryW(target); /* only while it is still empty */
     if (pack) IDispatch_Release(pack);
     if (typed) IUnknown_Release(typed);
     VariantClear(&extended);
