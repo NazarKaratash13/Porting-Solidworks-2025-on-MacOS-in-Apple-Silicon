@@ -147,6 +147,11 @@ def main():
     durations.add_argument("--smoke", action="store_true", help="Run one edit in a two-minute session")
     durations.add_argument("--panels-only", action="store_true",
                            help="Inspect top and right panels on MyCNC without editing or forced redraw")
+    durations.add_argument("--measure-viewport", type=int, choices=range(1, 6), metavar="REPEATS",
+                           help="Measure MyCNC rotation FPS at maximum image quality, camera and mouse orbits, "
+                                "in a run of its own")
+    parser.add_argument("--overlay", type=Path,
+                        help="A verified CADMetalGL overlay instead of the configured one (A/B of bridges)")
     parser.add_argument("--panels", action="store_true",
                         help="Capture an unforced full-window image and Win32 hit targets after editing")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
@@ -160,7 +165,7 @@ def main():
     if not 60 <= args.startup_timeout <= 600:
         parser.error("--startup-timeout must be between 60 and 600 seconds")
     root = args.lab_root.resolve(strict=True)
-    duration = 0 if args.panels_only else (2 if args.smoke else args.minutes)
+    duration = 0 if args.panels_only or args.measure_viewport else (2 if args.smoke else args.minutes)
     rounds = {0: 0, 2: 1, 15: 6, 60: 12, 180: 20}[duration]
     warmup = 8 if args.panels_only else (15 if args.smoke else 60)
     version = root / ".local/versions/cadnativeui-v0.1"
@@ -176,7 +181,7 @@ def main():
     launch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launch)
     stock = Path(cfg["runtime_app"]) / "Contents"
-    overlay = Path(cfg["overlay"]).resolve(strict=True)
+    overlay = (args.overlay or Path(cfg["overlay"])).resolve(strict=True)
     loader, _ = launch.cad_native_ui_runtime(config_path, Path(cfg["prefix"]), stock, overlay,
                                              launch.verify_overlay(overlay), args.mode == "stock")
     for key in list(os.environ):
@@ -194,9 +199,14 @@ def main():
                 str(args.startup_timeout),
                 "--wmi-candidate", cfg["wbemprox.dll"], "--stl-candidate", cfg["msvcp140_atomic_wait.dll"],
                 "--stl-workers", "1", "--shutdown-profiler", cfg["shutdown_helper"],
-                "--assembly", "--tessellation-only", "--quality-sequence", "inspect",
-                "--skip-realview", "--observe-session", str(warmup),
-                "--edit-workflow", str(rounds), "--edit-minutes", str(duration)]
+                "--assembly", "--tessellation-only", "--skip-realview"]
+    if args.measure_viewport:
+        # cad-smoke.py measures only in a maximum-quality run with a fixed camera and no session.
+        sys.argv += ["--quality-sequence", "apply", "--fixed-quality-frame",
+                     "--measure-viewport", str(args.measure_viewport), "--viewport-motion", "both"]
+    else:
+        sys.argv += ["--quality-sequence", "inspect", "--observe-session", str(warmup),
+                     "--edit-workflow", str(rounds), "--edit-minutes", str(duration)]
     exec(script, {"__name__": "__main__", "__file__": str(source), "ui_mode": args.mode,
                   "ui_panels": args.panels or args.panels_only, "inspect_panels": inspect_panels,
                   "ui_view_tools": VIEW_TOOLS,
