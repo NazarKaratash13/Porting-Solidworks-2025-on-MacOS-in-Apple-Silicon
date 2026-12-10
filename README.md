@@ -1,45 +1,76 @@
 # SOLIDWORKS 2025 on Apple Silicon
 
-**Main performance build (Apple M4):** [Download v0.4.0 ARM64/FEX](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.4.0) ·  [ARM64/FEX + CADMetalGL source and launcher](experiments/native-arm64-fex/README.md). The V3/Rosetta release below remains the fallback.
+Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed, with RealView, Simulation and real Finder integration. The ARM64 build runs through FEX and Wine, and it draws through CADMetalGL, an OpenGL driver for Metal tuned for CAD.
 
-V3 is an independent compatibility project for running the Windows edition of SOLIDWORKS 2025 on Apple Silicon through Wine and Rosetta. It provides a macOS setup launcher, Finder integration, graphics patches, and test tooling.
+**[Download v0.6.0](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.0)** · [Release notes](docs/RELEASE-v0.6.0.md) · [Русская версия](README.ru.md)
 
-[Download v0.3.0](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.3.0) · [Setup guide](docs/SETUP.md) · [Release notes](docs/RELEASE-v0.3.0.md) · [Benchmarks](docs/BENCHMARKS.md)
+![MyCNC with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
-![SOLIDWORKS assembly with three ISO Toolbox bolts](docs/assets/toolbox-demo.png)
+## Highlights of v0.6.0
+
+- **26.4 FPS with RealView** on MyCNC (733 components), up from 1.4 FPS in v0.4.0, which couldn't show RealView at all. The run had shadows, ambient occlusion and anti-aliased edges on, at a 1800×943 view on an Apple M4.
+- **Simulation works.** Studies mesh, solve and plot results.
+- **Finder previews** for parts, assemblies, drawings and templates, including files from SOLIDWORKS 2014 and earlier. Double-click any SOLIDWORKS file to open it.
+- **Feels like a Mac app.** A macOS menu bar, Finder Open and Save panels, and ⌘ shortcuts with any keyboard layout. It doesn't steal focus.
+- **A launcher in nine languages** that also switches SOLIDWORKS' own interface language, with *Maximum* graphics by default.
+- **20 bugs fixed** since v0.4.0. [See the full list](docs/RELEASE-v0.6.0.md#20-bugs-fixed-since-v040).
+
+## The launcher
+
+<img src="docs/assets/v060-launcher-en.png" alt="SOLIDWORKS 2025 launcher" width="860">
+
+- **Graphics.** *Maximum* (the default) turns on SOLIDWORKS' OpenGL 4 engine, RealView in every document, shadows, ambient occlusion and smooth edges. *Balanced* keeps the OpenGL 4 engine, shadows and smooth edges, and leaves RealView as each document saved it. *Compatible* uses SOLIDWORKS' standard engine and its own settings.
+- **SOLIDWORKS language.** Pick any interface language installed in your prefix, or follow macOS.
+- **Launcher language.** English, Русский, Українська, 简体中文, Deutsch, Français, Español, 日本語 and Português (Brasil).
+- **Finder.** Shows whether previews and file opening are set up, and repairs them with one click.
+
+## Finder
+
+<img src="docs/assets/v060-finder.png" alt="SOLIDWORKS thumbnails in Finder" width="640">
+
+The bundled Quick Look extensions read the preview image that SOLIDWORKS stores in every file, so Finder doesn't need to start SOLIDWORKS. They cover parts, assemblies and drawings, their templates, library features, forming tools, blocks and sheet formats. They read both the current file format and the compound files from SOLIDWORKS 2014 and earlier.
+
+Double-clicking a file opens it in SOLIDWORKS, or in the copy that's already running.
+
+## RealView and Simulation
+
+| RealView | Simulation |
+| --- | --- |
+| ![RealView steel with floor reflection](docs/assets/v060-realview-steel.jpg) | ![Static study with von Mises stress](docs/assets/v060-simulation.jpg) |
 
 ## Get started
 
-1. Download the Apple Silicon DMG or ZIP and move **SOLIDWORKS V3 Launcher** to Applications.
-2. Open the launcher and choose a compatible Wine runtime.
-3. Select **Setup.exe** from your extracted official SOLIDWORKS media. Complete installation in the Windows installer.
-4. Choose **Build Mac App**, then open your private app and complete normal license activation if prompted.
+1. Download the DMG from [Releases](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.0) and drag **SOLIDWORKS 2025** to Applications. The first time, Control-click the app and choose **Open**: it has an ad-hoc signature.
+2. Install the pinned [MetalSharp Wine v11.0 runtime](experiments/native-arm64-fex/runtime.lock.json). Then install SOLIDWORKS 2025 SP5 with your own license in a native FEX prefix. [How to prepare the prefix](experiments/native-arm64-fex/README.md#launch).
+3. Open the launcher, choose the runtime and the prefix, and press **Launch SOLIDWORKS**.
+4. If the prefix is in your Documents folder, macOS asks once for access. It also asks whether SOLIDWORKS files should open in SOLIDWORKS 2025. Allow both.
 
-You need Apple Silicon, macOS 14 or later, a compatible Wine runtime, and licensed SOLIDWORKS 2025 media. The public launcher uses an ad hoc signature. [First launch, checksums, and runtime selection](docs/SETUP.md).
+You need an Apple Silicon Mac and macOS 14 or later. v0.6.0 was tested on an Apple M4 with 16 GB running macOS 27.2. The app holds the launcher, the graphics driver, the Wine modules and the Finder extensions. It contains no SOLIDWORKS files, license, Wine runtime or Windows components.
 
-## Graphics in v0.3.0
+## Excel and data exchange
 
-A prepared runtime can use **baseline WineMetalGL**. The release disables the experimental vertex submission paths tested during the freeze investigation. The app also supports an Apple OpenGL fallback. [Prepare WineMetalGL](docs/GRAPHICS_PREVIEW.md).
+| Works | Needs Windows Excel |
+| --- | --- |
+| Export a bill of materials to CSV, then open it in Excel for Mac or Numbers | *Save as Excel* for a BOM: it reports success but writes nothing |
+| `.xlsx` and `.csv` files opened from SOLIDWORKS go to your Mac apps | Excel-based BOMs and design tables, which automate Excel over OLE |
+| STEP AP214 and STL export | |
 
-On an Apple M4 with 16 GiB, the hotfix applied Image Quality settings on **MyCNC with 733 occurrences** and completed three full-detail rotation passes afterward. These were stability checks. The earlier 16 FPS figures belong to the experimental Vertex Span path. [Test results and limitations](docs/BENCHMARKS.md).
+## Known limitations
 
-## What comes next
+- **Full-scene anti-aliasing stays off.** SOLIDWORKS requests 8× multisampling for each view, but Apple GPUs support up to 4×, and the view would stay black. The presets use anti-aliased edges instead.
+- Windows Excel automation isn't available, as described above.
+- The app isn't notarized yet.
 
-The bar for V3 is a daily-use engineering workflow with reliable editing, saving, rebuilding, and exporting. Large assemblies should stay responsive at full detail. There is substantial work ahead.
+## Build from source
 
-- Reach **30 displayed FPS** on MyCNC at full detail across repeatable runs. Treat **60 FPS** as a stretch goal.
-- Isolate the accelerated vertex-path freeze and test context switches, geometry updates, and GPU memory during long sessions.
-- Expand coverage for Toolbox, drawings, multi-document editing, and STEP/STL export.
-- Verify RealView through rendering evidence, then revisit SPECapc.
-- Improve installation on clean Macs and pursue Developer ID signing and notarization.
-- Continue evaluating ARM64 Wine and FEX in the laboratory.
+- [The launcher, app bundle and how to build them](experiments/native-arm64-fex/launcher/README.md)
+- [The ARM64/FEX engine, CADMetalGL and its patches](experiments/native-arm64-fex/README.md)
+- [The Quick Look extensions](tools/solidworks-quicklook)
+- [The CADNativeUI Wine patches](experiments/native-arm64-fex/ui-lab/CADNativeUI): menu bar, Finder panels, window updates, focus, Simulation and drawing text
+- [Older V3/Rosetta launcher and documentation](docs/DEVELOPMENT.md), with releases up to [v0.3.0](docs/RELEASE-v0.3.0.md)
 
-## Source and contribution
+## License
 
-- [Launcher and desktop packaging](tools/solidworks-public)
-- [macOS and Wine module builds](docs/MACOS_BUILD.md)
-- [Development and architecture](docs/DEVELOPMENT.md)
-- [Contribution guide](CONTRIBUTING.md)
-- [Original Russian guide](README.ru.md)
+This project is independent of Dassault Systèmes. SOLIDWORKS is a trademark of Dassault Systèmes. Get SOLIDWORKS, its license and the Wine runtime from their providers.
 
-V3 is independent of Dassault Systèmes. SOLIDWORKS and SPECapc are trademarks of their respective owners. The public packages contain the launcher and integrations. Obtain SOLIDWORKS, its license, and commercial runtimes directly from their providers. V3's own tooling is [MIT licensed](LICENSE). Driver patches retain their [Wine](licenses/Wine-LGPL-2.1.txt) and [WineMetalGL](licenses/WineMetalGL-LGPL-3.0.txt) licenses.
+The launcher and tooling are [MIT licensed](LICENSE). The Wine patches keep the [Wine license (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), and the CADMetalGL patches keep the [WineMetalGL license (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt). [Contributing](CONTRIBUTING.md).

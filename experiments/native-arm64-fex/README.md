@@ -4,9 +4,14 @@ This is the project's main performance build for the tested Apple M4 configurati
 The previous Rosetta/V3 launcher is retained as a fallback. This is an independent
 compatibility project, not a native SOLIDWORKS release or a certified GPU driver.
 
+**v0.6.0:** the release ships this engine inside the Mac app *SOLIDWORKS 2025*, with a launcher,
+Finder integration and RealView. [Release notes](../../docs/RELEASE-v0.6.0.md) and
+[how the app is built](launcher/README.md). The sections below describe the engine underneath and
+the manual `launch.py` route, which still works.
+
 ## Source and build
 
-- [WineMetalGL 4.1.0, pinned source](https://github.com/MetalSharp/WineMetalGL/tree/72df1b5d59ec6d7e4e8eb0514c2f3779a8170321) plus [the corresponding CADMetalGL core, Wine bridge, generators and test changes](patches/winemetalgl-4.1.0-cadmetalgl.patch).
+- [WineMetalGL 4.1.0, pinned source](https://github.com/MetalSharp/WineMetalGL/tree/72df1b5d59ec6d7e4e8eb0514c2f3779a8170321) plus [the corresponding CADMetalGL core, Wine bridge, generators and test changes](patches/winemetalgl-4.1.0-cadmetalgl.patch). For v0.6.0, apply [the GL4/RealView core changes](patches/cadmetalgl-gl4-realview-core.patch) on top: GPU multi-draw-indirect, swap-copy pixel formats and SPIRV-Cross fixes. Then apply the bridge patches [window shape holes](patches/cadmetalgl-window-shape-holes.patch), [swap copy](patches/cadmetalgl-swap-copy.patch) and [PFD_SWAP_COPY choice](patches/cadmetalgl-choose-swap-copy.patch), in that order.
 - [MetalSharp Wine/FEX v11.0, exact runtime pin and hashes](runtime.lock.json). Use that upstream runtime and matching Wine headers; don't reuse an x86-64 CrossOver prefix.
 - Optional open-source [Wine WMI adapter](patches/wbemprox-macos-adapter-projection.patch) and [C++ thread budget](patches/msvcp140-atomic-wait-stl-budget.patch) changes were used in benchmarking; build these Wine DLLs from the matching Wine tree if needed. The WMI change preserves actual MAC addresses; it does not change the GPU vendor. The release includes the matching Wine modules and a process-local open-source WPF shutdown helper. The helper matches a known version of the installed WindowsBase using a SHA-256 digest and then rearranges only the matching locally loaded method in memory. An unrecognized WindowsBase body is left alone. No original implementation bytes or Framework files are redistributed.
 - Open-source notices are included. No SOLIDWORKS binaries, product license files/keys, Wine prefix, CAD models, logs, signing material or user settings are included. Install and license SOLIDWORKS separately through the vendor.
@@ -69,6 +74,13 @@ kill, preserve the `SWV3Profile-*` registry backup and `.swv3-fex-original-*`
 DLL backups. The launcher reports any unfinished registry transaction before opening Wine or staging DLLs. Verify and restore the original settings before launching again; do not delete the registry backup just to dismiss the warning.
 
 ## Measured result on MyCNC
+
+**v0.6.0:** 26.4 FPS median with RealView, shadows, ambient occlusion and anti-aliased edges. The view was
+1800×943 and the assembly was rotated with the middle mouse button, sent to the view window. Frames took
+37.9 ms (median) and 39.9 ms (p90). With shadows and ambient occlusion on, v0.4.0 ran this test at about
+1.4 FPS, and it couldn't show RealView.
+
+The v0.4.0 measurement below was taken without shadows or ambient occlusion:
 
 Four fresh sessions on an M4, 733 occurrences, Retina 3606×2158, full detail:
 **2.67 → 17.32 visible FPS** median when rotating through COM and

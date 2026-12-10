@@ -1,7 +1,76 @@
-# Historical Russian guide
+# SOLIDWORKS 2025 на Apple Silicon
 
-**Основная быстрая сборка (Apple M4):** [Скачать v0.4.0 ARM64/FEX](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.4.0) ·  [ARM64/FEX + CADMetalGL: исходники и запуск](experiments/native-arm64-fex/README.md). Предыдущая V3/Rosetta остаётся запасным вариантом.
+Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной скорости, с RealView, Simulation и настоящей интеграцией с Finder. Сборка работает как ARM64 через FEX и Wine, а рисует через CADMetalGL — драйвер OpenGL поверх Metal, настроенный под CAD.
 
-This document describes the v0.2.0 research period. [Read the archived original](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/blob/463478cf1cf24cd655ee3b620eb65e41b909843c/README.ru.md).
+**[Скачать v0.6.0](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.0)** · [Что нового (англ.)](docs/RELEASE-v0.6.0.md) · [English](README.md)
 
-[Current English documentation](docs/DEVELOPMENT.md).
+![MyCNC с RealView, тенями и ambient occlusion на Apple M4](docs/assets/v060-mycnc-realview.jpg)
+
+## Главное в v0.6.0
+
+- **26,4 кадра/с с RealView** на сборке MyCNC (733 компонента). В v0.4.0 было 1,4 кадра/с, и RealView она не показывала вообще. Замер шёл с тенями, ambient occlusion и сглаженными кромками, в окне 1800×943 на Apple M4.
+- **Simulation работает.** Исследование строит сетку, решается и показывает результаты.
+- **Превью в Finder** для деталей, сборок, чертежей и шаблонов, в том числе для файлов SOLIDWORKS 2014 и старше. Двойной щелчок открывает любой файл SOLIDWORKS.
+- **Ощущается как приложение Mac.** Меню в строке меню macOS, панели открытия и сохранения Finder, сочетания с ⌘ в любой раскладке. Фокус больше не перехватывается.
+- **Лаунчер на девяти языках.** Он же переключает язык интерфейса самого SOLIDWORKS, а графика по умолчанию стоит на «Максимум».
+- **Исправлено 20 ошибок** со времён v0.4.0. [Полный список](docs/RELEASE-v0.6.0.md#20-bugs-fixed-since-v040).
+
+## Лаунчер
+
+<img src="docs/assets/v060-launcher-ru.png" alt="Лаунчер SOLIDWORKS 2025" width="860">
+
+- **Графика.** «Максимум» (по умолчанию) включает движок OpenGL 4 SOLIDWORKS, RealView в каждом документе, тени, ambient occlusion и сглаженные кромки. «Баланс» оставляет движок OpenGL 4, тени и сглаженные кромки, а RealView — таким, как он сохранён в документе. «Совместимость» использует стандартный движок SOLIDWORKS и его собственные настройки.
+- **Язык SOLIDWORKS.** Любой язык интерфейса, установленный в префиксе, или язык macOS.
+- **Язык лаунчера.** English, Русский, Українська, 简体中文, Deutsch, Français, Español, 日本語, Português (Brasil).
+- **Finder.** Показывает, настроены ли превью и открытие файлов, и восстанавливает их одной кнопкой.
+
+## Finder
+
+<img src="docs/assets/v060-finder.png" alt="Миниатюры SOLIDWORKS в Finder" width="640">
+
+Встроенные расширения Quick Look читают картинку, которую SOLIDWORKS сохраняет в каждом файле, поэтому Finder не запускает SOLIDWORKS. Они работают с деталями, сборками и чертежами, их шаблонами, библиотечными элементами, инструментами формовки, блоками и основными надписями. Читается и нынешний формат файлов, и составные файлы SOLIDWORKS 2014 и старше.
+
+Двойной щелчок открывает файл в SOLIDWORKS, а если он уже запущен — в этом же окне.
+
+## RealView и Simulation
+
+| RealView | Simulation |
+| --- | --- |
+| ![Сталь в RealView с отражением на полу](docs/assets/v060-realview-steel.jpg) | ![Статический анализ, напряжения по Мизесу](docs/assets/v060-simulation.jpg) |
+
+## Как начать
+
+1. Скачайте DMG из [релизов](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.0) и перетащите **SOLIDWORKS 2025** в «Программы». В первый раз откройте его через Control-щелчок → **Открыть**: у приложения ad-hoc подпись.
+2. Установите закреплённую [среду MetalSharp Wine v11.0](experiments/native-arm64-fex/runtime.lock.json). Затем установите SOLIDWORKS 2025 SP5 со своей лицензией в нативный префикс FEX. [Как подготовить префикс](experiments/native-arm64-fex/README.md#launch).
+3. Откройте лаунчер, выберите среду и префикс и нажмите **Запустить SOLIDWORKS**.
+4. Если префикс лежит в «Документах», macOS один раз спросит доступ к папке. Ещё она спросит, открывать ли файлы SOLIDWORKS в SOLIDWORKS 2025. Разрешите оба.
+
+Нужны Mac с Apple Silicon и macOS 14 или новее. v0.6.0 проверена на Apple M4 с 16 ГБ и macOS 27.2. В приложении лежат лаунчер, графический драйвер, модули Wine и расширения Finder. Файлов SOLIDWORKS, лицензии, среды Wine и компонентов Windows в нём нет.
+
+## Excel и обмен данными
+
+| Работает | Нужен Excel для Windows |
+| --- | --- |
+| Экспорт спецификации в CSV, который открывается в Excel для Mac или Numbers | «Сохранить как Excel» для спецификации: сообщает об успехе, но ничего не записывает |
+| Файлы `.xlsx` и `.csv`, открытые из SOLIDWORKS, уходят в приложения Mac | Спецификации на основе Excel и таблицы параметров: они управляют Excel через OLE |
+| Экспорт STEP AP214 и STL | |
+
+## Известные ограничения
+
+- **Полноэкранное сглаживание выключено.** SOLIDWORKS просит для каждого вида 8× мультисэмплинг, а GPU Apple поддерживают до 4×, и вид остался бы чёрным. Пресеты включают сглаживание кромок.
+- Управления Excel для Windows нет, см. выше.
+- Приложение пока не нотаризовано.
+
+## Сборка из исходников
+
+- [Лаунчер и сборка приложения](experiments/native-arm64-fex/launcher/README.md)
+- [Движок ARM64/FEX, CADMetalGL и его патчи](experiments/native-arm64-fex/README.md)
+- [Расширения Quick Look](tools/solidworks-quicklook)
+- [Патчи Wine CADNativeUI](experiments/native-arm64-fex/ui-lab/CADNativeUI): строка меню, панели Finder, обновление окон, фокус, Simulation и текст в чертежах
+- [Прежний лаунчер V3/Rosetta](docs/DEVELOPMENT.md) и релизы до [v0.3.0](docs/RELEASE-v0.3.0.md)
+
+## Лицензия
+
+Проект независим от Dassault Systèmes. SOLIDWORKS — товарный знак Dassault Systèmes. SOLIDWORKS, лицензию и среду Wine получайте у их поставщиков.
+
+Лаунчер и инструменты распространяются по [лицензии MIT](LICENSE). Патчи Wine сохраняют [лицензию Wine (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), а патчи CADMetalGL — [лицензию WineMetalGL (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt).
