@@ -64,8 +64,8 @@ jobs:
           brew list mingw-w64 >/dev/null 2>&1 || brew install mingw-w64
       - name: Verify the pinned compatible graphics and Wine modules
         env:
-          INPUT_RELEASE: v0.6.0
-          INPUT_SHA256: a2b587c6ca31602c71cf0f8dd9dcdfcc77693b4e2d54d9151ce5a11a8e9e9648
+          INPUT_RELEASE: v0.6.2
+          INPUT_SHA256: 28aa4ac5a8bfce7ae4183ec14c17a977d1428121c26483bfcd817c26f6d42669
           REPOSITORY: NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon
         run: |
           fex=experiments/native-arm64-fex

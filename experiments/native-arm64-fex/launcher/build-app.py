@@ -94,7 +94,7 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.6.1")
+    parser.add_argument("--version", default="0.6.2")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     args = parser.parse_args()
     output = args.output.absolute()

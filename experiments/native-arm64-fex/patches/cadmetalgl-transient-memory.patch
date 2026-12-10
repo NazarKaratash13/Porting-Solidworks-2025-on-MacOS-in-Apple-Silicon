@@ -1,0 +1,661 @@
+diff --git a/src/core/api/buffer.mm b/src/core/api/buffer.mm
+index ac85197..742f794 100644
+--- a/src/core/api/buffer.mm
++++ b/src/core/api/buffer.mm
+@@ -499,7 +499,8 @@ void BufferSubData(Context& ctx, GLenum target, GLintptr offset, GLsizeiptr size
+             rename(ctx, *buffer, size != buffer->size, offset, size);
+         } else {
+             // Large partial update: ordered GPU copy from staging memory.
+-            TransientAllocation staging = ctx.draw().transient().allocate(static_cast<size_t>(size), ctx.stream().serial(), 16);
++            TransientAllocation staging = ctx.draw().transient().allocate(static_cast<size_t>(size), ctx.stream().serial(), 16,
++                                                                           TransientSite::BufferUpdate);
+             std::memcpy(staging.data, data, static_cast<size_t>(size));
+             [ctx.stream().blit(true) copyFromBuffer:staging.buffer sourceOffset:staging.offset toBuffer:buffer->mtl
+                                 destinationOffset:static_cast<NSUInteger>(offset) size:static_cast<NSUInteger>(size)];
+@@ -551,7 +552,8 @@ void ClearBufferSubData(Context& ctx, GLenum target, GLenum internalformat, GLin
+         ps.alignment = 1;
+         unpackPixels(data, format, type, 1, 1, 1, ps, *info, texel);
+     }
+-    TransientAllocation staging = ctx.draw().transient().allocate(static_cast<size_t>(size), ctx.stream().serial(), 16);
++    TransientAllocation staging = ctx.draw().transient().allocate(static_cast<size_t>(size), ctx.stream().serial(), 16,
++                                                                   TransientSite::BufferClear);
+     for (size_t at = 0; at < static_cast<size_t>(size); at += element)
+         std::memcpy(static_cast<uint8_t*>(staging.data) + at, texel, element);
+     [ctx.stream().blit(true) copyFromBuffer:staging.buffer sourceOffset:staging.offset toBuffer:buffer->mtl
+diff --git a/src/core/api/texture.mm b/src/core/api/texture.mm
+index b386128..172c09a 100644
+--- a/src/core/api/texture.mm
++++ b/src/core/api/texture.mm
+@@ -331,7 +331,7 @@ void uploadRegion(Context& ctx, Texture& tex, int face, int level, int x, int y,
+     }
+     if (tex.mtl && tex.mtl.pixelFormat != MTLPixelFormatDepth32Float_Stencil8) {
+         // Converted straight into the staging memory the GPU copies from.
+-        TransientAllocation staging = ctx.draw().transient().allocate(bytes, ctx.stream().serial(), 16);
++        TransientAllocation staging = ctx.draw().transient().allocate(bytes, ctx.stream().serial(), 16, TransientSite::Texture);
+         if (!staging.data) return;
+         unpackPixels(src, format, type, w, h, d, ps, *image.format, staging.data);
+         metalRegion(tex, x, y, z, w, h, d);
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index 5c03d5f..aacdb21 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -804,7 +804,7 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+         const VertexAttrib& a = attribFor(vao, partner ? static_cast<int>(kConvVertex) : input.source());
+         switch (plan.how[static_cast<size_t>(location)]) {
+         case Plan::LineSide: {
+-            TransientAllocation alloc = transient_.allocate(lineSides_->size() * 16, serial, 16);
++            TransientAllocation alloc = transient_.allocate(lineSides_->size() * 16, serial, 16, TransientSite::Vertex);
+             auto* dst = static_cast<float*>(alloc.data);
+             if (!dst) return false;
+             for (size_t v = 0; v < lineSides_->size(); ++v) {
+@@ -922,7 +922,7 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+             const size_t span = count ? static_cast<size_t>(count - 1) * copyStride + window : 0;
+             const size_t lead_bytes = static_cast<size_t>(first - rebase) * copyStride;
+             stats::Timer upload(&stats::Frame::vertexUploadNanos);
+-            TransientAllocation alloc = transient_.allocate(std::max<size_t>(1, lead_bytes + span), serial, 16);
++            TransientAllocation alloc = transient_.allocate(std::max<size_t>(1, lead_bytes + span), serial, 16, TransientSite::Vertex);
+             if (!alloc.data) return false;
+             const uint8_t* from = reinterpret_cast<const uint8_t*>(low) + static_cast<size_t>(first) * stride;
+             uint8_t* to = static_cast<uint8_t*>(alloc.data) + lead_bytes;
+@@ -1027,7 +1027,7 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+             kept = [Device::get().mtl() newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+             if (!kept) cacheable = nullptr;
+         }
+-        if (!kept) alloc = transient_.allocate(bytes, serial, 16);
++        if (!kept) alloc = transient_.allocate(bytes, serial, 16, TransientSite::Vertex);
+         auto* dst = static_cast<uint8_t*>(kept ? kept.contents : alloc.data);
+         if (!dst) return false;
+         for (size_t m = 0; m < group.size(); ++m) {
+@@ -1096,7 +1096,7 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+         }
+     }
+     if (!constants.empty()) {
+-        TransientAllocation alloc = transient_.allocate(constants.size() * 16, serial, 16);
++        TransientAllocation alloc = transient_.allocate(constants.size() * 16, serial, 16, TransientSite::Uniform);
+         if (!alloc.data) return false;
+         for (size_t c = 0; c < constants.size(); ++c) {
+             const ContextState::GenericAttrib& g = ctx_.state.genericAttribs[static_cast<size_t>(constants[c].attrib)];
+@@ -1188,7 +1188,8 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+     const size_t constantsBytes = layout.constantCount * sizeof(ImmediateBatch::Value);
+     stats::Timer upload(&stats::Frame::vertexUploadNanos);
+     stats::Timer detail(&stats::Frame::immediateAllocNanos);
+-    const auto allocation = transient_.allocate(bytes * layout.vertexBuffers + constantsBytes, ctx_.stream().serial(), 16);
++    const auto allocation = transient_.allocate(bytes * layout.vertexBuffers + constantsBytes, ctx_.stream().serial(), 16,
++                                                TransientSite::Vertex);
+     if (!allocation.data) return false;
+     auto* out = static_cast<uint8_t*>(allocation.data);
+     detail.switchTo(&stats::Frame::immediatePositionNanos);
+@@ -1413,7 +1414,7 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+                 else [encoder setFragmentBytes:p.uniformData.data() length:size atIndex:shader::kSlotDefaultUniforms];
+             } else {
+                 if (uploadedOwner != &p) {
+-                    uploaded = transient_.allocate(size, serial, 256);
++                    uploaded = transient_.allocate(size, serial, 256, TransientSite::Uniform);
+                     std::memcpy(uploaded.data, p.uniformData.data(), size);
+                     stats::count(&stats::Frame::uniformBytes, size);
+                     uploadedOwner = &p;
+@@ -1469,7 +1470,7 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+         const std::vector<uint8_t>& data = compat::fixedFunctionBlock(ctx_, generation);
+         const uint64_t serial = ctx_.stream().serial();
+         if (!ffBlock_.buffer || ffBlock_.generation != generation || ffBlock_.serial != serial) {
+-            TransientAllocation alloc = transient_.allocate(data.size(), serial, 256);
++            TransientAllocation alloc = transient_.allocate(data.size(), serial, 256, TransientSite::Uniform);
+             std::memcpy(alloc.data, data.data(), data.size());
+             ffBlock_ = {alloc.buffer, alloc.offset, generation, serial};
+         }
+@@ -1508,7 +1509,7 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+         }
+         const size_t available = static_cast<size_t>(source.size - ib.offset);
+         const size_t copied = std::min<size_t>(bytes, available);
+-        TransientAllocation alloc = transient_.allocate(bytes, serial, 256);
++        TransientAllocation alloc = transient_.allocate(bytes, serial, 256, TransientSite::Uniform);
+         std::memcpy(alloc.data, source.contents() + ib.offset, copied);
+         if (copied < bytes) std::memset(static_cast<uint8_t*>(alloc.data) + copied, 0, bytes - copied);
+         stats::count(&stats::Frame::uniformBytes, bytes);
+@@ -2374,7 +2375,7 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+         stats::Timer upload(&stats::Frame::drawIndexNanos);
+         stats::Timer detail(&stats::Frame::immediateIndexAllocNanos);
+         const size_t bytes = immediate->stripIndices.size() * sizeof(uint16_t);
+-        const auto allocation = transient_.allocate(bytes, serial, alignof(uint16_t));
++        const auto allocation = transient_.allocate(bytes, serial, alignof(uint16_t), TransientSite::Index);
+         if (!allocation.data) return false;
+         detail.switchTo(&stats::Frame::immediateIndexCopyNanos);
+         std::memcpy(allocation.data, immediate->stripIndices.data(), bytes);
+@@ -2445,7 +2446,7 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+         else if (needsIndices) expandIndices(mode, in, out);
+         else out.swap(in);
+         if (out.empty()) return true;
+-        TransientAllocation alloc = transient_.allocate(out.size() * 4, serial, 4);
++        TransientAllocation alloc = transient_.allocate(out.size() * 4, serial, 4, TransientSite::Index);
+         std::memcpy(alloc.data, out.data(), out.size() * 4);
+         [encoder drawIndexedPrimitives:native indexCount:out.size() indexType:MTLIndexTypeUInt32
+                            indexBuffer:alloc.buffer indexBufferOffset:alloc.offset instanceCount:std::max(1, instances)
+@@ -2783,7 +2784,7 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+     // Array draws become indexed draws of a numbering that lists each
+     // primitive's last vertex first, from the command's first vertex (its
+     // gl_VertexID, as Metal's vertex_id adds the base vertex).
+-    const auto allocation = transient_.allocate(static_cast<size_t>(count) * 20, ctx_.stream().serial(), 4);
++    const auto allocation = transient_.allocate(static_cast<size_t>(count) * 20, ctx_.stream().serial(), 4, TransientSite::Index);
+     if (!allocation.data) return false;
+     uint32_t* out = static_cast<uint32_t*>(allocation.data);
+     uint64_t most = 0;
+@@ -3332,7 +3333,7 @@ void buffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+         if (size <= 4096) {
+             binder.bytes(p.uniformData.data(), size, shader::kSlotDefaultUniforms);
+         } else {
+-            TransientAllocation alloc = transient_.allocate(size, ctx_.stream().serial(), 256);
++            TransientAllocation alloc = transient_.allocate(size, ctx_.stream().serial(), 256, TransientSite::Uniform);
+             std::memcpy(alloc.data, p.uniformData.data(), size);
+             binder.buffer(alloc.buffer, alloc.offset, shader::kSlotDefaultUniforms);
+         }
+diff --git a/src/core/metal/transient.h b/src/core/metal/transient.h
+index db7c973..99b8a08 100644
+--- a/src/core/metal/transient.h
++++ b/src/core/metal/transient.h
+@@ -2,11 +2,21 @@
+ // allows, converted index buffers, client-array uploads, staging for texture
+ // uploads. Chunks are recycled once the command buffer that used them has
+ // completed.
++//
++// The pool grows to what the work in flight needs (a CAD frame can stage
++// more than a gigabyte) and gives memory back once it is no longer used: a
++// chunk idle for WINEMETALGL_TRANSIENT_IDLE_MS (1000 by default; 0 keeps
++// every chunk, as before) is released, the last kKeepChunks of a context
++// excepted. A background timer releases them also while the program draws
++// nothing at all.
+ #pragma once
+ 
+ #import <Metal/Metal.h>
+ 
++#include <cstddef>
+ #include <cstdint>
++#include <deque>
++#include <mutex>
+ #include <vector>
+ 
+ #include "core/metal/queue.h"
+@@ -19,22 +29,55 @@ struct TransientAllocation {
+     void* data = nullptr;
+ };
+ 
++// What the memory is for (stats: winemetalgl:transient lines).
++enum class TransientSite : uint8_t { Other, BufferUpdate, BufferClear, Texture, Uniform, Vertex, Index };
++
+ class TransientAllocator {
+ public:
+-    explicit TransientAllocator(Queue& queue) : queue_(queue) {}
++    explicit TransientAllocator(Queue& queue);
++    ~TransientAllocator();
++    TransientAllocator(const TransientAllocator&) = delete;
++    TransientAllocator& operator=(const TransientAllocator&) = delete;
++
+     // Allocates `size` bytes for work recorded in command buffer `serial`;
+     // an empty allocation (nil buffer) when the device has no memory for it.
+-    TransientAllocation allocate(size_t size, uint64_t serial, size_t alignment = 256);
++    // Only the context's own thread calls it.
++    TransientAllocation allocate(size_t size, uint64_t serial, size_t alignment = 256,
++                                 TransientSite site = TransientSite::Other);
++
++    // Releases chunks idle since before `idleBefore` (monotonic ns) whose
++    // work has completed. Any thread; skipped while the owner is in allocate().
++    void releaseIdle(uint64_t idleBefore, bool wait);
++
++    static constexpr size_t kChunkSize = 4u << 20;
++    static constexpr size_t kKeepChunks = 8;  // per context: 32 MiB stay
++    // Bytes held by every context's pool (stats, logs).
++    static size_t pooledBytes();
+ 
+ private:
+     struct Chunk {
+-        id<MTLBuffer> buffer;
++        id<MTLBuffer> buffer = nil;
+         size_t used = 0;
+         uint64_t lastSerial = 0;
++        uint64_t lastUse = 0;  // monotonic ns when it stopped being the current chunk
+     };
++    TransientAllocation newChunk(size_t size, uint64_t serial);
++    void promoteCompleted();
++    void releaseLocked(uint64_t idleBefore);
++    void account(ptrdiff_t bytes);
++
+     Queue& queue_;
+-    std::vector<Chunk> chunks_;
+-    size_t current_ = SIZE_MAX;
++    // The chunk allocations bump through. Its buffer changes under mutex_;
++    // the owner's thread alone moves `used` and `lastSerial`.
++    Chunk current_;
++    // Under mutex_: full chunks whose work may still run, in the order they
++    // filled; chunks whose work is done, most recently done last (reuse takes
++    // the last, idle ones stay at the front and are released); chunks made
++    // for one allocation larger than kChunkSize.
++    std::mutex mutex_;
++    std::deque<Chunk> pending_, ready_;
++    std::vector<Chunk> large_;
++    size_t held_ = 0;  // bytes of all of this context's chunks
+ };
+ 
+ }  // namespace wmgl
+diff --git a/src/core/metal/transient.mm b/src/core/metal/transient.mm
+index 2268278..be0f020 100644
+--- a/src/core/metal/transient.mm
++++ b/src/core/metal/transient.mm
+@@ -1,6 +1,10 @@
+ #include "core/metal/transient.h"
+ 
+ #include <algorithm>
++#include <atomic>
++#include <cstdlib>
++#include <dispatch/dispatch.h>
++#include <time.h>
+ 
+ #include "core/metal/device.h"
+ #include "core/stats.h"
+@@ -9,57 +13,229 @@
+ namespace wmgl {
+ 
+ namespace {
+-constexpr size_t kChunkSize = 4u << 20;
++
++uint64_t monotonicNs() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
++
++// WINEMETALGL_TRANSIENT_IDLE_MS: how long a chunk stays unused before it is
++// released (0: never, the behaviour before).
++uint64_t idleNs() {
++    static const uint64_t ns = [] {
++        long ms = 1000;
++        if (const char* v = std::getenv("WINEMETALGL_TRANSIENT_IDLE_MS"); v && *v) {
++            char* end = nullptr;
++            const long parsed = std::strtol(v, &end, 10);
++            if (end != v && parsed >= 0) ms = parsed;
++        }
++        return static_cast<uint64_t>(ms) * 1000000ull;
++    }();
++    return ns;
++}
++
++constexpr size_t kLogStep = size_t{256} << 20;
++std::atomic<size_t> g_pooled{0};
++std::atomic<size_t> g_logged{0};
++
++// Every live allocator, for the release timer. Never destroyed: the timer may
++// run while the process exits.
++std::mutex& registryMutex() {
++    static auto* mutex = new std::mutex;
++    return *mutex;
++}
++std::vector<TransientAllocator*>& registry() {
++    static auto* allocators = new std::vector<TransientAllocator*>;
++    return *allocators;
++}
++
++// Releases idle chunks while the program draws nothing (allocate() also
++// releases them, but only when a context draws).
++void startReleaseTimer() {
++    static dispatch_once_t once;
++    static dispatch_source_t timer;
++    dispatch_once(&once, ^{
++        const uint64_t idle = idleNs();
++        if (!idle) return;
++        dispatch_queue_t queue = dispatch_queue_create_with_target(
++            "winemetalgl.transient-release", DISPATCH_QUEUE_SERIAL, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
++        timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
++        const uint64_t period = std::max<uint64_t>(idle / 2, 250000000ull);
++        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(period)), period,
++                                  period / 4);
++        dispatch_source_set_event_handler(timer, ^{
++            const uint64_t now = monotonicNs();
++            std::lock_guard<std::mutex> lock(registryMutex());
++            for (TransientAllocator* allocator : registry()) allocator->releaseIdle(now - std::min(now, idle), false);
++        });
++        dispatch_resume(timer);
++    });
++}
++
++}  // namespace
++
++size_t TransientAllocator::pooledBytes() { return g_pooled.load(std::memory_order_relaxed); }
++
++TransientAllocator::TransientAllocator(Queue& queue) : queue_(queue) {
++    {
++        std::lock_guard<std::mutex> lock(registryMutex());
++        registry().push_back(this);
++    }
++    startReleaseTimer();
++}
++
++TransientAllocator::~TransientAllocator() {
++    {
++        std::lock_guard<std::mutex> lock(registryMutex());
++        std::vector<TransientAllocator*>& all = registry();
++        all.erase(std::remove(all.begin(), all.end(), this), all.end());
++    }
++    std::lock_guard<std::mutex> lock(mutex_);
++    account(-static_cast<ptrdiff_t>(held_));
+ }
+ 
+-TransientAllocation TransientAllocator::allocate(size_t size, uint64_t serial, size_t alignment) {
++void TransientAllocator::account(ptrdiff_t bytes) {
++    held_ = static_cast<size_t>(static_cast<ptrdiff_t>(held_) + bytes);
++    const size_t total = static_cast<size_t>(static_cast<ptrdiff_t>(g_pooled.fetch_add(static_cast<size_t>(bytes),
++                                                                                        std::memory_order_relaxed)) +
++                                             bytes);
++    size_t logged = g_logged.load(std::memory_order_relaxed);
++    if (bytes > 0 && total >= logged + kLogStep && g_logged.compare_exchange_strong(logged, total))
++        WMGL_INFO(Perf, "transient memory: %zu MiB in use or kept for reuse", total >> 20);
++    else if (bytes < 0 && total + kLogStep < logged)
++        g_logged.compare_exchange_strong(logged, total);
++}
++
++TransientAllocation TransientAllocator::allocate(size_t size, uint64_t serial, size_t alignment, TransientSite site) {
+     size = std::max<size_t>(size, 4);
+     stats::count(&stats::Frame::transientBytes, size);
++    switch (site) {
++    case TransientSite::BufferUpdate: stats::count(&stats::Frame::transientUpdateBytes, size); break;
++    case TransientSite::BufferClear: stats::count(&stats::Frame::transientClearBytes, size); break;
++    case TransientSite::Texture: stats::count(&stats::Frame::transientTextureBytes, size); break;
++    case TransientSite::Uniform: stats::count(&stats::Frame::transientUniformBytes, size); break;
++    case TransientSite::Vertex: stats::count(&stats::Frame::transientVertexBytes, size); break;
++    case TransientSite::Index: stats::count(&stats::Frame::transientIndexBytes, size); break;
++    case TransientSite::Other: break;
++    }
+     // Each context owns its allocator and only appends, so earlier regions of
+     // a chunk stay valid while their command buffers run. A chunk is rewound
+     // only once the last command buffer that used it has completed.
+-    if (current_ != SIZE_MAX) {
+-        Chunk& chunk = chunks_[current_];
+-        const size_t start = (chunk.used + alignment - 1) / alignment * alignment;
+-        if (start + size <= chunk.buffer.length) {
+-            chunk.used = start + size;
+-            chunk.lastSerial = std::max(chunk.lastSerial, serial);
+-            return {chunk.buffer, start, static_cast<uint8_t*>(chunk.buffer.contents) + start};
++    if (current_.buffer) {
++        const size_t start = (current_.used + alignment - 1) / alignment * alignment;
++        if (start + size <= current_.buffer.length) {
++            current_.used = start + size;
++            current_.lastSerial = std::max(current_.lastSerial, serial);
++            return {current_.buffer, start, static_cast<uint8_t*>(current_.buffer.contents) + start};
+         }
+     }
+-    for (size_t i = 0; i < chunks_.size(); ++i) {
+-        Chunk& chunk = chunks_[i];
+-        if (i == current_ || chunk.buffer.length < size) continue;
+-        if (chunk.lastSerial == serial || !queue_.isComplete(chunk.lastSerial)) continue;
++    return newChunk(size, serial);
++}
++
++TransientAllocation TransientAllocator::newChunk(size_t size, uint64_t serial) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    const uint64_t now = monotonicNs();
++    const uint64_t idle = idleNs();
++    Chunk chunk;
++    if (size > kChunkSize) {
++        // A chunk for this allocation alone. One whose work is done is taken
++        // for another of about its size; the others go.
++        for (auto it = large_.begin(); it != large_.end();) {
++            if (it->lastSerial == serial || !queue_.isComplete(it->lastSerial)) {
++                ++it;
++            } else if (it->buffer.length >= size && it->buffer.length / 2 <= size) {
++                it->used = size;
++                it->lastSerial = serial;
++                it->lastUse = now;
++                return {it->buffer, 0, it->buffer.contents};
++            } else {
++                account(-static_cast<ptrdiff_t>(it->buffer.length));
++                it = large_.erase(it);
++            }
++        }
++        chunk.buffer = [Device::get().mtl() newBufferWithLength:size
++                                                        options:MTLResourceStorageModeShared |
++                                                                MTLResourceCPUCacheModeWriteCombined];
++        if (!chunk.buffer) {
++            logOnce(LogLevel::Warn, LogCategory::Gpu, "transient-memory", "no GPU memory for %zu bytes of per-draw data",
++                    size);
++            return {};
++        }
++        chunk.buffer.label = @"WineMetalGL transient";
+         chunk.used = size;
+         chunk.lastSerial = serial;
+-        current_ = i;
++        chunk.lastUse = now;
++        large_.push_back(chunk);
++        account(static_cast<ptrdiff_t>(chunk.buffer.length));
++        if (idle) releaseLocked(now - std::min(now, idle));
+         return {chunk.buffer, 0, chunk.buffer.contents};
+     }
+-    if (size > kChunkSize) {
+-        // Chunks made for one large allocation go once their work is done,
+-        // so a few huge draws do not keep their memory.
+-        for (size_t i = chunks_.size(); i-- > 0;) {
+-            if (i == current_ || chunks_[i].buffer.length <= kChunkSize || !queue_.isComplete(chunks_[i].lastSerial)) continue;
+-            chunks_.erase(chunks_.begin() + static_cast<long>(i));
+-            if (current_ != SIZE_MAX && current_ > i) --current_;
++
++    // The current chunk is full: it waits behind the others until its work is done.
++    if (current_.buffer) {
++        current_.lastUse = now;
++        pending_.push_back(current_);
++        current_ = Chunk();
++    }
++    promoteCompleted();
++    // The chunk done most recently: chunks nobody needs stay at the front of
++    // ready_ and are released after idleNs().
++    if (!ready_.empty() && ready_.back().lastSerial != serial) {
++        current_ = ready_.back();
++        ready_.pop_back();
++    } else {
++        current_.buffer = [Device::get().mtl() newBufferWithLength:kChunkSize
++                                                           options:MTLResourceStorageModeShared |
++                                                                   MTLResourceCPUCacheModeWriteCombined];
++        if (!current_.buffer) {
++            logOnce(LogLevel::Warn, LogCategory::Gpu, "transient-memory", "no GPU memory for %zu bytes of per-draw data",
++                    size);
++            return {};
+         }
++        current_.buffer.label = @"WineMetalGL transient";
++        account(static_cast<ptrdiff_t>(kChunkSize));
+     }
+-    Chunk chunk;
+-    chunk.buffer = [Device::get().mtl() newBufferWithLength:std::max(kChunkSize, size)
+-                                                    options:MTLResourceStorageModeShared |
+-                                                            MTLResourceCPUCacheModeWriteCombined];
+-    if (!chunk.buffer) {
+-        logOnce(LogLevel::Warn, LogCategory::Gpu, "transient-memory", "no GPU memory for %zu bytes of per-draw data",
+-                size);
+-        return {};
++    current_.used = size;
++    current_.lastSerial = serial;
++    if (idle) releaseLocked(now - std::min(now, idle));
++    return {current_.buffer, 0, current_.buffer.contents};
++}
++
++// Chunks whose work completed go from pending_ (in the order they filled up)
++// to ready_.
++void TransientAllocator::promoteCompleted() {
++    while (!pending_.empty() && queue_.isComplete(pending_.front().lastSerial)) {
++        ready_.push_back(pending_.front());
++        pending_.pop_front();
++    }
++}
++
++void TransientAllocator::releaseIdle(uint64_t idleBefore, bool wait) {
++    std::unique_lock<std::mutex> lock(mutex_, std::defer_lock);
++    if (wait) lock.lock();
++    else if (!lock.try_lock()) return;  // the owner is allocating: it releases them itself
++    promoteCompleted();
++    releaseLocked(idleBefore);
++}
++
++void TransientAllocator::releaseLocked(uint64_t idleBefore) {
++    size_t released = 0;
++    while (!ready_.empty() && ready_.size() + pending_.size() + (current_.buffer ? 1 : 0) > kKeepChunks &&
++           ready_.front().lastUse < idleBefore) {
++        released += ready_.front().buffer.length;
++        ready_.pop_front();
++    }
++    for (auto it = large_.begin(); it != large_.end();) {
++        if (it->lastUse < idleBefore && queue_.isComplete(it->lastSerial)) {
++            released += it->buffer.length;
++            it = large_.erase(it);
++        } else {
++            ++it;
++        }
+     }
+-    chunk.buffer.label = @"WineMetalGL transient";
+-    chunk.used = size;
+-    chunk.lastSerial = serial;
+-    chunks_.push_back(chunk);
+-    current_ = chunks_.size() - 1;
+-    return {chunk.buffer, 0, chunk.buffer.contents};
++    if (!released) return;
++    account(-static_cast<ptrdiff_t>(released));
++    if (released >= (size_t{64} << 20))
++        WMGL_INFO(Perf, "transient memory: released %zu MiB unused for %llu ms; %zu MiB kept (%zu MiB in all contexts)",
++                  released >> 20, static_cast<unsigned long long>(idleNs() / 1000000), held_ >> 20,
++                  pooledBytes() >> 20);
+ }
+ 
+ }  // namespace wmgl
+diff --git a/src/core/stats.h b/src/core/stats.h
+index 453845b..fb3e5bf 100644
+--- a/src/core/stats.h
++++ b/src/core/stats.h
+@@ -50,6 +50,9 @@ enum IndirectCpu : uint8_t {
+ struct Frame {
+     uint64_t calls = 0, draws = 0, passes = 0, pipelineMisses = 0, programLinks = 0, transientBytes = 0, waits = 0;
+     uint64_t immediateDrawsMerged = 0;
++    // transientBytes by purpose (metal/transient.h TransientSite); the rest is other.
++    uint64_t transientUpdateBytes = 0, transientClearBytes = 0, transientTextureBytes = 0, transientUniformBytes = 0,
++             transientVertexBytes = 0, transientIndexBytes = 0;
+     // Pipelines created from the binary archive, and waits for a pipeline a
+     // background prediction was creating (pipeline_cache.h).
+     uint64_t pipelineArchiveHits = 0, pipelineWaits = 0;
+diff --git a/src/core/stats.mm b/src/core/stats.mm
+index 6c231f7..888626c 100644
+--- a/src/core/stats.mm
++++ b/src/core/stats.mm
+@@ -1,6 +1,7 @@
+ #include "core/stats.h"
+ 
+ #include "core/metal/device.h"
++#include "core/metal/transient.h"
+ #include "core/util/log.h"
+ 
+ #include <mach/mach_time.h>
+@@ -282,6 +283,8 @@ bool counter(const char* name, uint64_t& value) {
+     // Not a frame counter: the bytes the Metal device has allocated (all of
+     // the process's buffers, textures and heaps), for leak checks.
+     if (n == "deviceAllocatedBytes") return value = Device::get().mtl().currentAllocatedSize, true;
++    // Bytes the per-draw transient pools hold (metal/transient.h), in use or kept for reuse.
++    if (n == "transientPooledBytes") return value = TransientAllocator::pooledBytes(), true;
+     for (const auto& [field, member] : fields)
+         if (n == field) return value = f.*member, true;
+     for (int i = 0; i < 8; ++i)
+@@ -414,6 +417,22 @@ void endFrame(const char* source, int width, int height, bool presented) {
+                  ms(f.passStartNanos), ms(f.passEndNanos), ms(f.passBufferNanos), ms(f.passEncoderNanos),
+                  ms(f.passLabelNanos), ms(f.passFenceNanos), ms(f.prepareKeyNanos), f.barrierBits,
+                  ms(g_predictNanos.load(std::memory_order_relaxed)), static_cast<unsigned long long>(f.immediateDrawsMerged));
++    if (f.transientBytes) {
++        const uint64_t known = f.transientUpdateBytes + f.transientClearBytes + f.transientTextureBytes +
++                               f.transientUniformBytes + f.transientVertexBytes + f.transientIndexBytes;
++        logRawFormat(LogCategory::Perf,
++                     "winemetalgl:transient: frame %llu %llu KiB | buffer updates %llu | buffer clears %llu | textures %llu | "
++                     "uniforms %llu | vertices %llu | indices %llu | other %llu KiB | pool %zu MiB\n",
++                     static_cast<unsigned long long>(t.index), static_cast<unsigned long long>(f.transientBytes / 1024),
++                     static_cast<unsigned long long>(f.transientUpdateBytes / 1024),
++                     static_cast<unsigned long long>(f.transientClearBytes / 1024),
++                     static_cast<unsigned long long>(f.transientTextureBytes / 1024),
++                     static_cast<unsigned long long>(f.transientUniformBytes / 1024),
++                     static_cast<unsigned long long>(f.transientVertexBytes / 1024),
++                     static_cast<unsigned long long>(f.transientIndexBytes / 1024),
++                     static_cast<unsigned long long>((f.transientBytes - std::min(known, f.transientBytes)) / 1024),
++                     TransientAllocator::pooledBytes() >> 20);
++    }
+     if (t.index % 60 == 59) printProfile(60);
+     t.frame = Frame();
+     t.lastPresent = now;
+diff --git a/src/core/texture_storage.mm b/src/core/texture_storage.mm
+index f4bb987..3fd496a 100644
+--- a/src/core/texture_storage.mm
++++ b/src/core/texture_storage.mm
+@@ -886,8 +886,8 @@ void uploadTexels(Context& ctx, Texture& tex, int face, int level, int x, int y,
+         // Storage texels are (float depth, uint8 stencil, pad); Metal uploads each aspect separately.
+         const size_t texels = total / 8;
+         const size_t rowTexels = bytesPerRow / 8, imageTexels = bytesPerImage / 8;
+-        TransientAllocation depthStaging = ctx.draw().transient().allocate(texels * 4, ctx.stream().serial(), 16);
+-        TransientAllocation stencilStaging = ctx.draw().transient().allocate(texels, ctx.stream().serial(), 16);
++        TransientAllocation depthStaging = ctx.draw().transient().allocate(texels * 4, ctx.stream().serial(), 16, TransientSite::Texture);
++        TransientAllocation stencilStaging = ctx.draw().transient().allocate(texels, ctx.stream().serial(), 16, TransientSite::Texture);
+         const uint8_t* in = static_cast<const uint8_t*>(data);
+         for (size_t i = 0; i < texels; ++i) {
+             std::memcpy(static_cast<uint8_t*>(depthStaging.data) + i * 4, in + i * 8, 4);
+@@ -912,7 +912,7 @@ void uploadTexels(Context& ctx, Texture& tex, int face, int level, int x, int y,
+         ++tex.version;
+         return;
+     }
+-    TransientAllocation staging = ctx.draw().transient().allocate(total, ctx.stream().serial(), 16);
++    TransientAllocation staging = ctx.draw().transient().allocate(total, ctx.stream().serial(), 16, TransientSite::Texture);
+     if (!staging.data) return;
+     std::memcpy(staging.data, data, total);
+     uploadStaged(ctx, tex, face, level, x, y, z, width, height, depth, staging, bytesPerRow, bytesPerImage);
+diff --git a/tests/gpu/memory_tests.cpp b/tests/gpu/memory_tests.cpp
+index 166dcdf..89eca59 100644
+--- a/tests/gpu/memory_tests.cpp
++++ b/tests/gpu/memory_tests.cpp
+@@ -187,3 +187,57 @@ TEST(gpu_memory_streamed_buffers_with_host_memory_are_freed) {
+     }
+     wmgl_set_buffer_memory(nullptr, nullptr);
+ }
++
++// Staging memory that a burst of work needed goes back once it is idle
++// (metal/transient.h). SOLIDWORKS' RealView frames of a large assembly stage
++// about 1.6 GiB each; the pool kept its peak, ~4.8 GiB with the frames in
++// flight, for the rest of the session. Here: 64 large partial updates of a
++// buffer the GPU still reads, each staged in a chunk of its own, then no GL
++// call at all while the pool's timer gives the chunks back.
++GPU_TEST(gpu_memory_transient_pool_released_when_idle) {
++    auto pooled = [] {
++        unsigned long long value = 0;
++        CHECK(wmgl_stats_counter("transientPooledBytes", &value));
++        return static_cast<long long>(value);
++    };
++    const GLuint program = gpu::program("#version 330 core\nlayout(location = 0) in vec2 pos;\n"
++                                        "void main() { gl_Position = vec4(pos, 0.0, 1.0); }\n",
++                                        "#version 330 core\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n");
++    glUseProgram(program);
++    constexpr GLsizeiptr kBufferBytes = 16 << 20, kUpdateBytes = 3 << 20;
++    std::vector<uint8_t> data(static_cast<size_t>(kUpdateBytes), 0);
++    GLuint vao = 0, vbo = 0;
++    glGenVertexArrays(1, &vao);
++    glBindVertexArray(vao);
++    glGenBuffers(1, &vbo);
++    glBindBuffer(GL_ARRAY_BUFFER, vbo);
++    glBufferData(GL_ARRAY_BUFFER, kBufferBytes, nullptr, GL_DYNAMIC_DRAW);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
++    glEnableVertexAttribArray(0);
++    glFinish();
++    const long long before = pooled();
++    glDrawArrays(GL_TRIANGLES, 0, 3);  // the GPU reads the buffer: updates are staged
++    for (int i = 0; i < 64; ++i) glBufferSubData(GL_ARRAY_BUFFER, (i % 4) * kUpdateBytes, kUpdateBytes, data.data());
++    const long long peak = pooled();
++    glFinish();
++    CHECK(peak - before >= (200ll << 20));
++    // WINEMETALGL_TRANSIENT_IDLE_MS (1 s) and the timer's period (half that).
++    long long after = peak;
++    for (int i = 0; i < 40 && after - before > (40ll << 20); ++i) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(100));
++        after = pooled();
++    }
++    if (after - before > (40ll << 20))
++        std::fprintf(stderr, "  transient pool: %.1f MiB before, %.1f at the peak, %.1f after 4 s idle\n",
++                     static_cast<double>(before) / 1048576.0, static_cast<double>(peak) / 1048576.0,
++                     static_cast<double>(after) / 1048576.0);
++    CHECK(after - before <= (40ll << 20));
++    // The pool still serves the next work.
++    glBufferSubData(GL_ARRAY_BUFFER, 0, kUpdateBytes, data.data());
++    glDrawArrays(GL_TRIANGLES, 0, 3);
++    glFinish();
++    glDeleteBuffers(1, &vbo);
++    glDeleteVertexArrays(1, &vao);
++    glDeleteProgram(program);
++    CHECK_GL();
++}
