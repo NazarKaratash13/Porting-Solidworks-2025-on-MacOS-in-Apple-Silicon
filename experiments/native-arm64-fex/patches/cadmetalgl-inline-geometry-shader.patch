@@ -1,0 +1,1000 @@
+diff --git a/src/core/draw.h b/src/core/draw.h
+index edb3fec..df6c678 100644
+--- a/src/core/draw.h
++++ b/src/core/draw.h
+@@ -229,7 +229,7 @@ private:
+     // converted in list order on the CPU (drawGeometry).
+     struct DirectCapture {
+         uint32_t first, span;
+-        id<MTLBuffer> indices;
++        id<MTLBuffer> indices;  // the range's vertices to capture (nil: all `count` from the first)
+         NSUInteger offset;
+         uint32_t count;
+     };
+@@ -245,6 +245,13 @@ private:
+     // `assembled`: `vertices` already lists each input primitive's vertices.
+     void drawGeometry(GLenum mode, const std::vector<uint32_t>& vertices, GLsizei instances, uint32_t& primitiveBase,
+                       bool assembled = false);
++    // The same for `count` vertices from `first` in order, in a mode whose
++    // primitives list their vertices once (GL_POINTS, GL_LINES, GL_TRIANGLES
++    // and their adjacency forms): nothing is listed on the CPU.
++    void drawGeometryRange(GLint first, GLsizei count, GLsizei instances, uint32_t& primitiveBase);
++    // Either: `listed` (gl_in order) or, empty, rangeCount vertices from rangeFirst.
++    void drawGeometryInput(const std::vector<uint32_t>& listed, uint32_t rangeFirst, uint32_t rangeCount, GLsizei instances,
++                           uint32_t& primitiveBase);
+     // Fixed-function wide lines (compat/fixed_function.h): `vertices` (one
+     // restart-free line stream) drawn as two triangles per segment.
+     void drawWideLines(GLenum mode, const std::vector<uint32_t>& vertices, GLsizei instances);
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index aacdb21..ceb3487 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -3199,7 +3199,10 @@ bool provokingOrder(GLenum mode, bool last, size_t count, std::vector<uint32_t>&
+         if (!order.buffer) return false;
+         std::memcpy(order.data, captureOrder_->data(), captureOrder_->size() * 4);
+     }
+-    if (direct)
++    if (direct && !direct->indices)  // the whole range
++        [encoder drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:direct->count
++                  instanceCount:static_cast<NSUInteger>(std::max(1, instances)) baseInstance:baseInstance_];
++    else if (direct)
+         [encoder drawIndexedPrimitives:MTLPrimitiveTypePoint indexCount:direct->count indexType:MTLIndexTypeUInt32
+                            indexBuffer:direct->indices indexBufferOffset:direct->offset
+                          instanceCount:static_cast<NSUInteger>(std::max(1, instances)) baseVertex:0 baseInstance:baseInstance_];
+@@ -3516,10 +3519,27 @@ void buffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+ 
+ void DrawState::drawGeometry(GLenum mode, const std::vector<uint32_t>& vertices, GLsizei instances, uint32_t& primitiveBase,
+                              bool assembled) {
++    const std::vector<uint32_t> list = assembled ? vertices : assembleGeometryInput(mode, vertices);
++    drawGeometryInput(list, 0, 0, instances, primitiveBase);
++}
++
++void DrawState::drawGeometryRange(GLint first, GLsizei count, GLsizei instances, uint32_t& primitiveBase) {
++    static const std::vector<uint32_t> none;
++    const GLsizei whole = count - count % std::max(1, executable()->link.geometry.verticesIn);
++    if (whole > 0) drawGeometryInput(none, static_cast<uint32_t>(first), static_cast<uint32_t>(whole), instances, primitiveBase);
++}
++
++void DrawState::drawGeometryInput(const std::vector<uint32_t>& listed, uint32_t rangeFirst, uint32_t rangeCount,
++                                  GLsizei instances, uint32_t& primitiveBase) {
+     LinkedProgram& lp = *executable();
+     const shader::GeometryEmulation& g = lp.link.geometry;
+-    const std::vector<uint32_t> list = assembled ? vertices : assembleGeometryInput(mode, vertices);
+-    const uint32_t primitives = static_cast<uint32_t>(list.size() / static_cast<size_t>(g.verticesIn));
++    // `listed` is empty for the range of rangeCount vertices from rangeFirst,
++    // listed on the CPU only if the draw needs the list after all.
++    std::vector<uint32_t> owned;
++    const std::vector<uint32_t>* listPtr = &listed;
++    bool ranged = listed.empty() && rangeCount;
++    const size_t listSize = ranged ? rangeCount : listed.size();
++    const uint32_t primitives = static_cast<uint32_t>(listSize / static_cast<size_t>(g.verticesIn));
+     if (!primitives) return;
+     const uint32_t copies = static_cast<uint32_t>(std::max(1, instances));
+     const uint64_t total = static_cast<uint64_t>(primitives) * copies;
+@@ -3529,23 +3549,64 @@ void buffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+     if (g.maxVertices == 0) return;  // layout(max_vertices = 0): nothing is emitted
+     const uint32_t maxV = static_cast<uint32_t>(g.maxVertices);
+     const uint16_t borders = borderVariant(lp, static_cast<int>(Stage::Compute));  // the kernel's samplers
+-    id<MTLComputePipelineState> kernel =
+-        borders ? lp.kernelWithBorders(g.kernel, static_cast<int>(Stage::Geometry), borders) : lp.geometryKernel();
+-    if (!kernel || !lp.geometryPassthrough()) return;
++    // Without memory writes, transform feedback or primitive counts to
++    // report, the vertex stage that draws runs the shader itself
++    // (GeometryEmulation::inlineVertex): no kernel, no emitted vertices.
++    TransformFeedback& xfb = *ctx_.state.transformFeedback;
++    const bool capture = xfb.active && !xfb.paused && !lp.link.transformFeedback.empty();
++    Query* generated[kMaxVertexStreams] = {};
++    Query* writtenQuery[kMaxVertexStreams] = {};
++    bool anyQuery = false;
++    for (GLuint s = 0; s < static_cast<GLuint>(kMaxVertexStreams); ++s) {
++        generated[s] = ctx_.state.activeQueries[queryTargetIndex(ctx_, GL_PRIMITIVES_GENERATED, s)].get();
++        writtenQuery[s] = ctx_.state.activeQueries[queryTargetIndex(ctx_, GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, s)].get();
++        anyQuery |= generated[s] || writtenQuery[s];
++    }
++    const bool statistics = queriesCounting(ctx_, kStatGeometryShaderPrimitivesEmitted) ||
++                            queriesCounting(ctx_, kStatClippingInputPrimitives) ||
++                            queriesCounting(ctx_, kStatClippingOutputPrimitives);
++    anyQuery |= statistics;
++    const bool inlined = g.inlineVertices && !preludeCapture_ && !ctx_.state.rasterizerDiscard && !capture && !anyQuery &&
++                         threads * g.inlineVertices <= UINT32_MAX && lp.geometryInlineVertex();
++    id<MTLComputePipelineState> kernel = nil;
++    if (!inlined) {
++        kernel = borders ? lp.kernelWithBorders(g.kernel, static_cast<int>(Stage::Geometry), borders) : lp.geometryKernel();
++        if (!kernel || !lp.geometryPassthrough()) return;
++    }
+     // The vertex stage runs once per listed vertex, its attributes fetched
+     // as a draw fetches them, into a buffer with a place for each vertex of
+     // the list's range, and its outputs are copied into gl_in order on the
+-    // GPU. Otherwise (a range too wide to hold), it runs once per list entry,
+-    // in list order, from attributes converted in that order on the CPU
+-    // (Sodium's terrain under a geometry shader: millions of vertices a frame).
++    // GPU (straight into gl_in order when the list is its range in order:
++    // a list mode's DrawArrays). Otherwise (a range too wide to hold), it
++    // runs once per list entry, in list order, from attributes converted in
++    // that order on the CPU (Sodium's terrain under a geometry shader:
++    // millions of vertices a frame).
+     uint32_t low = UINT32_MAX, high = 0;
+-    for (uint32_t v : list) {
+-        low = std::min(low, v);
+-        high = std::max(high, v);
++    if (ranged) {
++        low = rangeFirst;
++        high = rangeFirst + rangeCount - 1;
++    } else {
++        for (uint32_t v : listed) {
++            low = std::min(low, v);
++            high = std::max(high, v);
++        }
+     }
+     const uint64_t span = static_cast<uint64_t>(high) - low + 1;
+     const bool direct = !preludeCapture_ && span * copies * g.inputStride * 4 <= (uint64_t{256} << 20) &&
+-                        span <= 16 * list.size() + 65536 && expandCapturedKernel();
++                        span <= 16 * listSize + 65536 && expandCapturedKernel();
++    if (ranged && !direct) {
++        owned.resize(listSize);
++        for (size_t i = 0; i < listSize; ++i) owned[i] = rangeFirst + static_cast<uint32_t>(i);
++        listPtr = &owned;
++        ranged = false;
++    }
++    const std::vector<uint32_t>& list = *listPtr;
++    bool inOrder = ranged;
++    if (direct && !ranged && span == list.size()) {
++        inOrder = true;
++        for (size_t i = 0; i < list.size() && inOrder; ++i) inOrder = list[i] == low + i;
++    }
++    const bool expand = direct && !inOrder;
+     // Anything that flushes must happen before the transient allocations below.
+     waitForCpuVertexReads(lp, !direct);
+     prepareSamplerStorage(lp);
+@@ -3556,12 +3617,13 @@ void buffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+     TransientAllocation input = transient_.allocate(total * g.verticesIn * g.inputStride * 4, serial, 16);
+     if (!input.buffer) return;  // too large for the device (logged)
+     TransientAllocation perVertex, expandList, unique;
+-    uint32_t uniqueCount = 0;
+-    if (direct) {
++    uint32_t uniqueCount = static_cast<uint32_t>(span);
++    if (expand) {
+         // The listed vertices, each once, in order (vertex - low).
+-        std::vector<uint8_t> listed(static_cast<size_t>(span));
+-        for (uint32_t v : list) listed[v - low] = 1;
+-        for (uint8_t used : listed) uniqueCount += used;
++        std::vector<uint8_t> used(static_cast<size_t>(span));
++        for (uint32_t v : list) used[v - low] = 1;
++        uniqueCount = 0;
++        for (uint8_t u : used) uniqueCount += u;
+         perVertex = transient_.allocate(span * copies * g.inputStride * 4, serial, 16);
+         expandList = transient_.allocate(list.size() * 4, serial, 16);
+         unique = transient_.allocate(uniqueCount * 4, serial, 16);
+@@ -3570,17 +3632,103 @@ void buffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+         for (size_t i = 0; i < list.size(); ++i) to[i] = list[i] - low;
+         auto* order = static_cast<uint32_t*>(unique.data);
+         for (uint32_t k = 0, n = 0; k < span; ++k)
+-            if (listed[k]) order[n++] = k;
++            if (used[k]) order[n++] = k;
+     }
+-    const id<MTLBuffer> inputBuffers[1] = {direct ? perVertex.buffer : input.buffer};
+-    const uint32_t inputBase[1] = {static_cast<uint32_t>((direct ? perVertex.offset : input.offset) / 4)};
++    const id<MTLBuffer> inputBuffers[1] = {expand ? perVertex.buffer : input.buffer};
++    const uint32_t inputBase[1] = {static_cast<uint32_t>((expand ? perVertex.offset : input.offset) / 4)};
+     const uint32_t inputStride[1] = {g.inputStride};
++    // In order, every vertex of the range is captured, without a list.
+     const DirectCapture range{low, static_cast<uint32_t>(span), unique.buffer, unique.offset, uniqueCount};
+     if (!runVertexCapture(lp, list, instances,
+                           static_cast<uint32_t>(direct ? span * copies : list.size() * copies), 1, inputBuffers, inputBase,
+                           inputStride, GL_NONE, nullptr, direct ? &range : nullptr))
+         return;
+ 
++    if (inlined) {
++        // Expanded first (in this command buffer's order: the capture's
++        // pass has a barrier before later vertex stages read it).
++        if (expand) {
++            const uint32_t expandParams[4] = {static_cast<uint32_t>(list.size()), static_cast<uint32_t>(span), g.inputStride,
++                                              static_cast<uint32_t>(list.size() * copies)};
++            // In the capture's render pass when it can (as the kernel's expansion is), a compute kernel otherwise.
++            RenderTargetDesc target;
++            TargetFormats formats;
++            id<MTLRenderCommandEncoder> pass = drawTarget(target, formats, false) ? ctx_.stream().renderDraw(target) : nil;
++            id<MTLRenderPipelineState> expandPipeline = nil;
++            if (pass) {
++                PipelineKey key;
++                std::memset(&key, 0, sizeof(key));
++                key.programId = lp.uid;
++                key.rasterization = 0;
++                key.topologyClass = static_cast<uint8_t>(MTLPrimitiveTopologyClassPoint);
++                key.sampleCount = static_cast<uint8_t>(target.samples);
++                for (int i = 0; i < 8; ++i) key.colorFormats[i] = static_cast<uint16_t>(formats.color[i]);
++                key.depthFormat = static_cast<uint16_t>(formats.depth);
++                key.stencilFormat = static_cast<uint16_t>(formats.stencil);
++                key.geometryPass = 3;
++                expandPipeline = ctx_.share().pipelines().render(key, lp);
++            }
++            if (expandPipeline) {
++                [pass setRenderPipelineState:expandPipeline];
++                [pass setVertexBuffer:perVertex.buffer offset:perVertex.offset atIndex:0];
++                [pass setVertexBuffer:input.buffer offset:input.offset atIndex:1];
++                [pass setVertexBuffer:expandList.buffer offset:expandList.offset atIndex:2];
++                [pass setVertexBytes:expandParams length:sizeof(expandParams) atIndex:3];
++                [pass drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:expandParams[3]];
++                ctx_.stream().noteDraw();
++                [pass memoryBarrierWithScope:MTLBarrierScopeBuffers
++                                 afterStages:MTLRenderStageVertex
++                                beforeStages:MTLRenderStageVertex | MTLRenderStageFragment];
++                encoderState_.pipeline = nil;
++                encoderState_.vertexBuffersSet = 0;
++                encoderState_.pass = 0;
++            } else {
++                id<MTLComputeCommandEncoder> compute = ctx_.stream().compute();
++                id<MTLComputePipelineState> expandKernel = expandCapturedKernel();
++                [compute setComputePipelineState:expandKernel];
++                [compute setBuffer:perVertex.buffer offset:perVertex.offset atIndex:0];
++                [compute setBuffer:input.buffer offset:input.offset atIndex:1];
++                [compute setBuffer:expandList.buffer offset:expandList.offset atIndex:2];
++                [compute setBytes:expandParams length:sizeof(expandParams) atIndex:3];
++                const NSUInteger width = std::min<NSUInteger>(64, expandKernel.maxTotalThreadsPerThreadgroup);
++                [compute dispatchThreads:MTLSizeMake(expandParams[3], 1, 1) threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
++            }
++        }
++        TransientAllocation params = transient_.allocate(16, serial, 16);
++        if (!params.buffer) return;
++        // Flags bit 0: primitives list their last vertex first (GL's
++        // last-vertex convention, for flat inputs; triangles always, since
++        // turning a triangle changes nothing else).
++        const bool last = ctx_.state.provokingVertex == GL_LAST_VERTEX_CONVENTION &&
++                          (g.outputType == GL_TRIANGLE_STRIP || lp.stage(Stage::Fragment).flatInputs);
++        const uint32_t control[4] = {static_cast<uint32_t>(total), primitives, primitiveBase, last ? 1u : 0u};
++        std::memcpy(params.data, control, sizeof(control));
++        primitiveBase += primitives;
++        MTLPrimitiveType primitive = MTLPrimitiveTypeTriangle;
++        id<MTLRenderCommandEncoder> encoder = prepare(g.outputType, primitive);
++        if (!encoder) return;
++        queriesBeforeDraw(ctx_, encoder, instances);
++        PipelineKey key = lastKey_;
++        key.geometryPass = 5;
++        id<MTLRenderPipelineState> pipeline = ctx_.share().pipelines().render(key, lp);
++        if (!pipeline) return;
++        if (CommandStream::passProfile()) ctx_.stream().profileNote("gs inline " + profileName());
++        [encoder setRenderPipelineState:pipeline];
++        encoderState_.pipeline = nil;  // issue() sets its own again
++        encoderState_.vertexBuffersSet = 0;
++        bindDrawState(encoder, lp);
++        bindKernelResources(encoder, lp, g.inlineVertex.usesDefaultUniforms, static_cast<int>(Stage::Geometry), &g.inlineVertex);
++        [encoder setVertexBuffer:input.buffer offset:input.offset atIndex:shader::kSlotFirstXfbBuffer];
++        [encoder setVertexBuffer:params.buffer offset:params.offset atIndex:shader::kSlotFirstXfbBuffer + 3];
++        const MTLPrimitiveType type = g.outputType == GL_POINTS        ? MTLPrimitiveTypePoint
++                                      : g.outputType == GL_LINE_STRIP ? MTLPrimitiveTypeLine
++                                                                       : MTLPrimitiveTypeTriangle;
++        [encoder drawPrimitives:type vertexStart:0 vertexCount:static_cast<NSUInteger>(threads * g.inlineVertices)];
++        ctx_.stream().noteDraw();
++        stats::g_geometryInlineDraws.fetch_add(1, std::memory_order_relaxed);
++        return;
++    }
++
+     // 2. The geometry shader: one thread per input primitive.
+     const size_t indexCount = threads * 2 * maxV;
+     TransientAllocation output = transient_.allocate(threads * maxV * g.outputStride * 4, serial, 16);
+@@ -3618,12 +3766,12 @@ void buffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+     if (pass) {
+         PipelineKey key = passKey;
+         key.geometryPass = 3;
+-        if (direct) expandPipeline = ctx_.share().pipelines().render(key, lp);
++        if (expand) expandPipeline = ctx_.share().pipelines().render(key, lp);
+         key.geometryPass = 2;
+         key.borders[0] = borders;
+         kernelPipeline = ctx_.share().pipelines().render(key, lp);
+     }
+-    const bool inPass = kernelPipeline && (expandPipeline || !direct);
++    const bool inPass = kernelPipeline && (expandPipeline || !expand);
+     if (CommandStream::passProfile()) {
+         if (!inPass) ctx_.stream().compute();
+         ctx_.stream().profileNote("gs " + profileName());
+@@ -3637,7 +3785,7 @@ void buffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+                              afterStages:MTLRenderStageVertex
+                             beforeStages:MTLRenderStageVertex | MTLRenderStageFragment];
+         };
+-        if (direct) {
++        if (expand) {
+             [pass setRenderPipelineState:expandPipeline];
+             [pass setVertexBuffer:perVertex.buffer offset:perVertex.offset atIndex:0];
+             [pass setVertexBuffer:input.buffer offset:input.offset atIndex:1];
+@@ -3658,7 +3806,7 @@ void buffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+         barrier();
+     } else {
+         id<MTLComputeCommandEncoder> compute = ctx_.stream().compute();
+-        if (direct) {
++        if (expand) {
+             // The captured vertices in gl_in order: input entry t is listed
+             // vertex t % list length of instance t / list length.
+             id<MTLComputePipelineState> expand = expandCapturedKernel();
+@@ -3761,21 +3909,8 @@ void buffer(id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+     }
+ 
+     // 4. Primitive queries and transform feedback need the emitted
+-    // primitives on the CPU, by vertex stream.
+-    TransformFeedback& xfb = *ctx_.state.transformFeedback;
+-    const bool capture = xfb.active && !xfb.paused && !lp.link.transformFeedback.empty();
+-    Query* generated[kMaxVertexStreams] = {};
+-    Query* writtenQuery[kMaxVertexStreams] = {};
+-    bool anyQuery = false;
+-    for (GLuint s = 0; s < static_cast<GLuint>(kMaxVertexStreams); ++s) {
+-        generated[s] = ctx_.state.activeQueries[queryTargetIndex(ctx_, GL_PRIMITIVES_GENERATED, s)].get();
+-        writtenQuery[s] = ctx_.state.activeQueries[queryTargetIndex(ctx_, GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN, s)].get();
+-        anyQuery |= generated[s] || writtenQuery[s];
+-    }
+-    const bool statistics = queriesCounting(ctx_, kStatGeometryShaderPrimitivesEmitted) ||
+-                            queriesCounting(ctx_, kStatClippingInputPrimitives) ||
+-                            queriesCounting(ctx_, kStatClippingOutputPrimitives);
+-    anyQuery |= statistics;
++    // primitives on the CPU, by vertex stream (capture, generated,
++    // writtenQuery and statistics above).
+     if (!capture && !anyQuery) return;
+     ctx_.stream().waitFor(serial);
+     const auto* slots = static_cast<const uint32_t*>(indices.data);
+@@ -4606,9 +4741,14 @@ uint64_t mdiPatchVertices(const uint32_t* c, uint64_t elementCount, uint32_t pat
+         return;
+     }
+     if (executable()->link.geometry.active) {
++        uint32_t primitiveBase = 0;
++        if (mode == GL_POINTS || mode == GL_LINES || mode == GL_TRIANGLES || mode == GL_LINES_ADJACENCY ||
++            mode == GL_TRIANGLES_ADJACENCY) {
++            drawGeometryRange(first, count, instances, primitiveBase);
++            return;
++        }
+         std::vector<uint32_t> vertices(static_cast<size_t>(count));
+         for (GLsizei i = 0; i < count; ++i) vertices[static_cast<size_t>(i)] = static_cast<uint32_t>(first + i);
+-        uint32_t primitiveBase = 0;
+         drawGeometry(mode, vertices, instances, primitiveBase);
+         return;
+     }
+diff --git a/src/core/metal/pipeline_cache.h b/src/core/metal/pipeline_cache.h
+index 53e6bf1..6f6f308 100644
+--- a/src/core/metal/pipeline_cache.h
++++ b/src/core/metal/pipeline_cache.h
+@@ -48,7 +48,7 @@ struct PipelineKey {
+     uint8_t logicOp;        // GL logical operation + 1 the fragment function applies (0: none; above 16: advanced blend + 17)
+     uint8_t rasterization;
+     uint8_t topologyClass;  // MTLPrimitiveTopologyClass
+-    uint8_t geometryPass;   // vertex function: the geometry emulation's pass-through (1), kernel (2), input expansion (3) or strip rotation (4)
++    uint8_t geometryPass;   // vertex function: the geometry emulation's pass-through (1), kernel (2), input expansion (3), strip rotation (4) or inline stage (5)
+     uint8_t cull;           // cull distances the vertex function writes (LinkedProgram::fragmentVariant)
+     uint8_t countFragments;  // fragment function counts its invocations (FRAGMENT_SHADER_INVOCATIONS)
+     uint8_t mirrorColor;   // GL draw buffer 0 fans out to front and back
+diff --git a/src/core/metal/pipeline_cache.mm b/src/core/metal/pipeline_cache.mm
+index 04836e2..e414f72 100644
+--- a/src/core/metal/pipeline_cache.mm
++++ b/src/core/metal/pipeline_cache.mm
+@@ -425,11 +425,13 @@ dispatch_queue_t predictionQueue(size_t index) {
+                                   key.topologyClass == MTLPrimitiveTopologyClassPoint;
+     // geometryPass 2 to 4: the geometry emulation's kernel, its input
+     // expansion and its strips' provoking vertex rotation as vertex
+-    // functions with rasterization off (drawGeometry).
++    // functions with rasterization off (drawGeometry); 5: the vertex stage
++    // that runs the geometry shader as it draws.
+     static id<MTLFunction> expandVertex = [Device::get().utilityLibrary() newFunctionWithName:@"wmgl_gs_expand_vertex"];
+     static id<MTLFunction> rotateVertex =
+         [Device::get().utilityLibrary() newFunctionWithName:@"wmgl_strips_provoking_last_vertex"];
+-    id<MTLFunction> vertex = key.geometryPass == 2 ? program.geometryKernelVertex(key.borders[0])
++    id<MTLFunction> vertex = key.geometryPass == 5 ? program.geometryInlineVertex()
++                             : key.geometryPass == 2 ? program.geometryKernelVertex(key.borders[0])
+                              : key.geometryPass == 3 ? expandVertex
+                              : key.geometryPass == 4 ? rotateVertex
+                              : key.tessellation ? program.postTessellationVertex(key.tessellation & 2, key.borders[0])
+diff --git a/src/core/program.h b/src/core/program.h
+index f8f4c68..c357f73 100644
+--- a/src/core/program.h
++++ b/src/core/program.h
+@@ -63,6 +63,8 @@ struct LinkedProgram {
+     // Geometry shader emulation (link.geometry): the drawing vertex function
+     // and the geometry kernel.
+     id<MTLFunction> geometryPassthrough();
++    // The geometry shader run by the drawing vertex stage (link.geometry.inlineVertex), nil without it.
++    id<MTLFunction> geometryInlineVertex();
+     // The drawing vertex function (with a geometry shader, its pass-through)
+     // without the [[point_size]] output, which Metal rejects in pipelines
+     // with a line or triangle input topology (set for gl_Layer and
+@@ -152,6 +154,8 @@ private:
+     std::unordered_map<uint16_t, id<MTLFunction>> geometryVertex_;  // nil entries: failed
+     std::unordered_map<std::string, id<MTLComputePipelineState>> borderKernels_;
+     id<MTLFunction> passthrough_ = nil;
++    id<MTLFunction> inlineVertex_ = nil;
++    bool inlineVertexFailed_ = false;
+     id<MTLFunction> noPointSize_[2] = {};
+     bool noPointSizeFailed_[2] = {};
+     id<MTLFunction> positionOnly_[2] = {};
+diff --git a/src/core/program.mm b/src/core/program.mm
+index 3dc42c8..a128454 100644
+--- a/src/core/program.mm
++++ b/src/core/program.mm
+@@ -61,7 +61,7 @@ void prewarmFunctions(std::shared_ptr<LinkedProgram> program) {
+     if (lp.link.geometry.active)
+         dispatch_async(queue, ^{
+             @autoreleasepool {
+-                program->geometryPassthrough();
++                if (!program->geometryInlineVertex()) program->geometryPassthrough();
+                 program->geometryKernel();
+             }
+         });
+@@ -374,6 +374,17 @@ void prewarmFunctions(std::shared_ptr<LinkedProgram> program) {
+     return passthrough_;
+ }
+ 
++id<MTLFunction> LinkedProgram::geometryInlineVertex() {
++    if (pipeline) return nil;  // its slots are the vertex program's (DrawState::drawGeometry)
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (inlineVertex_ || inlineVertexFailed_) return inlineVertex_;
++    const shader::StageOutput& output = link.geometry.inlineVertex;
++    if (!link.geometry.active || !output.present || output.msl.empty()) return nil;
++    inlineVertex_ = compileFunction(output.msl, output.entryPoint, static_cast<int>(shader::Stage::Geometry));
++    inlineVertexFailed_ = inlineVertex_ == nil;
++    return inlineVertex_;
++}
++
+ id<MTLFunction> LinkedProgram::vertexWithoutPointSize(bool geometryPass) {
+     if (pipeline) {
+         const auto& vs = stageExecutable[static_cast<int>(shader::Stage::Vertex)];
+diff --git a/src/core/shader/compiler.cpp b/src/core/shader/compiler.cpp
+index 07f734c..0795e1f 100644
+--- a/src/core/shader/compiler.cpp
++++ b/src/core/shader/compiler.cpp
+@@ -4739,14 +4739,42 @@ bool buildGeometryEmulation(const LinkInput& input, const GeometryShaderInfo& in
+         return false;
+     }
+     g.passthrough = passthrough.stages[static_cast<int>(Stage::Vertex)];
++    // The inline vertex stage, linked as the pass-through is (its outputs
++    // are declared the same way). Optional: the kernel draws without it.
++    // WINEMETALGL_GS_INLINE=0 leaves it out.
++    static const bool inlineAllowed = [] {
++        const char* v = std::getenv("WINEMETALGL_GS_INLINE");
++        return !v || v[0] != '0';
++    }();
++    if (inlineAllowed && !sources.inlineVertex.empty()) {
++        LinkInput inlineInput = passthroughInput;
++        inlineInput.shaders = {{Stage::Vertex, input.separable ? stripHashedLocations(sources.inlineVertex) : sources.inlineVertex}};
++        LinkResult inlined = linkImpl(inlineInput, nullptr);
++        const int vs = static_cast<int>(Stage::Vertex), gs = static_cast<int>(Stage::Geometry);
++        if (inlined.ok) {
++            g.inlineVertex = inlined.stages[vs];
++            g.inlineVertices = sources.inlineVertices;
++            remapStorageArgs(g.inlineVertex, inlined, result);
++            // The geometry stage's own slots are the inline stage's from now on.
++            for (UniformBlockInfo& b : result.blocks) b.stageSlot[gs] = -1;
++            for (AtomicCounterBufferInfo& b : result.atomicBuffers) b.stageSlot[gs] = -1;
++            for (ImageSlotInfo& i : result.images) i.stageTexture[gs] = -1;
++            for (SamplerSlotInfo& t : result.samplers) t.stageTexture[gs] = -1;
++            copyStageSlots(inlined, vs, result, gs);
++        } else {
++            logRawFormat(LogCategory::Shader, "winemetalgl: geometry shader drawn by its kernel: the inline vertex stage failed:\n%s\n",
++                         inlined.log.c_str());
++        }
++    }
+     g.active = true;
+     static const bool dump = [] {
+         const char* v = std::getenv("WINEMETALGL_DUMP_SHADERS");
+         return v && v[0] == '1';
+     }();
+-    if (dump) logRawFormat(LogCategory::Shader, "winemetalgl: geometry kernel GLSL:\n%s\npass-through GLSL:\n%s\n",
++    if (dump) logRawFormat(LogCategory::Shader, "winemetalgl: geometry kernel GLSL:\n%s\npass-through GLSL:\n%s\ninline GLSL:\n%s\n",
+                            sources.compute.c_str(),
+-                           sources.passthrough.c_str());
++                           sources.passthrough.c_str(),
++                           sources.inlineVertex.c_str());
+     return true;
+ }
+ 
+diff --git a/src/core/shader/compiler.h b/src/core/shader/compiler.h
+index 14ac46a..e48858a 100644
+--- a/src/core/shader/compiler.h
++++ b/src/core/shader/compiler.h
+@@ -331,6 +331,12 @@ struct GeometryEmulation {
+     uint32_t streamOffset = 0;
+     StageOutput kernel;          // compute: one thread per input primitive
+     StageOutput passthrough;     // vertex: draws the emitted vertices
++    // vertex: runs the geometry shader while drawing, `inlineVertices`
++    // vertices per input primitive (not present when the shader needs the
++    // kernel; shader/geometry.h). Its resources use the program's
++    // Stage::Geometry slots, which nothing else binds.
++    StageOutput inlineVertex;
++    uint32_t inlineVertices = 0;
+ };
+ 
+ struct LinkResult;
+diff --git a/src/core/shader/geometry.cpp b/src/core/shader/geometry.cpp
+index 9084d99..ceab580 100644
+--- a/src/core/shader/geometry.cpp
++++ b/src/core/shader/geometry.cpp
+@@ -39,6 +39,25 @@ std::string replaceWord(const std::string& text, const std::string& from, const
+     return out;
+ }
+ 
++// Replaces whole-word identifiers that are not member names (".name").
++std::string replaceVariable(const std::string& text, const std::string& from, const std::string& to) {
++    std::string out;
++    size_t i = 0;
++    while (i < text.size()) {
++        const size_t at = text.find(from, i);
++        if (at == std::string::npos) break;
++        size_t before = at;
++        while (before > 0 && (text[before - 1] == ' ' || text[before - 1] == '\t')) --before;
++        const bool member = before > 0 && text[before - 1] == '.';
++        const bool partial = (at > 0 && isIdent(text[at - 1])) || (at + from.size() < text.size() && isIdent(text[at + from.size()]));
++        out.append(text, i, at - i);
++        out += member || partial ? from : to;
++        i = at + from.size();
++    }
++    out.append(text, i, std::string::npos);
++    return out;
++}
++
+ GLenum glslTypeEnum(const std::string& t) {
+     static const std::map<std::string, GLenum> kTypes = {
+         {"float", GL_FLOAT}, {"vec2", GL_FLOAT_VEC2}, {"vec3", GL_FLOAT_VEC3}, {"vec4", GL_FLOAT_VEC4},
+@@ -607,6 +626,8 @@ GeometrySources geometrySources(const GeometryShaderInfo& info, const LinkResult
+     // ---- compute kernel
+     std::string& c = out.compute;
+     c += "#version 450\nlayout(local_size_x = 64) in;\n";
++    // Declarations from here to the kernel's buffers are shared with the inline vertex stage.
++    const size_t declarationsStart = c.size();
+     c += info.globals;
+     // A block member's declaration in the struct standing in for its block
+     // (a struct-typed member's fields are declared once, as the struct).
+@@ -657,6 +678,7 @@ GeometrySources geometrySources(const GeometryShaderInfo& info, const LinkResult
+          "int wmgl_primitive_id_in;\nint wmgl_invocation_id;\n";
+     if (info.outputClipDistances) c += "float wmgl_out_clipdistance[" + std::to_string(info.outputClipDistances) + "];\n";
+     if (info.outputCullDistances) c += "float wmgl_out_culldistance[" + std::to_string(info.outputCullDistances) + "];\n";
++    const std::string declarations = c.substr(declarationsStart);
+     c += "buffer wmgl_GsInput { uint wmgl_gs_in[]; };\n"
+          "buffer wmgl_GsOutput { uint wmgl_gs_out[]; };\n"
+          "buffer wmgl_GsIndices { uint wmgl_gs_indices[]; };\n"
+@@ -693,40 +715,42 @@ GeometrySources geometrySources(const GeometryShaderInfo& info, const LinkResult
+          "    uint wmgl_gs_prim = wmgl_gs_thread / " + invocations + "u;\n"
+          "    wmgl_invocation_id = int(wmgl_gs_thread % " + invocations + "u);\n"
+          "    wmgl_out_viewport = 0;\n    wmgl_out_layer = 0;\n"
+-         "    wmgl_gs_emitted = 0u;\n    wmgl_gs_cursor = 0u;\n"
+-         "    for (uint wmgl_j = 0u; wmgl_j < " + std::to_string(n) + "u; ++wmgl_j) {\n"
+-         "        uint wmgl_b = (wmgl_gs_prim * " + std::to_string(n) + "u + wmgl_j) * " + inStride + "u;\n";
++         "    wmgl_gs_emitted = 0u;\n    wmgl_gs_cursor = 0u;\n";
++    // The primitive's captured vertices into the gl_in stand-ins (shared
++    // with the inline vertex stage below).
++    std::string loads = "    for (uint wmgl_j = 0u; wmgl_j < " + std::to_string(n) + "u; ++wmgl_j) {\n"
++                        "        uint wmgl_b = (wmgl_gs_prim * " + std::to_string(n) + "u + wmgl_j) * " + inStride + "u;\n";
+     if (const TransformFeedbackVarying* p = captured("gl_Position"))
+-        c += "        wmgl_in_position[wmgl_j] = " + loadValue("vec4", GL_FLOAT_VEC4, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset) + "u") + ";\n";
++        loads += "        wmgl_in_position[wmgl_j] = " + loadValue("vec4", GL_FLOAT_VEC4, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset) + "u") + ";\n";
+     if (const TransformFeedbackVarying* p = info.readsPointSize ? captured("gl_PointSize") : nullptr)
+-        c += "        wmgl_in_pointsize[wmgl_j] = " + loadValue("float", GL_FLOAT, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset) + "u") + ";\n";
++        loads += "        wmgl_in_pointsize[wmgl_j] = " + loadValue("float", GL_FLOAT, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset) + "u") + ";\n";
+     if (const TransformFeedbackVarying* p = info.readsClipDistance ? captured("gl_ClipDistance") : nullptr)
+         for (int k = 0; k < std::min(info.inputClipDistances, p->size); ++k)
+-            c += "        wmgl_in_clipdistance[wmgl_j][" + std::to_string(k) + "] = " +
+-                 loadValue("float", GL_FLOAT, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset + k) + "u") + ";\n";
++            loads += "        wmgl_in_clipdistance[wmgl_j][" + std::to_string(k) + "] = " +
++                     loadValue("float", GL_FLOAT, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset + k) + "u") + ";\n";
+     if (const TransformFeedbackVarying* p = info.readsCullDistance ? captured("gl_CullDistance") : nullptr)
+         for (int k = 0; k < std::min(info.inputCullDistances, p->size); ++k)
+-            c += "        wmgl_in_culldistance[wmgl_j][" + std::to_string(k) + "] = " +
+-                 loadValue("float", GL_FLOAT, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset + k) + "u") + ";\n";
++            loads += "        wmgl_in_culldistance[wmgl_j][" + std::to_string(k) + "] = " +
++                     loadValue("float", GL_FLOAT, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset + k) + "u") + ";\n";
+     for (const GeometryVar& v : info.inputs) {
+         const TransformFeedbackVarying* p = captured(captureName(v));
+         if (!p) continue;
+         const std::string target = (v.member.empty() ? v.name + "[wmgl_j]" : v.name + "[wmgl_j]." + v.member) + v.path;
+         if (!v.arraySize) {
+-            c += "        " + target + " = " + loadValue(v.glslType, v.type, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset) + "u") +
+-                 ";\n";
++            loads += "        " + target + " = " +
++                     loadValue(v.glslType, v.type, "wmgl_gs_in", "wmgl_b + " + std::to_string(p->offset) + "u") + ";\n";
+             continue;
+         }
+         // Array members of input blocks were captured element by element.
+         for (int e = 0; e < std::min(v.arraySize, p->size); ++e)
+-            c += "        " + target + "[" + std::to_string(e) + "] = " +
+-                 loadValue(v.glslType, v.type, "wmgl_gs_in",
+-                           "wmgl_b + " + std::to_string(p->offset + static_cast<uint32_t>(e * glTypeWords(v.type))) + "u") +
+-                 ";\n";
++            loads += "        " + target + "[" + std::to_string(e) + "] = " +
++                     loadValue(v.glslType, v.type, "wmgl_gs_in",
++                               "wmgl_b + " + std::to_string(p->offset + static_cast<uint32_t>(e * glTypeWords(v.type))) + "u") +
++                     ";\n";
+     }
+-    c += "    }\n"
+-         "    wmgl_primitive_id_in = int(wmgl_gs_prim_base + wmgl_gs_prim % wmgl_gs_prims_per_instance);\n"
+-         "    wmgl_gs_main();\n";
++    loads += "    }\n"
++             "    wmgl_primitive_id_in = int(wmgl_gs_prim_base + wmgl_gs_prim % wmgl_gs_prims_per_instance);\n";
++    c += loads + "    wmgl_gs_main();\n";
+     c += "    for (; wmgl_gs_cursor < " + region + "u; ++wmgl_gs_cursor) wmgl_gs_indices[wmgl_gs_thread * " + region +
+          "u + wmgl_gs_cursor] = 0xFFFFFFFFu;\n";
+     if (!strips)
+@@ -767,6 +791,99 @@ GeometrySources geometrySources(const GeometryShaderInfo& info, const LinkResult
+     if (info.streams)
+         p += "    if (wmgl_gs_v[wmgl_b + " + std::to_string(out.streamOffset) + "u] != 0u) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n";
+     p += "}\n";
++
++    // ---- inline vertex stage
++    // A geometry shader that writes no memory can run in the drawing vertex
++    // stage itself, without the kernel and its buffers of emitted vertices
++    // and indices: the draw has `inlineVertices` vertices per input
++    // primitive, `corners` for each primitive the shader can emit; vertex k
++    // runs the shader for its input primitive and keeps corner k % corners
++    // of emitted primitive k / corners (strips split into primitives, the
++    // provoking vertex first for Metal). Primitives the shader does not emit
++    // land outside the clip volume. Instancing, vertex streams, layered or
++    // viewport outputs, gl_PrimitiveID and textures take the kernel.
++    const int corners = info.outputType == GL_POINTS ? 1 : info.outputType == GL_LINE_STRIP ? 2 : 3;
++    const int primitivesOut = maxV - corners + 1;
++    bool inlineable = info.invocations == 1 && !info.streams && !info.writesLayer && !info.writesViewportIndex &&
++                      !info.writesPrimitiveId && (!info.writesPointSize || info.outputType == GL_POINTS) &&
++                      primitivesOut >= 1 && primitivesOut * corners <= 24 && words <= 64;
++    // What the code does, not what it declares (SOLIDWORKS declares a
++    // samplerBuffer its edge shaders never read): no texture reads (their
++    // border variants are the kernel's), image or atomic operations,
++    // barriers or storage blocks.
++    static const std::regex kEffects(
++        R"(\b(texture\w*|texelFetch\w*|image\w*|atomic\w*|memoryBarrier\w*|groupMemoryBarrier|barrier|interpolateAt\w*)\s*\()");
++    static const std::regex kStorage(R"(\bbuffer\b)");
++    inlineable = inlineable && !std::regex_search(info.functions, kEffects) && !std::regex_search(info.globals, kStorage);
++    if (inlineable) {
++        std::set<std::string> outputNames;
++        for (const GeometryVar& v : info.outputs) outputNames.insert(v.name);
++        // The shader's outputs become private variables: the stage's real
++        // outputs are declared under their names, as the pass-through does.
++        auto privately = [&](std::string text) {
++            for (const std::string& name : outputNames) text = replaceVariable(text, name, "wmgl_p_" + name);
++            return text;
++        };
++        const std::string N = std::to_string(corners), per = std::to_string(primitivesOut * corners);
++        std::string& s = out.inlineVertex;
++        s += "#version 450\n" + privately(declarations);
++        s += "buffer wmgl_GsInput { uint wmgl_gs_in[]; };\n"
++             "buffer wmgl_GsControl { uint wmgl_gs_prim_count, wmgl_gs_prims_per_instance, wmgl_gs_prim_base, wmgl_gs_flags; };\n";
++        std::set<std::string> declaredOut;
++        for (const GeometryVar& v : info.outputs)
++            if (declaredOut.insert(v.declaration).second) s += withoutStream(v.declaration) + "\n";
++        if (info.outputClipDistances) s += "out float gl_ClipDistance[" + std::to_string(info.outputClipDistances) + "];\n";
++        if (info.outputCullDistances) s += "out float gl_CullDistance[" + std::to_string(info.outputCullDistances) + "];\n";
++        s += "uint wmgl_gs_emitted, wmgl_gs_strip, wmgl_gs_produced, wmgl_gs_target, wmgl_gs_corner;\nbool wmgl_gs_found;\n"
++             "uint wmgl_gs_ring[" + N + "][" + stride + "];\nuint wmgl_gs_sel[" + stride + "];\n";
++        s += "void wmgl_EmitStreamVertex(int wmgl_stream) {\n"
++             "    if (wmgl_gs_found || wmgl_gs_emitted >= " + maxS + "u) return;\n"
++             "    uint wmgl_r = wmgl_gs_strip % " + N + "u;\n";
++        for (const Field& f : fields) {
++            uint32_t w = f.offset;
++            for (const std::string& word : captureWords(privately(f.expr), f.type))
++                s += "    wmgl_gs_ring[wmgl_r][" + std::to_string(w++) + "u] = " + word + ";\n";
++        }
++        s += "    wmgl_gs_emitted++;\n    wmgl_gs_strip++;\n"
++             "    if (wmgl_gs_strip < " + N + "u || wmgl_gs_produced++ != wmgl_gs_target) return;\n"
++             "    uint wmgl_i = wmgl_gs_strip - " + N + "u;\n";  // the primitive's first vertex in the strip
++        // Flags bit 0: the provoking vertex is the last (GL_LAST_VERTEX_CONVENTION).
++        // Triangles keep their winding (odd strip triangles are i+1, i, i+2).
++        if (corners == 1)
++            s += "    uint wmgl_o = 0u;\n";
++        else if (corners == 2)
++            s += "    uint wmgl_o = (wmgl_gs_flags & 1u) != 0u ? 1u - wmgl_gs_corner : wmgl_gs_corner;\n";
++        else
++            s += "    const uint wmgl_orders[12] = uint[12](0u, 1u, 2u, 0u, 2u, 1u, 2u, 0u, 1u, 2u, 1u, 0u);\n"
++                 "    uint wmgl_o = wmgl_orders[((wmgl_gs_flags & 1u) * 2u + (wmgl_i & 1u)) * 3u + wmgl_gs_corner];\n";
++        s += "    uint wmgl_v = (wmgl_i + wmgl_o) % " + N + "u;\n"
++             "    for (uint wmgl_w = 0u; wmgl_w < " + stride + "u; ++wmgl_w) wmgl_gs_sel[wmgl_w] = wmgl_gs_ring[wmgl_v][wmgl_w];\n"
++             "    wmgl_gs_found = true;\n}\n"
++             "void wmgl_EmitVertex() { wmgl_EmitStreamVertex(0); }\n"
++             "void wmgl_EndPrimitive() { wmgl_gs_strip = 0u; }\n"
++             "void wmgl_EndStreamPrimitive(int wmgl_stream) { wmgl_EndPrimitive(); }\n";
++        s += privately(info.functions);
++        s += "void main() {\n"
++             "    uint wmgl_gs_prim = uint(gl_VertexID) / " + per + "u;\n"
++             "    uint wmgl_k = uint(gl_VertexID) % " + per + "u;\n"
++             "    wmgl_gs_target = wmgl_k / " + N + "u;\n    wmgl_gs_corner = wmgl_k % " + N + "u;\n"
++             "    wmgl_gs_found = false;\n"
++             "    if (wmgl_gs_prim < wmgl_gs_prim_count) {\n"
++             "    wmgl_invocation_id = 0;\n    wmgl_out_viewport = 0;\n    wmgl_out_layer = 0;\n"
++             "    wmgl_gs_emitted = 0u;\n    wmgl_gs_strip = 0u;\n    wmgl_gs_produced = 0u;\n" +
++             loads + "    wmgl_gs_main();\n    }\n"
++             "    if (!wmgl_gs_found) {\n        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);\n        return;\n    }\n";
++        for (const Field& f : fields) {
++            std::string target = f.expr;
++            if (target == "wmgl_out_position") target = "gl_Position";
++            else if (target == "wmgl_out_pointsize") target = "gl_PointSize";
++            else if (target.rfind("wmgl_out_clipdistance", 0) == 0) target = "gl_ClipDistance" + target.substr(21);
++            else if (target.rfind("wmgl_out_culldistance", 0) == 0) target = "gl_CullDistance" + target.substr(21);
++            s += "    " + target + " = " + loadValue(f.glslType, f.type, "wmgl_gs_sel", std::to_string(f.offset) + "u") + ";\n";
++        }
++        s += "}\n";
++        out.inlineVertices = static_cast<uint32_t>(primitivesOut * corners);
++    }
+     return out;
+ }
+ 
+diff --git a/src/core/shader/geometry.h b/src/core/shader/geometry.h
+index bdd8918..b4459cd 100644
+--- a/src/core/shader/geometry.h
++++ b/src/core/shader/geometry.h
+@@ -91,6 +91,11 @@ std::vector<std::string> geometryCaptureVaryings(const GeometryShaderInfo& info)
+ struct GeometrySources {
+     std::string compute;      // the kernel (GLSL 4.50 compute)
+     std::string passthrough;  // the drawing vertex shader (GLSL 4.50)
++    // A vertex shader that runs the geometry shader itself (GLSL 4.50, empty
++    // when the shader needs the kernel), with `inlineVertices` vertices per
++    // input primitive (see geometrySources).
++    std::string inlineVertex;
++    uint32_t inlineVertices = 0;
+     uint32_t outputStride = 0;  // 32-bit words per output vertex
+     uint32_t streamOffset = 0;  // vertex streams: word of the record holding its stream
+     // The output vertex record by GL varying name ("gl_Position" first).
+diff --git a/src/core/shader/link_file_cache.cpp b/src/core/shader/link_file_cache.cpp
+index 5a064aa..11e6274 100644
+--- a/src/core/shader/link_file_cache.cpp
++++ b/src/core/shader/link_file_cache.cpp
+@@ -25,19 +25,19 @@ static_assert(sizeof(StageOutput) == 184, "serialize the new StageOutput field")
+ static_assert(sizeof(StageOutput::VertexInput) == 24 && sizeof(StageOutput::FragOutput) == 12 &&
+               sizeof(StageOutput::StorageArg) == 12, "serialize the new StageOutput member field");
+ static_assert(sizeof(TransformFeedbackVarying) == 112, "serialize the new TransformFeedbackVarying field");
+-static_assert(sizeof(GeometryEmulation) == 432 && sizeof(GeometryEmulation::Field) == 40,
++static_assert(sizeof(GeometryEmulation) == 624 && sizeof(GeometryEmulation::Field) == 40,
+               "serialize the new GeometryEmulation field");
+ static_assert(sizeof(TessellationEmulation) == 248, "serialize the new TessellationEmulation field");
+ static_assert(sizeof(SubroutineStageInfo) == 80 && sizeof(SubroutineStageInfo::Function) == 56 &&
+               sizeof(SubroutineStageInfo::Uniform) == 112, "serialize the new SubroutineStageInfo field");
+-static_assert(sizeof(LinkResult) == 2760 && sizeof(LinkResult::BuiltinUniforms) == 28, "serialize the new LinkResult field");
++static_assert(sizeof(LinkResult) == 2952 && sizeof(LinkResult::BuiltinUniforms) == 28, "serialize the new LinkResult field");
+ static_assert(sizeof(UniformInfo) == 80 && sizeof(AtomicCounterBufferInfo) == 64 && sizeof(StorageBlockInfo) == 64 &&
+               sizeof(BufferVariableInfo) == 64 && sizeof(UniformBlockInfo) == 88 && sizeof(AttribInfo) == 48 &&
+               sizeof(FragOutputInfo) == 40 && sizeof(InterfaceVariableInfo) == 56 && sizeof(ImageSlotInfo) == 32 &&
+               sizeof(SamplerSlotInfo) == 40,
+               "serialize the new reflection field");
+ 
+-constexpr uint32_t kFormat = 1;
++constexpr uint32_t kFormat = 2;
+ constexpr char kMagic[8] = {'W', 'M', 'G', 'L', 'L', 'N', 'K', '1'};
+ 
+ // ------------------------------------------------------------ the format
+@@ -182,7 +182,7 @@ WMGL_IO(TransformFeedbackVarying, s.name, s.type, s.size, s.components, s.buffer
+         s.stream, s.sourceOffset)
+ WMGL_IO(GeometryField, s.name, s.type, s.size, s.offset, s.stream)
+ WMGL_IO(GeometryEmulation, s.active, s.inputType, s.outputType, s.verticesIn, s.maxVertices, s.invocations, s.inputStride,
+-        s.outputStride, s.outputs, s.streams, s.streamOffset, s.kernel, s.passthrough)
++        s.outputStride, s.outputs, s.streams, s.streamOffset, s.kernel, s.passthrough, s.inlineVertex, s.inlineVertices)
+ WMGL_IO(SubroutineFunction, s.name, s.types, s.index)
+ WMGL_IO(SubroutineUniform, s.name, s.type, s.dimensions, s.location, s.selectionOffset, s.selectionStride, s.compatible)
+ WMGL_IO(SubroutineStageInfo, s.types, s.functions, s.uniforms, s.locationCount)
+@@ -276,7 +276,7 @@ const std::string& buildIdentity() {
+                   std::to_string(st.st_mtimespec.tv_sec) + "." + std::to_string(st.st_mtimespec.tv_nsec);
+         else
+             id += " " __DATE__ " " __TIME__;
+-        for (const char* name : {"WINEMETALGL_TCS_LAZY_INPUTS", "WINEMETALGL_TCS_PATCHES_PER_GROUP"}) {
++        for (const char* name : {"WINEMETALGL_TCS_LAZY_INPUTS", "WINEMETALGL_TCS_PATCHES_PER_GROUP", "WINEMETALGL_GS_INLINE"}) {
+             const char* v = std::getenv(name);
+             id += std::string(" ") + name + "=" + (v ? v : "");
+         }
+diff --git a/src/core/stats.h b/src/core/stats.h
+index fb3e5bf..9a96c58 100644
+--- a/src/core/stats.h
++++ b/src/core/stats.h
+@@ -24,6 +24,8 @@ extern bool g_enabled;
+ // Process-wide totals of the background pipeline work (not per frame):
+ // pipelines predicted, and added to the binary archive.
+ extern std::atomic<uint64_t> g_pipelinesPredicted, g_pipelinesArchived;
++// Draws whose geometry shader ran in the drawing vertex stage (GeometryEmulation::inlineVertex), in all.
++extern std::atomic<uint64_t> g_geometryInlineDraws;
+ extern std::atomic<uint64_t> g_predictNanos;  // time of the background compiles (predictions, archive additions)
+ // Logging the counters and descriptions: WINEMETALGL_STATS set.
+ extern const bool g_reporting;
+diff --git a/src/core/stats.mm b/src/core/stats.mm
+index 888626c..f68087f 100644
+--- a/src/core/stats.mm
++++ b/src/core/stats.mm
+@@ -58,6 +58,7 @@ os_log_t signpostLog() {
+     return value && value[0] == '1' && !value[1] && !g_reporting;
+ }();
+ std::atomic<uint64_t> g_pipelinesPredicted{0}, g_pipelinesArchived{0}, g_predictNanos{0};
++std::atomic<uint64_t> g_geometryInlineDraws{0};
+ 
+ Frame& frame() { return thread().frame; }
+ 
+@@ -279,6 +280,7 @@ bool counter(const char* name, uint64_t& value) {
+     const std::string n = name ? name : "";
+     // Process-wide totals.
+     if (n == "pipelinesPredicted") return value = g_pipelinesPredicted.load(), true;
++    if (n == "geometryInlineDraws") return value = g_geometryInlineDraws.load(), true;
+     if (n == "pipelinesArchived") return value = g_pipelinesArchived.load(), true;
+     // Not a frame counter: the bytes the Metal device has allocated (all of
+     // the process's buffers, textures and heaps), for leak checks.
+@@ -422,7 +424,7 @@ void endFrame(const char* source, int width, int height, bool presented) {
+                                f.transientUniformBytes + f.transientVertexBytes + f.transientIndexBytes;
+         logRawFormat(LogCategory::Perf,
+                      "winemetalgl:transient: frame %llu %llu KiB | buffer updates %llu | buffer clears %llu | textures %llu | "
+-                     "uniforms %llu | vertices %llu | indices %llu | other %llu KiB | pool %zu MiB\n",
++                     "uniforms %llu | vertices %llu | indices %llu | other %llu KiB | pool %zu MiB | gs inline draws %llu\n",
+                      static_cast<unsigned long long>(t.index), static_cast<unsigned long long>(f.transientBytes / 1024),
+                      static_cast<unsigned long long>(f.transientUpdateBytes / 1024),
+                      static_cast<unsigned long long>(f.transientClearBytes / 1024),
+@@ -431,7 +433,8 @@ void endFrame(const char* source, int width, int height, bool presented) {
+                      static_cast<unsigned long long>(f.transientVertexBytes / 1024),
+                      static_cast<unsigned long long>(f.transientIndexBytes / 1024),
+                      static_cast<unsigned long long>((f.transientBytes - std::min(known, f.transientBytes)) / 1024),
+-                     TransientAllocator::pooledBytes() >> 20);
++                     TransientAllocator::pooledBytes() >> 20,
++                     static_cast<unsigned long long>(g_geometryInlineDraws.load(std::memory_order_relaxed)));
+     }
+     if (t.index % 60 == 59) printProfile(60);
+     t.frame = Frame();
+diff --git a/tests/gpu/geometry_tests.cpp b/tests/gpu/geometry_tests.cpp
+index 06bc3bc..7b80650 100644
+--- a/tests/gpu/geometry_tests.cpp
++++ b/tests/gpu/geometry_tests.cpp
+@@ -1,4 +1,7 @@
+ // Geometry shader emulation (core/shader/geometry.h).
++#include <cstdlib>
++#include <utility>
++
+ #include "gpu.h"
+ 
+ namespace {
+@@ -610,3 +613,167 @@ flat in vec4 color; out vec4 o; void main() { o = color; })";
+     glDeleteProgram(p);
+     CHECK_GL();
+ }
++
++// A geometry shader that writes no memory runs in the drawing vertex stage
++// (GeometryEmulation::inlineVertex): SOLIDWORKS' silhouette edges (lines in,
++// a line strip of none or two vertices out, from DrawArrays, with a uniform
++// block and a default uniform), strips that EndPrimitive splits, drawn with
++// back faces culled and flat colors under both provoking vertex
++// conventions, and points out. The same results come from the kernel
++// (WINEMETALGL_GS_INLINE=0).
++GPU_TEST(gpu_geometry_inline_vertex_stage) {
++    const char* inlineEnv = std::getenv("WINEMETALGL_GS_INLINE");
++    const bool inlined = !inlineEnv || inlineEnv[0] != '0';
++    unsigned long long before = 0, after = 0;
++    CHECK(wmgl_stats_counter("geometryInlineDraws", &before));
++    const uint8_t black[4] = {0, 0, 0, 255}, tint[4] = {255, 128, 0, 255};
++    const uint8_t red[4] = {255, 0, 0, 255}, green[4] = {0, 255, 0, 255}, blue[4] = {0, 0, 255, 255};
++    auto expect = [](int x, int y, const uint8_t* want, const char* what) {
++        const auto px = gpu::readRGBA8(x, y, 1, 1);
++        if (!gpu::near(px.data(), want, 2)) {
++            std::printf("  %s at %d,%d: got %d %d %d, want %d %d %d\n", what, x, y, px[0], px[1], px[2], want[0], want[1], want[2]);
++            CHECK(false);
++        }
++    };
++    GLuint vao = 0, buffer = 0;
++    glGenVertexArrays(1, &vao);
++    glBindVertexArray(vao);
++    glGenBuffers(1, &buffer);
++    glBindBuffer(GL_ARRAY_BUFFER, buffer);
++
++    // 1. Silhouette edges: a line is kept when its vertices face opposite
++    // ways, moved by `offset`. Rows at pixel centres once moved: 24 and 56
++    // kept, 40 dropped.
++    {
++        const char* vs = R"(#version 330 core
++in vec2 position; in float facing;
++out Vertex { float facing; vec4 viewPos; } vout;
++void main() { vout.facing = facing; vout.viewPos = vec4(position, 0.0, 1.0); gl_Position = vout.viewPos; })";
++        const char* gs = R"(#version 330 core
++layout(lines) in;
++layout(line_strip, max_vertices = 2) out;
++in Vertex { float facing; vec4 viewPos; } vin[];
++out Edge { vec4 color; } eout;
++uniform vec2 offset;
++layout(std140) uniform Params { vec4 tint; } params;
++void main() {
++    if (vin[0].facing * vin[1].facing > 0.0) return;
++    eout.color = params.tint; gl_Position = vin[0].viewPos + vec4(offset, 0.0, 0.0); EmitVertex();
++    eout.color = params.tint; gl_Position = vin[1].viewPos + vec4(offset, 0.0, 0.0); EmitVertex();
++    EndPrimitive();
++})";
++        const char* fs = R"(#version 330 core
++in Edge { vec4 color; } ein; out vec4 o; void main() { o = ein.color; })";
++        GLuint p = glCreateProgram();
++        for (auto [type, src] : {std::pair<GLenum, const char*>{GL_VERTEX_SHADER, vs}, {GL_GEOMETRY_SHADER, gs}, {GL_FRAGMENT_SHADER, fs}}) {
++            GLuint s = glCreateShader(type);
++            glShaderSource(s, 1, &src, nullptr);
++            glCompileShader(s);
++            glAttachShader(p, s);
++            glDeleteShader(s);
++        }
++        glBindAttribLocation(p, 0, "position");
++        glBindAttribLocation(p, 1, "facing");
++        glLinkProgram(p);
++        GLint linked = 0;
++        glGetProgramiv(p, GL_LINK_STATUS, &linked);
++        CHECK(linked);
++        glUseProgram(p);
++        const float row24 = 24.5f / 32.0f - 1.0f - 0.25f, row40 = 40.5f / 32.0f - 1.0f - 0.25f, row56 = 56.5f / 32.0f - 1.0f - 0.25f;
++        const float lines[] = {-0.75f, row24, 1.0f,  0.75f, row24, -1.0f,  // kept
++                               -0.75f, row40, 1.0f,  0.75f, row40, 1.0f,   // both front facing: dropped
++                               -0.75f, row56, -1.0f, 0.75f, row56, 1.0f};  // kept
++        glBufferData(GL_ARRAY_BUFFER, sizeof(lines), lines, GL_STATIC_DRAW);
++        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 12, nullptr);
++        glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 12, reinterpret_cast<void*>(8));
++        glEnableVertexAttribArray(0);
++        glEnableVertexAttribArray(1);
++        glUniform2f(glGetUniformLocation(p, "offset"), 0.0f, 0.25f);
++        const float params[4] = {1.0f, 128.0f / 255.0f, 0.0f, 1.0f};
++        GLuint ubo = 0;
++        glGenBuffers(1, &ubo);
++        glBindBuffer(GL_UNIFORM_BUFFER, ubo);
++        glBufferData(GL_UNIFORM_BUFFER, sizeof(params), params, GL_STATIC_DRAW);
++        glUniformBlockBinding(p, glGetUniformBlockIndex(p, "Params"), 3);
++        glBindBufferBase(GL_UNIFORM_BUFFER, 3, ubo);
++        glClearColor(0, 0, 0, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glDrawArrays(GL_LINES, 0, 6);
++        CHECK_GL();
++        expect(32, 24, tint, "silhouette edge");
++        expect(32, 56, tint, "silhouette edge");
++        expect(32, 40, black, "dropped edge");
++        expect(32, 16, black, "unmoved edge");
++        glDisableVertexAttribArray(1);
++        glDeleteBuffers(1, &ubo);
++        glDeleteProgram(p);
++    }
++
++    // 2. Strips split by EndPrimitive, back faces culled: a triangle (left)
++    // and a quad strip of two (right; the second is odd: vertices 2, 1, 3).
++    {
++        const char* gs = R"(#version 330 core
++layout(points) in;
++layout(triangle_strip, max_vertices = 7) out;
++flat out vec4 color;
++void emit(vec2 p, vec4 c) { gl_Position = vec4(p, 0.0, 1.0); color = c; EmitVertex(); }
++void main() {
++    vec4 r = vec4(1.0, 0.0, 0.0, 1.0), g = vec4(0.0, 1.0, 0.0, 1.0), b = vec4(0.0, 0.0, 1.0, 1.0);
++    emit(vec2(-0.9, -0.9), r); emit(vec2(-0.1, -0.9), r); emit(vec2(-0.9, -0.1), g);
++    EndPrimitive();
++    emit(vec2(0.1, 0.1), r); emit(vec2(0.9, 0.1), g); emit(vec2(0.1, 0.9), b); emit(vec2(0.9, 0.9), r);
++    EndPrimitive();
++})";
++        const char* fs = R"(#version 330 core
++flat in vec4 color; out vec4 o; void main() { o = color; })";
++        GLuint p = linkWithGeometry(kPassVs, gs, fs);
++        glUseProgram(p);
++        const float point[] = {0.0f, 0.0f};
++        glBufferData(GL_ARRAY_BUFFER, sizeof(point), point, GL_STATIC_DRAW);
++        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
++        glEnableVertexAttribArray(0);
++        glEnable(GL_CULL_FACE);  // back faces (the default)
++        for (GLenum convention : {GL_LAST_VERTEX_CONVENTION, GL_FIRST_VERTEX_CONVENTION}) {
++            glProvokingVertex(convention);
++            glClear(GL_COLOR_BUFFER_BIT);
++            glDrawArrays(GL_POINTS, 0, 1);
++            CHECK_GL();
++            const bool last = convention == GL_LAST_VERTEX_CONVENTION;
++            expect(10, 10, last ? green : red, last ? "triangle (last vertex)" : "triangle (first vertex)");
++            expect(41, 41, last ? blue : red, last ? "strip triangle 0 (last vertex)" : "strip triangle 0 (first vertex)");
++            expect(54, 54, last ? red : green, last ? "strip triangle 1 (last vertex)" : "strip triangle 1 (first vertex)");
++            expect(54, 10, black, "outside the strips");
++        }
++        glProvokingVertex(GL_LAST_VERTEX_CONVENTION);
++        glDisable(GL_CULL_FACE);
++        glDeleteProgram(p);
++    }
++
++    // 3. Points out: two of three emitted.
++    {
++        const char* gs = R"(#version 330 core
++layout(points) in;
++layout(points, max_vertices = 3) out;
++out vec4 color;
++void main() {
++    color = vec4(0.0, 1.0, 0.0, 1.0);
++    gl_Position = vec4(8.5 / 32.0 - 1.0, 56.5 / 32.0 - 1.0, 0.0, 1.0); EmitVertex();
++    gl_Position = vec4(56.5 / 32.0 - 1.0, 8.5 / 32.0 - 1.0, 0.0, 1.0); EmitVertex();
++})";
++        GLuint p = linkWithGeometry(kPassVs, gs, kColorFs);
++        glUseProgram(p);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glDrawArrays(GL_POINTS, 0, 1);
++        CHECK_GL();
++        expect(8, 56, green, "first point");
++        expect(56, 8, green, "second point");
++        expect(32, 32, black, "no third point");
++        glDeleteProgram(p);
++    }
++    CHECK(wmgl_stats_counter("geometryInlineDraws", &after));
++    if (inlined) CHECK(after >= before + 4);
++    else CHECK(after == before);
++    glDeleteBuffers(1, &buffer);
++    glDeleteVertexArrays(1, &vao);
++    CHECK_GL();
++}

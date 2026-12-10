@@ -1,0 +1,235 @@
+diff --git a/src/core/api/texture.mm b/src/core/api/texture.mm
+index 172c09a..bcb0ff6 100644
+--- a/src/core/api/texture.mm
++++ b/src/core/api/texture.mm
+@@ -2053,6 +2053,81 @@ void clearMultisample(Context& ctx, Texture& tex, const FormatInfo& info, const
+     }
+ }
+ 
++// glClearTex(Sub)Image of whole layers of a single-sample level: a load
++// action of a render pass per layer, on the GPU. Filling and uploading every
++// texel from the CPU cost ~20 ms for one window-sized image at 3.5K, and
++// SOLIDWORKS clears two of them a frame (four with RealView). Only where the
++// clear value stores exactly the texel the CPU path would: not through sRGB
++// encoding, not the snorm values -1 has two of, finite floats, depth in
++// [0, 1], integers a float holds. False: the caller clears on the CPU.
++bool clearLayersWithLoadAction(Context& ctx, Texture& tex, const FormatInfo& info, int level, const uint8_t* texel, int z,
++                               int d) {
++    id<MTLTexture> mtl = tex.mtl;
++    if (!mtl || mtl.sampleCount > 1 || !(mtl.usage & MTLTextureUsageRenderTarget) || info.compressed || info.srgb)
++        return false;
++    if (tex.target != GL_TEXTURE_2D && tex.target != GL_TEXTURE_RECTANGLE && tex.target != GL_TEXTURE_2D_ARRAY &&
++        tex.target != GL_TEXTURE_CUBE_MAP)
++        return false;
++    if (info.storage == Storage::RGB9E5Float || info.storage == Storage::RG11B10Float) return false;
++    PendingClear clear;
++    const bool color = !info.isDepthOrStencil();
++    if (color) {
++        if (!info.colorRenderable) return false;
++        Texel value;
++        decodeStorage(info.storage, texel, value);
++        uint8_t again[16] = {};
++        const size_t bytes = storageBytes(info.storage);
++        if (bytes > sizeof(again)) return false;
++        encodeStorage(info.storage, value, again);
++        if (std::memcmp(again, texel, bytes)) return false;
++        for (double c : value.c)
++            if (!std::isfinite(c) || (info.isInteger() && std::fabs(c) > 16777216.0)) return false;
++        clear.colorMask = 1;
++        clear.color[0] = MTLClearColorMake(value.c[0], value.c[1], value.c[2], value.c[3]);
++    } else {
++        double depth = 0;
++        switch (info.storage) {
++        case Storage::Depth16Unorm: {
++            uint16_t unorm = 0;
++            std::memcpy(&unorm, texel, 2);
++            depth = unorm / 65535.0;
++            break;
++        }
++        case Storage::Depth32Float: case Storage::Depth32Float_Stencil8: {
++            float f = 0;
++            std::memcpy(&f, texel, 4);
++            depth = f;
++            break;
++        }
++        case Storage::Stencil8: break;
++        default: return false;
++        }
++        if (!(depth >= 0.0 && depth <= 1.0)) return false;
++        clear.depth = info.depthBits != 0;
++        clear.depthValue = depth;
++        clear.stencil = info.stencilBits != 0;
++        if (info.stencilBits) clear.stencilValue = texel[info.depthBits ? 4 : 0];
++    }
++    const TextureImage& image = tex.image(0, level);
++    for (int layer = z; layer < z + d; ++layer) {
++        RenderTargetDesc target;
++        target.width = static_cast<uint32_t>(image.width);
++        target.height = static_cast<uint32_t>(image.height);
++        const RenderTargetDesc::Target t{mtl, static_cast<uint32_t>(level), static_cast<uint32_t>(layer)};
++        if (color) target.color[0] = t;
++        if (info.depthBits) target.depth = t;
++        if (info.stencilBits) target.stencil = t;
++        // A pass drawing into this layer now ends first: the clear follows its draws.
++        if (!ctx.stream().clearWithLoadAction(target, clear)) {
++            ctx.stream().endEncoder();
++            if (!ctx.stream().clearWithLoadAction(target, clear)) return false;
++        }
++    }
++    // Uploads later in this command buffer must follow the clear, not go ahead of it.
++    tex.root().touchSerial = ctx.stream().serial();
++    return true;
++}
++
+ void clearTexture(Context& ctx, const char* command, GLuint texture, GLint level, GLint x, GLint y, GLint z, GLsizei w,
+                   GLsizei h, GLsizei d, bool whole, GLenum format, GLenum type, const void* data) {
+     if (ctx.version() < 44 && !ctx.hasExtension("GL_ARB_clear_texture")) return ctx.unimplemented(command);
+@@ -2099,6 +2174,11 @@ void clearTexture(Context& ctx, const char* command, GLuint texture, GLint level
+         imageChanged(ctx, *tex);
+         return;
+     }
++    if (x == 0 && y == 0 && w == image.width && h == image.height &&
++        clearLayersWithLoadAction(ctx, *tex, info, level, texel.data(), z, d)) {
++        imageChanged(ctx, *tex);
++        return;
++    }
+     // One layer (or 3D slice, or cube face) at a time bounds the staging size.
+     std::vector<uint8_t> fill(static_cast<size_t>(w) * h * bytes);
+     for (size_t i = 0; i < fill.size(); i += bytes) std::memcpy(&fill[i], texel.data(), bytes);
+diff --git a/tests/gpu/gl44_tests.cpp b/tests/gpu/gl44_tests.cpp
+index dd2dbe7..0cb5fd0 100644
+--- a/tests/gpu/gl44_tests.cpp
++++ b/tests/gpu/gl44_tests.cpp
+@@ -51,6 +51,132 @@ GPU_TEST_VERSION(gpu_gl44_clear_texture, 44) {
+     glDeleteTextures(2, tex);
+ }
+ 
++// Whole single-sample levels clear on the GPU (a load action) where the clear
++// value stores exactly what the CPU path would, and keep their order with
++// uploads and draws around them; the other values (out-of-range depth, large
++// integers, sRGB, snorm -1) still clear on the CPU. Every texel reads back
++// bit for bit.
++GPU_TEST_VERSION(gpu_gl44_clear_texture_gpu, 44) {
++    GLuint tex[8] = {}, fbo = 0;
++    glGenTextures(8, tex);
++    // RGBA8, two levels: the clear, then an upload into it, read back.
++    glBindTexture(GL_TEXTURE_2D, tex[0]);
++    glTexStorage2D(GL_TEXTURE_2D, 2, GL_RGBA8, 64, 64);
++    const uint8_t fill[4] = {10, 20, 30, 40}, dot[4] = {1, 2, 3, 4}, seven[4] = {7, 7, 7, 7};
++    glClearTexImage(tex[0], 0, GL_RGBA, GL_UNSIGNED_BYTE, fill);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 5, 6, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, dot);
++    glClearTexImage(tex[0], 1, GL_RGBA, GL_UNSIGNED_BYTE, seven);
++    CHECK_GL();
++    std::vector<uint8_t> px(64 * 64 * 4);
++    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
++    int wrong = 0;
++    for (int i = 0; i < 64 * 64; ++i) wrong += std::memcmp(&px[i * 4], i == 6 * 64 + 5 ? dot : fill, 4) != 0;
++    CHECK_EQ(wrong, 0);
++    glGetTexImage(GL_TEXTURE_2D, 1, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
++    wrong = 0;
++    for (int i = 0; i < 32 * 32; ++i) wrong += std::memcmp(&px[i * 4], seven, 4) != 0;
++    CHECK_EQ(wrong, 0);
++    // Draws into the texture, a clear after them, a draw after the clear.
++    GLuint p = gpu::program("#version 440 core\nlayout(location = 0) in vec2 position;\n"
++                            "void main() { gl_Position = vec4(position, 0.0, 1.0); }\n",
++                            "#version 440 core\nout vec4 o;\nvoid main() { o = vec4(0.0, 1.0, 0.0, 1.0); }\n");
++    GLuint vao = gpu::quad();
++    glUseProgram(p);
++    glGenFramebuffers(1, &fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[0], 0);
++    glViewport(0, 0, 64, 64);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    const uint8_t blue[4] = {0, 0, 255, 255}, green[4] = {0, 255, 0, 255};
++    glClearTexImage(tex[0], 0, GL_RGBA, GL_UNSIGNED_BYTE, blue);
++    glViewport(0, 0, 16, 16);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    CHECK_GL();
++    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
++    wrong = 0;
++    for (int y = 0; y < 64; ++y)
++        for (int x = 0; x < 64; ++x) wrong += std::memcmp(&px[(y * 64 + x) * 4], x < 16 && y < 16 ? green : blue, 4) != 0;
++    CHECK_EQ(wrong, 0);
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    // Half floats.
++    glBindTexture(GL_TEXTURE_2D, tex[1]);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, 8, 8);
++    const float half[4] = {0.5f, -2.0f, 1000.0f, 1.0f};
++    glClearTexImage(tex[1], 0, GL_RGBA, GL_FLOAT, half);
++    float back[8 * 8 * 4] = {};
++    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, back);
++    wrong = 0;
++    for (int i = 0; i < 64; ++i) wrong += std::memcmp(&back[i * 4], half, sizeof(half)) != 0;
++    CHECK_EQ(wrong, 0);
++    // Integers: small ones on the GPU, one past a float's integers on the CPU.
++    glBindTexture(GL_TEXTURE_2D, tex[2]);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32UI, 4, 4);
++    const GLuint small[4] = {1, 2, 3, 4}, large[4] = {7, 0, 123456, 4000000000u};
++    for (const GLuint* value : {small, large}) {
++        glClearTexImage(tex[2], 0, GL_RGBA_INTEGER, GL_UNSIGNED_INT, value);
++        GLuint ints[16 * 4] = {};
++        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA_INTEGER, GL_UNSIGNED_INT, ints);
++        wrong = 0;
++        for (int i = 0; i < 16; ++i) wrong += std::memcmp(&ints[i * 4], value, 16) != 0;
++        CHECK_EQ(wrong, 0);
++    }
++    // Float depth: in [0, 1] on the GPU, 2.0 (kept as it is) on the CPU.
++    glBindTexture(GL_TEXTURE_2D, tex[3]);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, 4, 4);
++    for (const float depth : {0.75f, 2.0f}) {
++        glClearTexImage(tex[3], 0, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
++        float depths[16] = {};
++        glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, GL_FLOAT, depths);
++        wrong = 0;
++        for (float v : depths) wrong += v != depth;
++        CHECK_EQ(wrong, 0);
++    }
++    // One whole layer of an array; the others keep the earlier clear.
++    glBindTexture(GL_TEXTURE_2D_ARRAY, tex[4]);
++    glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, 4, 4, 3);
++    glClearTexImage(tex[4], 0, GL_RGBA, GL_UNSIGNED_BYTE, fill);
++    glClearTexSubImage(tex[4], 0, 0, 0, 1, 4, 4, 1, GL_RGBA, GL_UNSIGNED_BYTE, dot);
++    uint8_t layers[3 * 16 * 4] = {};
++    glGetTexImage(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA, GL_UNSIGNED_BYTE, layers);
++    wrong = 0;
++    for (int i = 0; i < 48; ++i) wrong += std::memcmp(&layers[i * 4], i / 16 == 1 ? dot : fill, 4) != 0;
++    CHECK_EQ(wrong, 0);
++    // Every cube face.
++    glBindTexture(GL_TEXTURE_CUBE_MAP, tex[5]);
++    glTexStorage2D(GL_TEXTURE_CUBE_MAP, 1, GL_RGBA8, 4, 4);
++    glClearTexImage(tex[5], 0, GL_RGBA, GL_UNSIGNED_BYTE, fill);
++    wrong = 0;
++    for (int face = 0; face < 6; ++face) {
++        uint8_t texels[16 * 4] = {};
++        glGetTexImage(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);
++        for (int i = 0; i < 16; ++i) wrong += std::memcmp(&texels[i * 4], fill, 4) != 0;
++    }
++    CHECK_EQ(wrong, 0);
++    // sRGB bytes and snorm -128 stay exact (the CPU path).
++    glBindTexture(GL_TEXTURE_2D, tex[6]);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_SRGB8_ALPHA8, 4, 4);
++    const uint8_t srgb[4] = {128, 3, 250, 77};
++    glClearTexImage(tex[6], 0, GL_RGBA, GL_UNSIGNED_BYTE, srgb);
++    uint8_t bytes[16 * 4] = {};
++    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, bytes);
++    wrong = 0;
++    for (int i = 0; i < 16; ++i) wrong += std::memcmp(&bytes[i * 4], srgb, 4) != 0;
++    CHECK_EQ(wrong, 0);
++    glBindTexture(GL_TEXTURE_2D, tex[7]);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8_SNORM, 4, 4);
++    const int8_t snorm[4] = {-128, -127, 0, 127};
++    glClearTexImage(tex[7], 0, GL_RGBA, GL_BYTE, snorm);
++    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_BYTE, bytes);
++    wrong = 0;
++    for (int i = 0; i < 16; ++i) wrong += std::memcmp(&bytes[i * 4], snorm, 4) != 0;
++    CHECK_EQ(wrong, 0);
++    CHECK_GL();
++    glDeleteVertexArrays(1, &vao);
++    glDeleteProgram(p);
++    glDeleteFramebuffers(1, &fbo);
++    glDeleteTextures(8, tex);
++}
++
+ // GL_ARB_multi_bind: ranges of texture, sampler, buffer and vertex buffer
+ // bindings, the indexed binding queries, and a range past the last unit.
+ GPU_TEST_VERSION(gpu_gl44_multi_bind, 44) {

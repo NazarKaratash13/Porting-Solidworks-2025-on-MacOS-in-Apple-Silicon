@@ -273,7 +273,8 @@ def tree_wine(app, stock, replaced):
     return app / "MacOS/wine"
 
 
-RELEASE_MODULES = {"winemac.so": "winemac", "win32u.so": "win32u", "aarch64-windows/mshtml.dll": "mshtml"}
+RELEASE_MODULES = {"winemac.so": "winemac", "win32u.so": "win32u", "ntdll.so": "ntdll",
+                   "aarch64-windows/mshtml.dll": "mshtml"}
 # Copied, not linked, in a tree (ui-lab/CADNativeUI/build.py): Wine finds its modules next to
 # the real path of ntdll.so, and the loader and the bundle seal belong together.
 TREE_COPIES = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionprofile"),
@@ -283,7 +284,7 @@ TREE_COPIES = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionp
 def release_tree(version, manifest, stock, cache):
     """The tree of the user's signed runtime with the release's rebuilt modules, made once in `cache`.
 
-    The release package holds only the rebuilt modules (version/winemac.so, win32u.so, mshtml.dll),
+    The release package holds only the rebuilt modules (version/winemac.so, win32u.so, ntdll.so, mshtml.dll),
     built against the pinned runtime: every module they replace must match the manifest."""
     replaced = {}
     for name, key in RELEASE_MODULES.items():
@@ -330,7 +331,8 @@ def release_tree(version, manifest, stock, cache):
 
 def release_runtime(version, stock, cache=None):
     """CADNativeUI release (ui-lab/CADNativeUI/build_release.py): one tree with winemac.so,
-    win32u.so and mshtml.dll rebuilt, and the guest bridge for the macOS menu bar and Finder panels.
+    win32u.so, ntdll.so and mshtml.dll rebuilt, and the guest bridge for the macOS menu bar and
+    Finder panels.
 
     A laboratory version directory holds the tree; a release package holds the modules, and the
     tree is made from the user's runtime in `cache`."""
@@ -761,8 +763,12 @@ def main():
                 if args.sw_compat:
                     process_env["CADNATIVEUI_SW_COMPAT"] = "1"
                 if release:
+                    # CADNATIVEUI_MAC_COMMIT: memory figures that follow macOS memory management
+                    # (ui-lab/CADNativeUI/build_ntdll.py), so SOLIDWORKS no longer warns of
+                    # critically low memory while macOS still has room.
                     process_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_SW_COMPAT="1",
-                                       CADNATIVEUI_NATIVE_MENU="1", CADNATIVEUI_MAC_KEYS="1")
+                                       CADNATIVEUI_NATIVE_MENU="1", CADNATIVEUI_MAC_KEYS="1",
+                                       CADNATIVEUI_MAC_COMMIT="1")
                 if args.graphics == "maximum":
                     process_env["CADNATIVEUI_REALVIEW"] = "1"
                 if args.sw_language:

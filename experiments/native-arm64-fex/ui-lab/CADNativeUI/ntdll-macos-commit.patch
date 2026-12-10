@@ -1,0 +1,84 @@
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index c3d51ad..cf3a688 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -71,6 +71,7 @@
+ # include <mach/mach_init.h>
+ # include <mach/mach_host.h>
+ # include <mach/vm_map.h>
++# include <sys/mount.h>
+ #endif
+ 
+ #if defined(HAVE_LIBHWLOC)
+@@ -2639,6 +2640,61 @@ static NTSTATUS get_firmware_info( SYSTEM_FIRMWARE_TABLE_INFORMATION *sfti, ULON
+     }
+ }
+ 
++#ifdef __APPLE__
++/* CADNativeUI, enabled only by CADNATIVEUI_MAC_COMMIT=1: commit figures that follow
++ * macOS memory management.
++ *
++ * macOS has no commit limit. The compressor keeps reclaiming pages, and the dynamic
++ * pager adds swap files while the VM volume has room. Counting only free and inactive
++ * pages and the swap files that already exist made the commit charge look nearly full
++ * on a busy 16 GB Mac: the SOLIDWORKS resource monitor then warned "critically low on
++ * memory" on opening an assembly and on exit, while memory_pressure still reported a
++ * third of the memory free.
++ *
++ * Available memory is the kernel's own estimate, kern.memorystatus_level (the
++ * percentage memory_pressure prints). The swap may grow into the free space of the VM
++ * volume, less a reserve of a quarter of that space and at least 10 GB, and by at most
++ * twice the physical memory; once the volume runs short the figures are the old ones. */
++static BOOL mac_dynamic_commit(void)
++{
++    static int enabled = -1;
++
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_MAC_COMMIT" );
++        enabled = value && !strcmp( value, "1" );
++    }
++    return enabled;
++}
++
++static void mac_commit_room( unsigned long long totalram, unsigned long long *freeram,
++                             unsigned long long *totalswap, unsigned long long *freeswap )
++{
++    const unsigned long long reserve_min = 10ull << 30;
++    struct statfs volume;
++    size_t size;
++    int level = 0;
++
++    size = sizeof(level);
++    if (!sysctlbyname( "kern.memorystatus_level", &level, &size, NULL, 0 ) && size == sizeof(level) &&
++        level > 0 && level <= 100)
++    {
++        unsigned long long available = totalram / 100 * level;
++        if (available > *freeram) *freeram = available;
++    }
++    if (!statfs( "/System/Volumes/VM", &volume ) || !statfs( "/", &volume ))
++    {
++        unsigned long long room = (unsigned long long)volume.f_bavail * volume.f_bsize;
++        unsigned long long reserve = room / 4 > reserve_min ? room / 4 : reserve_min;
++        unsigned long long growth = room > reserve ? room - reserve : 0;
++
++        if (growth > 2 * totalram) growth = 2 * totalram;
++        *totalswap += growth;
++        *freeswap += growth;
++    }
++}
++#endif
++
+ static void get_performance_info( SYSTEM_PERFORMANCE_INFORMATION *info )
+ {
+     unsigned long long totalram = 0, freeram = 0, totalswap = 0, freeswap = 0;
+@@ -2796,6 +2852,9 @@ static void get_performance_info( SYSTEM_PERFORMANCE_INFORMATION *info )
+                 freeswap = swap.xsu_avail;
+             }
+         }
++#endif
++#ifdef __APPLE__
++        if (mac_dynamic_commit()) mac_commit_room( totalram, &freeram, &totalswap, &freeswap );
+ #endif
+     }
+ #endif

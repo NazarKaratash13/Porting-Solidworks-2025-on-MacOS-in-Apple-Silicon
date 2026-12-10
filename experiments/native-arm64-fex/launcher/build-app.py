@@ -94,7 +94,7 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.6.2")
+    parser.add_argument("--version", default="0.6.3")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     args = parser.parse_args()
     output = args.output.absolute()
@@ -146,7 +146,7 @@ def main():
         native = engine / "cadnativeui"
         native.mkdir()
         for relative, key in (("aarch64-unix/winemac.so", "winemac"), ("aarch64-unix/win32u.so", "win32u"),
-                              ("aarch64-windows/mshtml.dll", "mshtml")):
+                              ("aarch64-unix/ntdll.so", "ntdll"), ("aarch64-windows/mshtml.dll", "mshtml")):
             # A published compatibility payload has the same verified modules, laid out flat.
             module = tree / relative if tree.is_dir() else source / Path(relative).name
             if digest(module) != manifest[f"{key}_sha256"]:
@@ -157,7 +157,7 @@ def main():
                 FEX / "ui-lab/CADNativeUI/cadnativeui_bridge.c", "-o", bridge,
                 "-lole32", "-loleaut32", "-luser32", "-lshell32", "-luuid"], check=True)
         manifest["bridge_sha256"] = digest(bridge)
-        manifest["layout"] = ("rebuilt winemac.so, win32u.so and mshtml.dll of the pinned MetalSharp Wine; "
+        manifest["layout"] = ("rebuilt winemac.so, win32u.so, ntdll.so and mshtml.dll of the pinned MetalSharp Wine; "
                               "launch.py makes the runtime tree from the user's signed runtime")
         manifest.pop("entry", None)
         (native / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

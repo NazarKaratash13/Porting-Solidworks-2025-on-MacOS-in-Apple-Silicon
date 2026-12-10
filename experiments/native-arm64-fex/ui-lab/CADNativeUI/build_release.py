@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Assemble the CADNativeUI release runtime.
 
-One symlink tree of the signed MetalSharp Wine (build.wine_tree) in which two
+One symlink tree of the signed MetalSharp Wine (build.wine_tree) in which four
 modules are rebuilt from verified laboratory builds, plus the guest bridge:
 
 - winemac.so from build.py: native UI transactions, foreground rule, partial
   surface flush and the native menu bar with Finder panels (all opt-in);
 - win32u.so from build_win32u.py: SOLIDWORKS PropertyManager compatibility
   (CADNATIVEUI_SW_COMPAT=1) and rotated glyph metrics (drawing dimensions);
+- ntdll.so from build_ntdll.py: memory figures that follow macOS memory
+  management (CADNATIVEUI_MAC_COMMIT=1);
 - aarch64-windows/mshtml.dll from build_mshtml.py: SOLIDWORKS Simulation studies;
 - cadnativeui_bridge.exe, compiled here with MinGW.
 
-  build_release.py LAB VERSION --winemac-from DIR --win32u-from DIR --mshtml FILE
+  build_release.py LAB VERSION --winemac-from DIR --win32u-from DIR --ntdll-from DIR --mshtml FILE
 
 DIR are version directories whose runtime-manifest.json names the module hash.
 """
@@ -47,6 +49,7 @@ def main():
     parser.add_argument("version", type=Path, help="new directory under .local/versions")
     parser.add_argument("--winemac-from", type=Path, required=True)
     parser.add_argument("--win32u-from", type=Path, required=True)
+    parser.add_argument("--ntdll-from", type=Path, required=True)
     parser.add_argument("--mshtml", type=Path, required=True, help="mshtml.dll from build_mshtml.py")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     args = parser.parse_args()
@@ -57,7 +60,11 @@ def main():
         raise RuntimeError("Give a new directory under .local/versions")
     winemac, winemac_manifest = verified_module(args.winemac_from.resolve(strict=True), "winemac.so")
     win32u, win32u_manifest = verified_module(args.win32u_from.resolve(strict=True), "win32u.so")
-    for name, manifest in (("winemac.so", winemac_manifest), ("win32u.so", win32u_manifest)):
+    ntdll, ntdll_manifest = verified_module(args.ntdll_from.resolve(strict=True), "ntdll.so")
+    if not ntdll_manifest.get("patches"):
+        raise RuntimeError("ntdll.so is the unpatched rebuild control")
+    for name, manifest in (("winemac.so", winemac_manifest), ("win32u.so", win32u_manifest),
+                           ("ntdll.so", ntdll_manifest)):
         key = "stock_" + name.replace(".so", "_sha256")
         if manifest.get("wine_revision") != REV or digest(stock / MODULES / name) != manifest[key]:
             raise RuntimeError(f"{name} was not built against the pinned signed Wine")
@@ -70,6 +77,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix=".build-", dir=version) as temp:
         staging = Path(temp)
         wine_tree(stock, staging / "MetalSharp-Wine.app/Contents", {"winemac.so": winemac, "win32u.so": win32u,
+                                                                  "ntdll.so": ntdll,
                                                                   "aarch64-windows/mshtml.dll": mshtml})
         bridge = staging / "cadnativeui_bridge.exe"
         sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
@@ -80,21 +88,25 @@ def main():
     app = version / "MetalSharp-Wine.app/Contents"
     (version / "runtime-manifest.json").write_text(json.dumps({
         "wine_revision": REV,
-        "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, winemac.so, win32u.so and mshtml.dll rebuilt",
+        "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, winemac.so, win32u.so, ntdll.so "
+                  "and mshtml.dll rebuilt",
         "entry": "MetalSharp-Wine.app/Contents/MacOS/wine",
         "stock_winemac_sha256": winemac_manifest["stock_winemac_sha256"],
         "winemac_sha256": digest(app / MODULES / "winemac.so"),
         "stock_win32u_sha256": win32u_manifest["stock_win32u_sha256"],
         "win32u_sha256": digest(app / MODULES / "win32u.so"),
+        "stock_ntdll_sha256": ntdll_manifest["stock_ntdll_sha256"],
+        "ntdll_sha256": digest(app / MODULES / "ntdll.so"),
         "stock_mshtml_sha256": digest(stock / WINE_LIB / "aarch64-windows/mshtml.dll"),
         "mshtml_sha256": digest(app / WINE_LIB / "aarch64-windows/mshtml.dll"),
         "bridge_sha256": digest(version / "cadnativeui_bridge.exe"),
         "winemac_patches": ["winemac-native-ui.patch", "winemac-foreground.patch", "winemac-partial-flush.patch",
                             "winemac-native-menu.patch"],
         "win32u_patches": sorted(win32u_manifest.get("patches") or [win32u_manifest["patch"]]),
+        "ntdll_patches": sorted(ntdll_manifest["patches"]),
         "mshtml_patch": "mshtml-document-open-null.patch",
         "opt_in": ["CADNATIVEUI_PARTIAL_FLUSH", "CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_NATIVE_MENU=1",
-                   "CADNATIVEUI_MAC_KEYS=1"],
+                   "CADNATIVEUI_MAC_KEYS=1", "CADNATIVEUI_MAC_COMMIT=1"],
     }, indent=2) + "\n")
     print(version)
 

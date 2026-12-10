@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from launch import Registry, select_language
+from launch import RELEASE_MODULES, WINE_MODULES, Registry, digest, release_tree, select_language
 from launcher_runtime import (SESSION_FILE, daily_usage, publish_session, save_usage,
                               session_bridge, temporary_registry_value)
 
@@ -85,3 +85,45 @@ class LauncherRuntimeTests(unittest.TestCase):
             save_usage(path, end + 10, 10)
             save_usage(path, end, 0)
             self.assertEqual(json.loads(path.read_text()), {"2026-12-10": 10, "2026-12-11": 30})
+
+    def make_release(self, root):
+        """A fake signed runtime and a flat release package rebuilding every RELEASE_MODULES entry."""
+        stock = root / "stock/Contents"
+        for relative in ("MacOS/wine", "Info.plist", "lib/wine/aarch64-unix/wineserver.so",
+                         "lib/wine/aarch64-windows/kernel32.dll"):
+            (stock / relative).parent.mkdir(parents=True, exist_ok=True)
+            (stock / relative).write_text("stock " + relative)
+        package = root / "package"
+        package.mkdir()
+        manifest = {}
+        for name, key in RELEASE_MODULES.items():
+            path = WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
+            (stock / path).parent.mkdir(parents=True, exist_ok=True)
+            (stock / path).write_text("stock " + name)
+            (package / Path(name).name).write_text("rebuilt " + name)
+            manifest[f"stock_{key}_sha256"] = digest(stock / path)
+            manifest[f"{key}_sha256"] = digest(package / Path(name).name)
+        return stock, package, manifest
+
+    def test_release_tree_replaces_the_rebuilt_ntdll(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stock, package, manifest = self.make_release(root)
+            tree = release_tree(package, manifest, stock, root / "cache") / "Contents"
+            self.assertEqual((tree / WINE_MODULES / "ntdll.so").read_text(), "rebuilt ntdll.so")
+            self.assertFalse((tree / WINE_MODULES / "ntdll.so").is_symlink())
+            self.assertEqual((tree / WINE_MODULES / "wineserver.so").read_text(),
+                             "stock lib/wine/aarch64-unix/wineserver.so")
+            # The signed runtime itself is never changed.
+            self.assertEqual((stock / WINE_MODULES / "ntdll.so").read_text(), "stock ntdll.so")
+
+    def test_release_tree_refuses_a_package_without_ntdll_or_another_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stock, package, manifest = self.make_release(root)
+            old = {key: value for key, value in manifest.items() if "ntdll" not in key}
+            with self.assertRaises(KeyError):
+                release_tree(package, old, stock, root / "cache")
+            (stock / WINE_MODULES / "ntdll.so").write_text("another MetalSharp build")
+            with self.assertRaisesRegex(RuntimeError, "ntdll.so differs"):
+                release_tree(package, manifest, stock, root / "cache")
