@@ -9,16 +9,19 @@ source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 output=$1
 mkdir -p "$output"
 
-python3 - "$output" "${2:-local.solidworks2025.v3resize}" <<'PY'
+python3 - "$output" "${2:-org.swv3.arm64-fex}" <<'PY'
 from pathlib import Path
 import plistlib
 import sys
 
 output = Path(sys.argv[1])
 bundle = sys.argv[2]
-types = [f"{prefix}.{suffix}"
-         for prefix in (bundle, "com.shapr3d.solidworks", "com.solidworks")
-         for suffix in ("sldprt", "sldasm", "slddrw")]
+# The content types the app declares (com.solidworks.*), those another installed CAD app may
+# export for the same extensions (com.shapr3d.solidworks.*), and the V3 bundle's own.
+documents = ("sldprt", "sldasm", "slddrw", "prtdot", "asmdot", "drwdot", "sldlfp", "sldftp", "sldblk", "slddrt")
+types = [f"com.solidworks.{suffix}" for suffix in documents]
+types += [f"{prefix}.{suffix}" for prefix in ("com.shapr3d.solidworks", bundle)
+          for suffix in ("sldprt", "sldasm", "slddrw")]
 
 for name, point, provider in (("Preview", "preview", "SWPreviewProvider"),
                               ("Thumbnail", "thumbnail", "SWThumbnailProvider")):
@@ -36,8 +39,8 @@ for name, point, provider in (("Preview", "preview", "SWPreviewProvider"),
         "CFBundlePackageType": "XPC!",
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleSupportedPlatforms": ["MacOSX"],
-        "CFBundleShortVersionString": "1.0",
-        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": "0.6.0",
+        "CFBundleVersion": "6",
         "LSMinimumSystemVersion": "14.0",
         "NSExtension": {
             "NSExtensionPointIdentifier": f"com.apple.quicklook.{point}",
