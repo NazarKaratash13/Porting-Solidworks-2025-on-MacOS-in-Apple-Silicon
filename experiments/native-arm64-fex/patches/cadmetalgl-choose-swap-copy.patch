@@ -1,0 +1,66 @@
+diff -ru a/src/wine/pe/wgl_formats.c b/src/wine/pe/wgl_formats.c
+--- a/src/wine/pe/wgl_formats.c
++++ b/src/wine/pe/wgl_formats.c
+@@ -118,6 +118,10 @@
+     PIXELFORMATDESCRIPTOR format, best;
+     int i, count, best_format;
+     int bestDBuffer = -1, bestStereo = -1;
++    /* PFD_SWAP_COPY asks for a back buffer that survives SwapBuffers (as
++     * WGL_SWAP_COPY_ARB): prefer those formats, and only when none matches fall
++     * back to the others, as Windows drivers do. */
++    BOOL want_copy = !!(ppfd->dwFlags & PFD_SWAP_COPY);
+     DWORD is_memdc;
+ 
+     TRACE( "%p %p: size %u version %u flags %lu type %u color %u %u,%u,%u,%u "
+@@ -131,7 +135,9 @@
+ 
+     if (!wmgl_is_memdc( hdc, &is_memdc )) is_memdc = 0;
+ 
++retry:
+     best_format = 0;
++    bestDBuffer = bestStereo = -1;
+     best.dwFlags = 0;
+     best.cAlphaBits = -1;
+     best.cColorBits = -1;
+@@ -143,6 +149,7 @@
+     for (i = 1; i <= count; i++)
+     {
+         if (!wglDescribePixelFormat( hdc, i, sizeof(format), &format )) continue;
++        if (want_copy && !(format.dwFlags & PFD_SWAP_COPY)) continue;
+ 
+         if ((ppfd->iPixelType == PFD_TYPE_COLORINDEX) != (format.iPixelType == PFD_TYPE_COLORINDEX))
+         {
+@@ -319,7 +326,14 @@
+         bestStereo = format.dwFlags & PFD_STEREO;
+     }
+ 
+-    TRACE( "returning %u\n", best_format );
++    if (!best_format && want_copy)
++    {
++        want_copy = FALSE;
++        goto retry;
++    }
++    WMGL_INFO( "wglChoosePixelFormat(flags %#lx, color %u, alpha %u, depth %u, stencil %u, accum %u): %d\n",
++               ppfd->dwFlags, ppfd->cColorBits, ppfd->cAlphaBits, ppfd->cDepthBits, ppfd->cStencilBits,
++               ppfd->cAccumBits, best_format );
+     return best_format;
+ }
+ 
+@@ -737,6 +751,17 @@
+         formats[i] = format_array[i] - wgl_formats + 1;
+     }
+ 
++    if (wmgl_log_max >= 2)
++    {
++        char request[512];
++        int used = 0;
++        for (i = 0; attribs_int && attribs_int[i] && used < (int)sizeof(request) - 24; i += 2)
++            used += snprintf( request + used, sizeof(request) - used, "%s%#x=%d", i ? " " : "",
++                              attribs_int[i], attribs_int[i + 1] );
++        request[used] = 0;
++        WMGL_INFO( "wglChoosePixelFormatARB(%s): %u formats, first %d\n", request, *num_formats,
++                   *num_formats ? formats[0] : 0 );
++    }
+     free( format_array );
+     return TRUE;
+ }

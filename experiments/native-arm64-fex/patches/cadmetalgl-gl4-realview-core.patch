@@ -1,0 +1,956 @@
+diff --git a/include/winemetalgl/driver.h b/include/winemetalgl/driver.h
+index 07cdd68..c97a461 100644
+--- a/include/winemetalgl/driver.h
++++ b/include/winemetalgl/driver.h
+@@ -39,6 +39,7 @@ struct wmgl_pixel_format
+     int srgb_capable;
+     int float_components;
+     int max_pbuffer_width, max_pbuffer_height, max_pbuffer_pixels;
++    int swap_copy;         /* WGL_SWAP_COPY_ARB: SwapBuffers keeps the back buffer (copies it to the front) */
+ };
+ 
+ /* Context creation errors reported through *error. */
+diff --git a/src/core/api/buffer.mm b/src/core/api/buffer.mm
+index 3b42c26..ac85197 100644
+--- a/src/core/api/buffer.mm
++++ b/src/core/api/buffer.mm
+@@ -142,6 +142,7 @@ void rename(Context& ctx, Buffer& buffer, bool preserveContents, GLintptr skipOf
+     buffer.mtl = fresh;
+     buffer.lastUseSerial = buffer.lastWriteSerial = 0;
+     ++buffer.version;
++    if (preserveContents) buffer.wrote(skipOffset, skipSize);
+ }
+ 
+ // Drops storage kept for reuse that no longer fits the buffer (it was
+@@ -505,12 +506,14 @@ void BufferSubData(Context& ctx, GLenum target, GLintptr offset, GLsizeiptr size
+             buffer->lastUseSerial = buffer->lastWriteSerial = ctx.stream().serial();
+             buffer->shadowWrite(offset, size, data);
+             ++buffer->version;
++            buffer->wrote(offset, size);
+             return;
+         }
+     }
+     std::memcpy(static_cast<uint8_t*>(buffer->mtl.contents) + offset, data, static_cast<size_t>(size));
+     buffer->shadowWrite(offset, size, data);
+     ++buffer->version;
++    buffer->wrote(offset, size);
+ }
+ 
+ // GL 4.3 / GL_ARB_clear_buffer_object: fills a range with one element of
+@@ -556,6 +559,7 @@ void ClearBufferSubData(Context& ctx, GLenum target, GLenum internalformat, GLin
+     buffer->lastUseSerial = buffer->lastWriteSerial = ctx.stream().serial();
+     buffer->shadowValid = false;
+     ++buffer->version;
++    buffer->wrote(offset, size);
+ }
+ 
+ void ClearBufferData(Context& ctx, GLenum target, GLenum internalformat, GLenum format, GLenum type, const void* data) {
+@@ -687,8 +691,12 @@ GLboolean UnmapBuffer(Context& ctx, GLenum target) {
+         buffer->shadowWrite(buffer->mapOffset, buffer->mapLength, staging.contents);
+         retire(buffer->retiredStaging, staging, serial);
+     }
++    const bool written = buffer->mapAccess & GL_MAP_WRITE_BIT;
++    const GLintptr mapOffset = buffer->mapOffset;
++    const GLsizeiptr mapLength = buffer->mapLength;
+     unmapBuffer(*buffer);
+     ++buffer->version;
++    buffer->wrote(mapOffset, written ? mapLength : 0);
+     return GL_TRUE;
+ }
+ 
+@@ -698,6 +706,7 @@ void FlushMappedBufferRange(Context& ctx, GLenum target, GLintptr offset, GLsize
+     if (!buffer->mapped || !(buffer->mapAccess & GL_MAP_FLUSH_EXPLICIT_BIT)) return ctx.setError(GL_INVALID_OPERATION);
+     if (offset < 0 || length < 0 || length > buffer->mapLength - offset) return ctx.setError(GL_INVALID_VALUE);
+     ++buffer->version;  // shared storage: the CPU writes are already visible
++    buffer->wrote(buffer->mapOffset + offset, length);
+ }
+ 
+ void CopyBufferSubData(Context& ctx, GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset,
+@@ -730,6 +739,7 @@ void CopyBufferSubData(Context& ctx, GLenum readTarget, GLenum writeTarget, GLin
+     }
+     src->lastUseSerial = dst->lastUseSerial = dst->lastWriteSerial = ctx.stream().serial();
+     ++dst->version;
++    dst->wrote(writeOffset, size);
+ }
+ 
+ void GetBufferParameteri64v(Context& ctx, GLenum target, GLenum pname, GLint64* params) {
+diff --git a/src/core/context.h b/src/core/context.h
+index b1e2233..01ad81f 100644
+--- a/src/core/context.h
++++ b/src/core/context.h
+@@ -233,6 +233,8 @@ private:
+ };
+ 
+ Context* currentContext();
++// The GL command the current context runs ("" with none), for diagnostics.
++const char* currentCommandName();
+ // WINEMETALGL_TRACE=1 logs every GL call (debugging aid).
+ extern bool g_traceCalls;
+ void traceCall(const char* command);
+diff --git a/src/core/context.mm b/src/core/context.mm
+index f668772..ad24feb 100644
+--- a/src/core/context.mm
++++ b/src/core/context.mm
+@@ -67,6 +67,8 @@ void traceCall(const char* command) {
+ 
+ Context* currentContext() { return t_current; }
+ 
++const char* currentCommandName() { return t_current ? t_current->currentCommand : ""; }
++
+ void setCurrentContext(Context* context) { t_current = context; }
+ 
+ void noCurrentContext(const char* command) {
+diff --git a/src/core/draw.h b/src/core/draw.h
+index 5ea3309..edb3fec 100644
+--- a/src/core/draw.h
++++ b/src/core/draw.h
+@@ -166,6 +166,10 @@ private:
+         id<MTLBuffer> buffer;
+         NSUInteger offset;
+         NSUInteger count = 1, stride = 0;
++        // With `indexBuffers`, command i reads its indices from
++        // indexBuffers[bufferOf[i]] instead of the draw's index buffer.
++        const __strong id<MTLBuffer>* indexBuffers = nullptr;
++        const uint8_t* bufferOf = nullptr;
+     };
+     // Encodes one draw. indexData (CPU, uint32) or indexBuffer select indexed drawing.
+     // minVertex/vertexSpan is the vertex range attribute conversion must cover.
+@@ -180,7 +184,17 @@ private:
+     // command's values on the CPU (vertex ranges to convert, indices to
+     // rewrite, emulated stages, counting queries, gl_BaseVertex/BaseInstance).
+     // stats::kIndirectCpuReasons when it can.
+-    stats::IndirectCpu indirectCpuReason(GLenum mode, GLenum type, LinkedProgram& program);
++    // `lastVertex`: set when the GPU can read the commands only through
++    // listProvokingLast (flat inputs with the last-vertex convention).
++    stats::IndirectCpu indirectCpuReason(GLenum mode, GLenum type, LinkedProgram& program, bool* lastVertex = nullptr);
++    // Points the commands of a drawIndirect at indices that list GL's last
++    // (provoking) vertex of each primitive first: `mode` becomes the list
++    // mode Metal draws, `indexBuffer` and `indexType` the indices, and
++    // `source` the commands the GPU reads. False: the CPU reads them.
++    bool listProvokingLast(GLenum& mode, GLenum type, Buffer& commands, uintptr_t offset, GLsizei count, uintptr_t stride,
++                           Buffer* elements, IndirectSource& source, __strong id<MTLBuffer>& indexBuffer, MTLIndexType& indexType);
++    id<MTLBuffer> rotatedElements(Buffer& elements, GLenum type, uint32_t unit, uint32_t phase);
++    id<MTLBuffer> provokingLastPattern(GLenum mode, uint64_t count);
+     // WINEMETALGL_STATS: counts and describes `reason` for the draw.
+     void noteIndirectCpu(stats::IndirectCpu reason, GLenum mode, GLenum type, LinkedProgram& program);
+     // No 16-bit (`type` GL_UNSIGNED_SHORT) or 32-bit index in the buffer is
+@@ -477,6 +491,12 @@ private:
+         NSUInteger count = 0;
+     };
+     std::unordered_map<uint64_t, IndexPattern> indexPatterns_;
++    // listProvokingLast's numberings 0, 1, 2... with each primitive of an
++    // array draw listing its last vertex first, by mode (any draw's are a
++    // prefix), and its per-command choices of rotated element buffers.
++    std::unordered_map<GLenum, IndexPattern> provokingPatterns_;
++    std::vector<uint8_t> commandPhases_;
++    id<MTLBuffer> phaseBuffers_[3] = {nil, nil, nil};
+     const IndexPattern* indexPattern(GLenum mode, bool rotate, GLsizei count);
+     // The draw target validateDraw built, for the same draw's first prepare()
+     // (validatedFor_: drawCount_ of that draw, 0: none).
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index 4e5a233..5c03d5f 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -2390,8 +2390,12 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+         for (NSUInteger i = 0; i < indirect->count; ++i) {
+             const NSUInteger at = indirect->offset + i * indirect->stride;
+             if (indexBuffer)
+-                [encoder drawIndexedPrimitives:native indexType:indexType indexBuffer:indexBuffer indexBufferOffset:indexOffset
+-                                indirectBuffer:indirect->buffer indirectBufferOffset:at];
++                [encoder drawIndexedPrimitives:native
++                                     indexType:indexType
++                                   indexBuffer:indirect->indexBuffers ? indirect->indexBuffers[indirect->bufferOf[i]] : indexBuffer
++                             indexBufferOffset:indexOffset
++                                indirectBuffer:indirect->buffer
++                          indirectBufferOffset:at];
+             else
+                 [encoder drawPrimitives:native indirectBuffer:indirect->buffer indirectBufferOffset:at];
+             ctx_.stream().noteDraw();
+@@ -2467,17 +2471,25 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+         // In blocks without early exits, which the compiler vectorizes.
+         const uint8_t* p = buffer.contents();
+         const size_t size = wide ? 4 : 2, n = static_cast<size_t>(buffer.size) / size;
++        // After changes whose ranges the buffer recorded to contents
++        // without the index, only those ranges.
++        size_t first = 0, end = n, low = 0, high = 0;
++        if (buffer.maxIndexScanVersion[wide] != ~0ull && !buffer.hasMaxIndex[wide] &&
++            buffer.changedSince(buffer.maxIndexScanVersion[wide], low, high)) {
++            first = std::min(n, low / size);
++            end = std::min(n, (high + size - 1) / size);
++        }
+         bool found = false;
+-        for (size_t block = 0; block < n && !found; block += 4096) {
+-            const size_t end = std::min(n, block + 4096);
++        for (size_t block = first; block < end && !found; block += 4096) {
++            const size_t stop = std::min(end, block + 4096);
+             if (wide) {
+-                for (size_t i = block; i < end; ++i) {
++                for (size_t i = block; i < stop; ++i) {
+                     uint32_t v;
+                     std::memcpy(&v, p + i * 4, 4);
+                     found |= v == 0xffffffffu;
+                 }
+             } else {
+-                for (size_t i = block; i < end; ++i) {
++                for (size_t i = block; i < stop; ++i) {
+                     uint16_t v;
+                     std::memcpy(&v, p + i * 2, 2);
+                     found |= v == 0xffffu;
+@@ -2490,7 +2502,7 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+     return !buffer.hasMaxIndex[wide];
+ }
+ 
+-stats::IndirectCpu DrawState::indirectCpuReason(GLenum mode, GLenum type, LinkedProgram& program) {
++stats::IndirectCpu DrawState::indirectCpuReason(GLenum mode, GLenum type, LinkedProgram& program, bool* lastVertex) {
+     const ContextState& st = ctx_.state;
+     if (mode == GL_PATCHES || program.link.geometry.active || ffWideLines_ || lineSides_ || linePartners_)
+         return stats::kIndirectStage;
+@@ -2499,7 +2511,18 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+     // Drawn as Metal primitives, indices as they are.
+     bool needsIndices = false;
+     nativePrimitive(mode, needsIndices);
+-    if (needsIndices || pointPolygons(mode) || rotateProvoking(mode, program)) return stats::kIndirectPrimitive;
++    if (needsIndices || pointPolygons(mode)) return stats::kIndirectPrimitive;
++    if (rotateProvoking(mode, program)) {
++        // Flat inputs with the last-vertex convention: listProvokingLast
++        // lists independent triangles and lines of an element buffer, and
++        // array draws of lists and strips, with that vertex first.
++        const bool listable = type == GL_NONE ? (mode == GL_TRIANGLES || mode == GL_TRIANGLE_STRIP || mode == GL_LINES ||
++                                                 mode == GL_LINE_STRIP) &&
++                                                    !Device::get().caps().drawOffsets16
++                                              : mode == GL_TRIANGLES || mode == GL_LINES;
++        if (!lastVertex || !listable) return stats::kIndirectPrimitive;
++        *lastVertex = true;
++    }
+     // gl_BaseVertex and gl_BaseInstance are uniforms set from the command
+     // (gl_InstanceID and gl_VertexID come from Metal; gl_DrawID is the caller's).
+     if (Program* owner = stageProgram(program, static_cast<int>(Stage::Vertex)); owner && owner->linked) {
+@@ -2596,7 +2619,9 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+     if (!validateDraw(mode) || !conditionalRenderAllows(ctx_)) return count;  // as the CPU path would, for each command
+     LinkedProgram* current = executable();
+     if (!current || !commands.mtl) return 0;
+-    if (const stats::IndirectCpu reason = indirectCpuReason(mode, type, *current); reason != stats::kIndirectCpuReasons) {
++    bool lastVertex = false;
++    if (const stats::IndirectCpu reason = indirectCpuReason(mode, type, *current, &lastVertex);
++        reason != stats::kIndirectCpuReasons) {
+         if (stats::g_enabled) noteIndirectCpu(reason, mode, type, *current);
+         return 0;
+     }
+@@ -2605,19 +2630,191 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+         if (Program* owner = stageProgram(*current, static_cast<int>(Stage::Vertex));
+             owner && owner->linked && owner->linked->link.builtinUniforms.drawId >= 0)
+             count = 1;
++    Buffer* elements = type != GL_NONE ? ctx_.state.vertexArray->elementBuffer.get() : nullptr;
++    IndirectSource source{commands.mtl, static_cast<NSUInteger>(offset), static_cast<NSUInteger>(count),
++                          static_cast<NSUInteger>(stride)};
++    id<MTLBuffer> indexBuffer = elements ? elements->mtl : nil;
++    MTLIndexType indexType = type == GL_UNSIGNED_SHORT ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
++    GLenum drawMode = mode;
++    if (lastVertex &&
++        !listProvokingLast(drawMode, type, commands, offset, count, stride, elements, source, indexBuffer, indexType)) {
++        if (stats::g_enabled) noteIndirectCpu(stats::kIndirectPrimitive, mode, type, *current);
++        return 0;
++    }
+     stats::count(&stats::Frame::indirectGpu, static_cast<uint64_t>(count));
+     if (count > 1) stats::count(&stats::Frame::indirectGpuBatches);
+-    Buffer* elements = type != GL_NONE ? ctx_.state.vertexArray->elementBuffer.get() : nullptr;
+-    const IndirectSource source{commands.mtl, static_cast<NSUInteger>(offset), static_cast<NSUInteger>(count),
+-                                static_cast<NSUInteger>(stride)};
+-    issue(mode, 0, 0, 1, nullptr, elements ? elements->mtl : nil, 0,
+-          type == GL_UNSIGNED_SHORT ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32, 0, 0, 0, false, &source);
++    if (lastVertex) stats::count(&stats::Frame::indirectGpuLastVertex, static_cast<uint64_t>(count));
++    issue(drawMode, 0, 0, 1, nullptr, indexBuffer, 0, indexType, 0, 0, 0, lastVertex, &source);
+     const uint64_t serial = ctx_.stream().serial();
+     commands.lastUseSerial = serial;
+-    if (elements) elements->lastUseSerial = serial;
++    if (elements && indexBuffer == elements->mtl) elements->lastUseSerial = serial;
+     return count;
+ }
+ 
++namespace {
++
++// The utility kernels that copy element buffers of 16-bit (0) and 32-bit
++// (1) indices listing each primitive's last vertex first.
++id<MTLComputePipelineState> lastFirstKernel(int wide) {
++    static std::once_flag once;
++    static id<MTLComputePipelineState> states[2] = {nil, nil};
++    std::call_once(once, [] {
++        for (int w = 0; w < 2; ++w) {
++            id<MTLFunction> function =
++                [Device::get().utilityLibrary() newFunctionWithName:w ? @"wmgl_last_first_u32" : @"wmgl_last_first_u16"];
++            NSError* error = nil;
++            if (function) states[w] = [Device::get().mtl() newComputePipelineStateWithFunction:function error:&error];
++            if (!states[w]) WMGL_ERR(Pipeline, "last-vertex index kernel: %s",
++                                     error ? error.localizedDescription.UTF8String : "missing");
++        }
++    });
++    return states[wide];
++}
++
++}  // namespace
++
++id<MTLBuffer> DrawState::rotatedElements(Buffer& elements, GLenum type, uint32_t unit, uint32_t phase) {
++    const int wide = type == GL_UNSIGNED_INT ? 1 : 0;
++    std::unique_ptr<Buffer::RotatedIndices>& slot = elements.rotatedIndices[wide][unit == 3 ? phase : 3 + phase];
++    if (slot && slot->mtl && slot->version == elements.version) return slot->mtl;
++    const size_t size = wide ? 4 : 2, n = static_cast<size_t>(std::max<GLsizeiptr>(0, elements.size)) / size;
++    id<MTLComputePipelineState> kernel = lastFirstKernel(wide);
++    if (!elements.mtl || !n || n > UINT32_MAX || !kernel) return nil;
++    const size_t bytes = n * size;
++    // The copy is made on the GPU, in order with the commands that write
++    // the element buffer and those that read the copy: after changes whose
++    // ranges the buffer recorded, only the primitives they touch.
++    size_t from = 0, to = n, low = 0, high = 0;
++    const bool update = slot && slot->mtl && slot->bytes == bytes && elements.changedSince(slot->version, low, high);
++    if (update) {
++        from = std::min(n, low / size);
++        to = std::min(n, (high + size - 1) / size);
++        // Whole primitives: from the start of the one `from` is in.
++        if (from > phase) from -= (from - phase) % unit;
++        else from = 0;
++        if (to > phase) to = std::min(n, to + (unit - (to - phase) % unit) % unit);
++    } else {
++        slot.reset();
++        if (Buffer::rotatedBytes() + bytes > Buffer::kMaxRotatedBytes) return nil;
++        id<MTLBuffer> mtl = [Device::get().mtl() newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
++        if (!mtl) return nil;
++        slot = std::make_unique<Buffer::RotatedIndices>();
++        slot->mtl = mtl;
++        slot->bytes = bytes;
++        Buffer::rotatedBytes() += bytes;
++    }
++    slot->version = elements.version;
++    if (to > from) {
++        id<MTLComputeCommandEncoder> compute = ctx_.stream().compute();
++        [compute setComputePipelineState:kernel];
++        [compute setBuffer:elements.mtl offset:0 atIndex:0];
++        [compute setBuffer:slot->mtl offset:0 atIndex:1];
++        const uint32_t params[4] = {static_cast<uint32_t>(n), unit, phase, static_cast<uint32_t>(from)};
++        [compute setBytes:params length:sizeof(params) atIndex:2];
++        const NSUInteger width = std::min<NSUInteger>(256, kernel.maxTotalThreadsPerThreadgroup);
++        [compute dispatchThreads:MTLSizeMake(to - from, 1, 1) threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
++        elements.lastUseSerial = ctx_.stream().serial();
++        WMGL_INFO(Perf, "element buffer %u: %s from index %u listed with the last vertex first: %s %zu of %zu indices (%zu KiB in all)",
++                  elements.name, unit == 3 ? "triangles" : "lines", phase, update ? "updated" : "copied", to - from, n,
++                  Buffer::rotatedBytes().load() / 1024);
++    }
++    return slot->mtl;
++}
++
++id<MTLBuffer> DrawState::provokingLastPattern(GLenum mode, uint64_t count) {
++    constexpr uint64_t kMaxCount = uint64_t{1} << 24;
++    if (count > kMaxCount) return nil;
++    IndexPattern& pattern = provokingPatterns_[mode];
++    if (pattern.buffer && pattern.count >= count) return pattern.buffer;
++    uint64_t want = 4096;
++    while (want < count) want *= 2;
++    // Enough vertices for `want` listed indices: the primitives of a
++    // shorter draw are the same, so every draw reads a prefix.
++    const uint64_t vertices = mode == GL_TRIANGLE_STRIP ? want / 3 + 2 : mode == GL_LINE_STRIP ? want / 2 + 1 : want;
++    std::vector<uint32_t> in(static_cast<size_t>(vertices)), out;
++    for (size_t i = 0; i < in.size(); ++i) in[i] = static_cast<uint32_t>(i);
++    expandProvokingLast(mode, in, out);
++    if (out.empty()) return nil;
++    id<MTLBuffer> buffer = [Device::get().mtl() newBufferWithBytes:out.data() length:out.size() * 4
++                                                           options:MTLResourceStorageModeShared];
++    if (!buffer) return nil;
++    pattern.buffer = buffer;
++    pattern.count = out.size();
++    return buffer;
++}
++
++bool DrawState::listProvokingLast(GLenum& mode, GLenum type, Buffer& commands, uintptr_t offset, GLsizei count,
++                                  uintptr_t stride, Buffer* elements, IndirectSource& source, __strong id<MTLBuffer>& indexBuffer,
++                                  MTLIndexType& indexType) {
++    // The commands are read here: only those no GPU work is writing.
++    if (count <= 0) return false;
++    if (commands.lastWriteSerial && !ctx_.stream().queue().isComplete(commands.lastWriteSerial)) return false;
++    const uint8_t* base = commands.contents();
++    const uint64_t words = type == GL_NONE ? 4 : 5, step = stride ? stride : words * 4;
++    const uint64_t size = static_cast<uint64_t>(std::max<GLsizeiptr>(0, commands.size));
++    const uint64_t last = static_cast<uint64_t>(offset) + step * static_cast<uint64_t>(count - 1);
++    if (!base || last > size || words * 4 > size - last) return false;
++    if (type != GL_NONE) {
++        // Each command's primitives start at its first index: the copy of
++        // the element buffer whose primitives start where they do.
++        if (!elements) return false;
++        const uint32_t unit = mode == GL_TRIANGLES ? 3 : 2;
++        commandPhases_.resize(static_cast<size_t>(count));
++        unsigned used = 0;
++        for (GLsizei i = 0; i < count; ++i) {
++            uint32_t command[3];  // count, instance count, first index
++            std::memcpy(command, base + offset + step * static_cast<uint64_t>(i), sizeof(command));
++            const uint8_t phase = command[0] && command[1] ? static_cast<uint8_t>(command[2] % unit) : 0;
++            commandPhases_[static_cast<size_t>(i)] = phase;
++            used |= 1u << phase;
++        }
++        for (uint32_t phase = 0; phase < 3; ++phase) {
++            phaseBuffers_[phase] = nil;
++            if ((used >> phase) & 1)
++                if (!(phaseBuffers_[phase] = rotatedElements(*elements, type, unit, phase))) return false;
++        }
++        indexBuffer = phaseBuffers_[__builtin_ctz(used)];
++        if (used & (used - 1)) {
++            source.indexBuffers = phaseBuffers_;
++            source.bufferOf = commandPhases_.data();
++        }
++        return true;
++    }
++    // Array draws become indexed draws of a numbering that lists each
++    // primitive's last vertex first, from the command's first vertex (its
++    // gl_VertexID, as Metal's vertex_id adds the base vertex).
++    const auto allocation = transient_.allocate(static_cast<size_t>(count) * 20, ctx_.stream().serial(), 4);
++    if (!allocation.data) return false;
++    uint32_t* out = static_cast<uint32_t*>(allocation.data);
++    uint64_t most = 0;
++    for (GLsizei i = 0; i < count; ++i, out += 5) {
++        uint32_t command[4];  // count, instance count, first, base instance
++        std::memcpy(command, base + offset + step * static_cast<uint64_t>(i), sizeof(command));
++        if (command[2] > INT32_MAX) return false;
++        uint64_t listed = command[1] ? command[0] : 0;
++        switch (mode) {
++        case GL_TRIANGLES: listed = listed / 3 * 3; break;
++        case GL_TRIANGLE_STRIP: listed = listed >= 3 ? 3 * (listed - 2) : 0; break;
++        case GL_LINES: listed = listed / 2 * 2; break;
++        default: listed = listed >= 2 ? 2 * (listed - 1) : 0; break;  // GL_LINE_STRIP
++        }
++        if (listed > UINT32_MAX) return false;
++        out[0] = static_cast<uint32_t>(listed);
++        out[1] = command[1];
++        out[2] = 0;
++        out[3] = command[2];
++        out[4] = command[3];
++        most = std::max(most, listed);
++    }
++    id<MTLBuffer> pattern = provokingLastPattern(mode, most);
++    if (!pattern) return false;
++    source = IndirectSource{allocation.buffer, allocation.offset, static_cast<NSUInteger>(count), 20};
++    indexBuffer = pattern;
++    indexType = MTLIndexTypeUInt32;
++    mode = mode == GL_LINES || mode == GL_LINE_STRIP ? GL_LINES : GL_TRIANGLES;
++    return true;
++}
++
+ namespace {
+ constexpr uint32_t kIdleCommitDraws = 32;
+ }  // namespace
+diff --git a/src/core/metal/command_stream.mm b/src/core/metal/command_stream.mm
+index a2010d2..152b5fe 100644
+--- a/src/core/metal/command_stream.mm
++++ b/src/core/metal/command_stream.mm
+@@ -9,6 +9,7 @@
+ #include <cstring>
+ #include <mutex>
+ #include <time.h>
++#include <string>
+ #include <unordered_map>
+ 
+ #include "core/metal/device.h"
+@@ -651,12 +652,53 @@
+     return lastCommitted_;
+ }
+ 
++const char* currentCommandName();  // context.mm
++
++namespace {
++
++// WINEMETALGL_WAIT_PROFILE=1: the CPU's waits for the GPU by the GL command
++// that waited, reported every 3 seconds.
++bool waitProfile() {
++    static const bool enabled = [] {
++        const char* v = std::getenv("WINEMETALGL_WAIT_PROFILE");
++        return v && v[0] == '1';
++    }();
++    return enabled;
++}
++
++void profileWait(const char* where, uint64_t nanos) {
++    struct Total {
++        double nanos = 0;
++        uint64_t count = 0;
++    };
++    static std::mutex mutex;
++    static std::unordered_map<std::string, Total> totals;
++    static uint64_t since = 0;
++    std::lock_guard<std::mutex> lock(mutex);
++    Total& t = totals[std::string(currentCommandName()) + " (" + where + ")"];
++    t.nanos += static_cast<double>(nanos);
++    ++t.count;
++    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
++    if (!since) since = now;
++    if (now - since < 3'000'000'000ull) return;
++    const double seconds = static_cast<double>(now - since) / 1e9;
++    for (const auto& [label, total] : totals)
++        WMGL_INFO(Perf, "wait profile: %7.2f ms/s %6.1f/s  %s", total.nanos / 1e6 / seconds,
++                  static_cast<double>(total.count) / seconds, label.c_str());
++    totals.clear();
++    since = now;
++}
++
++}  // namespace
++
+ void CommandStream::finish() {
+     const uint64_t serial = flush();
+     if (!serial) return;
+     if (!queue_.isComplete(serial)) stats::count(&stats::Frame::waits);
+     stats::Timer timer(&stats::Frame::waitNanos);
++    const uint64_t start = waitProfile() ? stats::nowNanos() : 0;
+     queue_.wait(serial);
++    if (start) profileWait("finish", stats::nowNanos() - start);
+ }
+ 
+ void CommandStream::waitFor(uint64_t serial) {
+@@ -665,7 +707,9 @@
+     if (queue_.isComplete(serial)) return;
+     stats::count(&stats::Frame::waits);
+     stats::Timer timer(&stats::Frame::waitNanos);
++    const uint64_t start = waitProfile() ? stats::nowNanos() : 0;
+     queue_.wait(serial);
++    if (start) profileWait("wait", stats::nowNanos() - start);
+ }
+ 
+ void CommandStream::memoryBarrier(bool attachments, bool commands) {
+diff --git a/src/core/metal/utility_shaders.h b/src/core/metal/utility_shaders.h
+index 6ce72ab..0c774ff 100644
+--- a/src/core/metal/utility_shaders.h
++++ b/src/core/metal/utility_shaders.h
+@@ -280,6 +280,30 @@ vertex void wmgl_strips_provoking_last_vertex(device const uint* in [[buffer(0)]
+     wmgl_strips_provoking_last_entry(in, out, params, t);
+ }
+ 
++// Element buffer copies that list each triangle (params.y = 3) or line (2)
++// starting params.z or a multiple of params.y indices after it with its
++// last vertex first, for flat inputs with GL's last-vertex convention
++// (Metal flat-shades from the first); indices before the first whole
++// primitive and after the last are copied as they are. params.x = index
++// count, params.w = the index thread 0 writes.
++static uint wmgl_last_first_source(uint q, uint4 params) {
++    if (q < params.z) return q;
++    const uint r = (q - params.z) % params.y, start = q - r;
++    if (start + params.y > params.x) return q;
++    if (params.y == 3u) return r == 0u ? start + 2u : q - 1u;
++    return r == 0u ? q + 1u : q - 1u;
++}
++kernel void wmgl_last_first_u16(device const ushort* in [[buffer(0)]], device ushort* out [[buffer(1)]],
++                                constant uint4& params [[buffer(2)]], uint t [[thread_position_in_grid]]) {
++    const uint q = params.w + t;
++    if (q < params.x) out[q] = in[wmgl_last_first_source(q, params)];
++}
++kernel void wmgl_last_first_u32(device const uint* in [[buffer(0)]], device uint* out [[buffer(1)]],
++                                constant uint4& params [[buffer(2)]], uint t [[thread_position_in_grid]]) {
++    const uint q = params.w + t;
++    if (q < params.x) out[q] = in[wmgl_last_first_source(q, params)];
++}
++
+ // Metal tessellation factors (MTLTriangle/QuadTessellationFactorsHalf) from
+ // the levels in the tessellation control kernel's patch records: GL's outer
+ // levels are D3D's edges in the same order. params.x = record words,
+diff --git a/src/core/objects.h b/src/core/objects.h
+index 72c0fe5..d6af678 100644
+--- a/src/core/objects.h
++++ b/src/core/objects.h
+@@ -110,6 +110,42 @@ public:
+     uint64_t lastWriteSerial = 0;
+     // Incremented whenever the contents change (keys derived caches).
+     uint64_t version = 0;
++    // The byte ranges the last changes wrote, by the version each made,
++    // while every change since `writesFrom` recorded its range (wrote()):
++    // derived caches update those ranges instead of all (rotatedIndices).
++    struct Write {
++        uint64_t version;
++        size_t low, high;
++    };
++    static constexpr size_t kMaxWrites = 64;
++    std::vector<Write> writes;
++    uint64_t writesFrom = ~0ull;
++    // Records the range of the change that made `version`, after ++version.
++    void wrote(GLintptr offset, GLsizeiptr bytes) {
++        const uint64_t previous = writes.empty() ? writesFrom : writes.back().version;
++        if (previous != version - 1) {
++            writes.clear();
++            writesFrom = version - 1;
++        }
++        const size_t low = static_cast<size_t>(std::max<GLintptr>(0, offset));
++        writes.push_back({version, low, low + static_cast<size_t>(std::max<GLsizeiptr>(0, bytes))});
++        if (writes.size() > kMaxWrites) {
++            writesFrom = writes.front().version;
++            writes.erase(writes.begin());
++        }
++    }
++    // The bytes [low, high) that hold every change since version `since`
++    // (empty: none), when the changes recorded their ranges.
++    bool changedSince(uint64_t since, size_t& low, size_t& high) const {
++        low = high = 0;
++        if (since == version) return true;
++        if (writes.empty() || writes.back().version != version || since < writesFrom || since > version) return false;
++        low = SIZE_MAX;
++        for (const Write& w : writes)
++            if (w.version > since && w.high > w.low) low = std::min(low, w.low), high = std::max(high, w.high);
++        if (low > high) low = high = 0;
++        return true;
++    }
+     // drawElements' scans of index ranges in this buffer (draw.mm), valid
+     // while `version` is `indexScansVersion`: by range (offset, count, type
+     // and restart index, all-ones for none), for a scene's worth of meshes.
+@@ -159,6 +195,25 @@ public:
+     // while `version` is maxIndexScanVersion[0 for 16-bit, 1 for 32-bit].
+     uint64_t maxIndexScanVersion[2] = {~0ull, ~0ull};
+     bool hasMaxIndex[2] = {};
++    // DrawState::drawIndirect's copies of this element buffer with every
++    // triangle (or line) listing GL's last vertex first, for flat inputs
++    // with the last-vertex convention (Metal flat-shades from the first),
++    // valid while `version` is theirs: by index size (0 for 16-bit, 1 for
++    // 32-bit) and kind, triangles from index 0, 1 or 2 then lines from
++    // index 0 or 1 (the commands' first index modulo 3 or 2). Their bytes
++    // count towards kMaxRotatedBytes.
++    struct RotatedIndices {
++        id<MTLBuffer> mtl = nil;
++        size_t bytes = 0;
++        uint64_t version = 0;
++        ~RotatedIndices() { rotatedBytes() -= bytes; }
++    };
++    static constexpr size_t kMaxRotatedBytes = size_t{2} << 30;
++    static std::atomic<size_t>& rotatedBytes() {
++        static std::atomic<size_t> bytes{0};
++        return bytes;
++    }
++    std::unique_ptr<RotatedIndices> rotatedIndices[2][5];
+ 
+     uint8_t* contents() const { return mtl ? static_cast<uint8_t*>(mtl.contents) : nullptr; }
+     // Mapped in a way that forbids GPU use (persistent mappings allow it).
+diff --git a/src/core/stats.h b/src/core/stats.h
+index 866bfed..453845b 100644
+--- a/src/core/stats.h
++++ b/src/core/stats.h
+@@ -78,6 +78,8 @@ struct Frame {
+     // waiting for GPU writes to the command buffer); multi-draws whose
+     // commands the GPU read with the draw state bound once for several.
+     uint64_t indirectGpu = 0, indirectCpu = 0, indirectGpuBatches = 0;
++    // GPU-read commands drawn through indices listing GL's last vertex first.
++    uint64_t indirectGpuLastVertex = 0;
+     // The CPU-read commands by IndirectCpu reason, those that draw nothing
+     // (no vertices or no instances), and the waits for GPU writes to the
+     // commands before reading them.
+diff --git a/src/core/stats.mm b/src/core/stats.mm
+index 819cc13..6c231f7 100644
+--- a/src/core/stats.mm
++++ b/src/core/stats.mm
+@@ -268,7 +268,7 @@ bool counter(const char* name, uint64_t& value) {
+         WMGL_COUNTER(passes), WMGL_COUNTER(pipelineMisses), WMGL_COUNTER(pipelineArchiveHits), WMGL_COUNTER(pipelineWaits),
+         WMGL_COUNTER(programLinks), WMGL_COUNTER(waits), WMGL_COUNTER(convertedVertices), WMGL_COUNTER(cpuIndexDraws),
+         WMGL_COUNTER(tessCpu), WMGL_COUNTER(tessMetal), WMGL_COUNTER(tessMetalFlat), WMGL_COUNTER(tessMdiGpu), WMGL_COUNTER(positionOnlyPipelines), WMGL_COUNTER(indirectGpu),
+-        WMGL_COUNTER(indirectGpuBatches),
++        WMGL_COUNTER(indirectGpuBatches), WMGL_COUNTER(indirectGpuLastVertex),
+         WMGL_COUNTER(indirectCpu), WMGL_COUNTER(indirectCpuEmpty), WMGL_COUNTER(indirectWaits), WMGL_COUNTER(commits),
+         WMGL_COUNTER(queryCommits), WMGL_COUNTER(readsAsync), WMGL_COUNTER(readsWaiting)};
+ #undef WMGL_COUNTER
+@@ -358,7 +358,7 @@ void endFrame(const char* source, int width, int height, bool presented) {
+                  "winemetalgl:stats: frame %llu %.2f ms | gl %.2f ms in %llu calls | present %.2f ms (drawable %.2f ms) | "
+                  "draws %llu passes %llu | pipelines %llu (%.2f ms) archive %llu waited %llu predicted %llu archived %llu | links %llu (%.2f ms) | transient %llu KiB | "
+                  "waits %llu (%.2f ms) | lock %.2f ms | converted %llu vertices, %llu reused (client %llu format %llu "
+-                 "[0x%llx] other %llu) | cpu indices %llu | tessellation cpu %llu metal %llu (flat %llu, prelude %llu, mdi gpu %llu commands %llu) | indirect gpu %llu (batches %llu) cpu %llu (empty %llu waits %llu; commands %llu "
++                 "[0x%llx] other %llu) | cpu indices %llu | tessellation cpu %llu metal %llu (flat %llu, prelude %llu, mdi gpu %llu commands %llu) | indirect gpu %llu (batches %llu last vertex %llu) cpu %llu (empty %llu waits %llu; commands %llu "
+                  "stage %llu capture %llu query %llu primitive %llu parameters %llu converted %llu index type %llu "
+                  "restart %llu elements mapped %llu writing %llu max index %llu) | uniforms %llu KiB | commits %llu (query %llu) | "
+                  "pass ends: target %llu blit %llu compute %llu visibility %llu commit %llu barrier %llu clear %llu "
+@@ -383,6 +383,7 @@ void endFrame(const char* source, int width, int height, bool presented) {
+                  static_cast<unsigned long long>(f.tessMetalFlat), static_cast<unsigned long long>(f.tessPrelude),
+                  static_cast<unsigned long long>(f.tessMdiGpu), static_cast<unsigned long long>(f.tessMdiGpuCommands),
+                  static_cast<unsigned long long>(f.indirectGpu), static_cast<unsigned long long>(f.indirectGpuBatches),
++                 static_cast<unsigned long long>(f.indirectGpuLastVertex),
+                  static_cast<unsigned long long>(f.indirectCpu),
+                  static_cast<unsigned long long>(f.indirectCpuEmpty), static_cast<unsigned long long>(f.indirectWaits),
+                  static_cast<unsigned long long>(f.indirectCpuReasons[kIndirectCommands]),
+diff --git a/src/core/surface.mm b/src/core/surface.mm
+index 908b791..f335a58 100644
+--- a/src/core/surface.mm
++++ b/src/core/surface.mm
+@@ -131,6 +131,18 @@ float windowUpscale() {
+                 f.accum_bits = 128;  // RGBA32Float
+                 list.push_back(f);
+             }
++            // Window formats whose SwapBuffers keeps the back buffer
++            // (WGL_SWAP_COPY_ARB), after the others so their numbers stay:
++            // SOLIDWORKS' RealView context asks for one.
++            if (!pbuffer) {
++                const size_t windowFormats = list.size();
++                for (size_t i = 0; i < windowFormats; ++i) {
++                    if (!list[i].double_buffer) continue;
++                    wmgl_pixel_format f = list[i];
++                    f.swap_copy = 1;
++                    list.push_back(f);
++                }
++            }
+         }
+         return list;
+     }();
+@@ -665,7 +677,16 @@ void tracePresentSource(CommandStream& stream, id<MTLTexture> source, uint64_t f
+ 
+ bool Surface::swapBuffers(CommandStream& stream, const char* cause) {
+     std::lock_guard<std::mutex> lock(mutex_);
+-    if (pixelFormat().double_buffer) front_ ^= 1u;
++    const wmgl_pixel_format& format = pixelFormat();
++    if (format.double_buffer && format.swap_copy) {
++        // WGL_SWAP_COPY_ARB: the front buffer becomes a copy of the back
++        // buffer, which keeps its contents (applications draw on top of it).
++        const ColorImage& back = colors_[front_ ^ 1u];
++        ColorImage& front = colors_[front_];
++        if (back.color && front.color) [stream.blit() copyFromTexture:back.color toTexture:front.color];
++    } else if (format.double_buffer) {
++        front_ ^= 1u;
++    }
+     const bool presented = presentFrontLocked(stream, cause);
+     stats::reportRenderCounts(cause, width_, height_);
+     frontDirty_ = !presented;
+diff --git a/tests/gpu/gl43_tests.cpp b/tests/gpu/gl43_tests.cpp
+index 124df5b..83cc3ca 100644
+--- a/tests/gpu/gl43_tests.cpp
++++ b/tests/gpu/gl43_tests.cpp
+@@ -990,3 +990,90 @@ void main() {
+     glDeleteBuffers(2, buffers);
+     glDeleteProgram(p);
+ }
++
++// Multi-draw indirect with a flat input from a per-vertex attribute and the
++// last-vertex convention: the GPU reads the commands, drawn from copies of
++// the element buffer that list each triangle's last vertex first (whatever
++// a command's first index modulo 3), updated with the element buffer, and
++// array strips through a numbering that does the same.
++GPU_TEST_VERSION(gpu_gl43_mdi_flat_last_vertex, 43) {
++    const char* vs = "#version 430 core\nlayout(location = 0) in vec2 position;\nlayout(location = 1) in float id;\n"
++                     "flat out float fid;\nvoid main() { fid = id; gl_Position = vec4(position, 0.0, 1.0); }\n";
++    const char* fs = "#version 430 core\nflat in float fid;\nout vec4 o;\nvoid main() { o = vec4(fid * 0.25, 0.0, 0.0, 1.0); }\n";
++    GLuint vsh = glCreateShader(GL_VERTEX_SHADER), fsh = glCreateShader(GL_FRAGMENT_SHADER);
++    glShaderSource(vsh, 1, &vs, nullptr);
++    glCompileShader(vsh);
++    glShaderSource(fsh, 1, &fs, nullptr);
++    glCompileShader(fsh);
++    GLuint p = glCreateProgram();
++    glAttachShader(p, vsh);
++    glAttachShader(p, fsh);
++    glLinkProgram(p);
++    glDeleteShader(vsh);
++    glDeleteShader(fsh);
++    GLint linked = 0;
++    glGetProgramiv(p, GL_LINK_STATUS, &linked);
++    CHECK(linked);
++    glUseProgram(p);
++    // Three triangles in the lower left, lower right and upper left corners,
++    // then a strip of two in the upper right quadrant: x, y, id.
++    const float vertices[13][3] = {
++        {-1, -1, 1}, {0, -1, 2}, {-1, 0, 3},  // last vertex id 3
++        {1, -1, 2},  {1, 0, 0},  {0, -1, 1},  // 1
++        {-1, 1, 0},  {-1, 0, 3}, {0, 1, 2},   // 2
++        {0, 0, 0},   {1, 0, 3},  {0, 1, 1},  {1, 1, 2},  // strip: triangles provoked by ids 1 and 2
++    };
++    // First indices 0, 4 and 8: 0, 1 and 2 modulo 3.
++    const GLuint indices[11] = {0, 1, 2, 7, 3, 4, 5, 7, 6, 7, 8};
++    const GLuint commands[3][5] = {{3, 1, 0, 0, 0}, {3, 1, 4, 0, 0}, {3, 1, 8, 0, 0}};
++    const GLuint strip[4] = {4, 1, 9, 0};
++    GLuint vao = 0, buffers[4] = {};
++    glGenVertexArrays(1, &vao);
++    glBindVertexArray(vao);
++    glGenBuffers(4, buffers);
++    glBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
++    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 12, nullptr);
++    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 12, reinterpret_cast<const void*>(8));
++    glEnableVertexAttribArray(0);
++    glEnableVertexAttribArray(1);
++    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
++    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
++    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffers[2]);
++    glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(commands), commands, GL_STATIC_DRAW);
++    glProvokingVertex(GL_LAST_VERTEX_CONVENTION);
++    struct Probe { int x, y, id; };
++    auto check = [](const Probe* probes, int count, const char* what) {
++        for (int i = 0; i < count; ++i) {
++            const Probe& probe = probes[i];
++            const uint8_t want[4] = {static_cast<uint8_t>(probe.id * 64), 0, 0, 255};
++            const std::vector<uint8_t> got = gpu::readRGBA8(probe.x, probe.y, 1, 1);
++            if (!gpu::near(got.data(), want, 2))
++                std::fprintf(stderr, "  %s: pixel (%d, %d) flat id %d (want %d)\n", what, probe.x, probe.y, (got[0] + 32) / 64,
++                             probe.id);
++            CHECK(gpu::near(got.data(), want, 2));
++        }
++    };
++    for (int frame = 0; frame < 2; ++frame) {
++        glClearColor(0, 0, 1, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr, 3, 0);
++        const Probe probes[3] = {{8, 8, 3}, {56, 8, frame ? 0 : 1}, {8, 56, 2}};
++        check(probes, 3, frame ? "after the element update" : "elements");
++        // The second triangle listed from its last vertex: (1, 0, 0) is last.
++        const GLuint rotated[3] = {5, 3, 4};
++        if (!frame) glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 4 * sizeof(GLuint), sizeof(rotated), rotated);
++    }
++    // The strip's second triangle is (v1, v2, v3): ids 3, 1, 2.
++    glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(strip), strip, GL_STATIC_DRAW);
++    glClearColor(0, 0, 1, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glMultiDrawArraysIndirect(GL_TRIANGLE_STRIP, nullptr, 1, 0);
++    const Probe stripProbes[2] = {{38, 38, 1}, {60, 60, 2}};
++    check(stripProbes, 2, "strip");
++    CHECK_GL();
++    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
++    glDeleteBuffers(4, buffers);
++    glDeleteVertexArrays(1, &vao);
++    glDeleteProgram(p);
++}
+diff --git a/tests/gpu/gl46_tests.cpp b/tests/gpu/gl46_tests.cpp
+index 6ffb70a..e29ce74 100644
+--- a/tests/gpu/gl46_tests.cpp
++++ b/tests/gpu/gl46_tests.cpp
+@@ -2268,11 +2268,12 @@ GPU_TEST_VERSION(gpu_gl46_multi_draw_indirect_binds_once, 46) {
+ // Flat inputs that the vertex stage computes from uniforms and per-instance
+ // (or disabled) attributes are the same at every vertex of a triangle, so
+ // the last-vertex convention needs no index rotation and the GPU reads the
+-// indirect command. Anything per vertex keeps the rotation (the CPU reads
+-// the command): a divisor-0 attribute, gl_VertexID, a branch, loop, switch
+-// or early return on a per-vertex value, through functions too; a loop on a
+-// per-vertex value that decides nothing flat does not. Each draw passes only
+-// with GL's last vertex (id 7; perVertex is 1, 1, 7).
++// indirect command as it is. Anything per vertex keeps the rotation (the GPU
++// reads the command through indices that list the last vertex first): a
++// divisor-0 attribute, gl_VertexID, a branch, loop, switch or early return
++// on a per-vertex value, through functions too; a loop on a per-vertex value
++// that decides nothing flat does not. Each draw passes only with GL's last
++// vertex (id 7; perVertex is 1, 1, 7).
+ GPU_TEST_VERSION(gpu_gl46_flat_inputs_constant_per_primitive, 46) {
+     const char* fs = "#version 460 core\nflat in vec4 color;\nflat in uint id;\nout vec4 o;\n"
+                      "void main() { o = id == 7u ? color : vec4(0.0, 0.0, 0.0, 1.0); }\n";
+@@ -2284,7 +2285,7 @@ GPU_TEST_VERSION(gpu_gl46_flat_inputs_constant_per_primitive, 46) {
+     struct Case {
+         const char* functions;
+         const char* body;
+-        unsigned long long readOnCpu;
++        unsigned long long rotated;
+     };
+     const Case cases[] = {
+         {"", "id = material;", 0},
+@@ -2325,19 +2326,20 @@ GPU_TEST_VERSION(gpu_gl46_flat_inputs_constant_per_primitive, 46) {
+     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffers[3]);
+     glBufferData(GL_DRAW_INDIRECT_BUFFER, sizeof(command), command, GL_STATIC_DRAW);
+     const uint8_t tint[4] = {51, 102, 204, 255};
+-    auto draw = [&](GLuint program, unsigned long long readOnCpu) {
++    auto draw = [&](GLuint program, unsigned long long rotated) {
+         glUseProgram(program);
+         glUniform4f(glGetUniformLocation(program, "tint"), 0.2f, 0.4f, 0.8f, 1.0f);
+         glClearColor(0, 0, 0, 1);
+         glClear(GL_COLOR_BUFFER_BIT);
+         gpu::Counters counters;
+         glDrawArraysIndirect(GL_TRIANGLES, nullptr);
+-        CHECK_EQ(counters["indirectCpu"], readOnCpu);
+-        CHECK_EQ(counters["indirectGpu"], 1 - readOnCpu);
++        CHECK_EQ(counters["indirectCpu"], 0ull);
++        CHECK_EQ(counters["indirectGpu"], 1ull);
++        CHECK_EQ(counters["indirectGpuLastVertex"], rotated);
+         CHECK(gpu::near(gpu::readRGBA8(32, 32, 1, 1).data(), tint));
+         CHECK_GL();
+     };
+-    for (size_t i = 0; i < programs.size(); ++i) draw(programs[i], cases[i].readOnCpu);
++    for (size_t i = 0; i < programs.size(); ++i) draw(programs[i], cases[i].rotated);
+     // The draw-time half: the material attribute disabled (its current
+     // value), then per vertex.
+     glDisableVertexAttribArray(2);
+diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
+index 5bf5465..3675896 100644
+--- a/tests/gpu/surface_failure_tests.mm
++++ b/tests/gpu/surface_failure_tests.mm
+@@ -95,7 +95,7 @@ @implementation WMGLNoCommandBuffer
+     wmgl_surface* surface = nullptr;
+     bool ok = false;
+ 
+-    DoubleBufferedWindow(int samples, bool srgb) {
++    DoubleBufferedWindow(int samples, bool srgb, bool swapCopy = false) {
+         if (!gl.ok) return;
+         std::vector<wmgl_pixel_format> formats(256);
+         unsigned onscreen = 0;
+@@ -103,7 +103,7 @@ @implementation WMGLNoCommandBuffer
+         for (unsigned i = 0; i < onscreen && i < formats.size(); ++i) {
+             const auto& f = formats[i];
+             if (!f.double_buffer || std::max(1, f.samples) != samples || (f.srgb_capable != 0) != srgb ||
+-                f.red_bits != 8 || f.alpha_bits != 8 || !f.depth_bits) continue;
++                f.red_bits != 8 || f.alpha_bits != 8 || !f.depth_bits || (f.swap_copy != 0) != swapCopy) continue;
+             int error = 0;
+             const int format = static_cast<int>(i + 1);
+             context = wmgl_context_create(format, nullptr, nullptr, &error);
+@@ -167,6 +167,42 @@ void expectColor(GLenum color, uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255)
+     }
+ }
+ 
++// WGL_SWAP_COPY_ARB formats (SOLIDWORKS' RealView asks for one): after a
++// swap the front buffer holds the back buffer's image and the back buffer
++// keeps it, multisampled too; the formats follow every other window format.
++TEST(gpu_window_swap_copy_keeps_back_buffer) {
++    std::vector<wmgl_pixel_format> formats(256);
++    unsigned onscreen = 0;
++    const unsigned count = wmgl_get_pixel_formats(formats.data(), static_cast<unsigned>(formats.size()), &onscreen);
++    unsigned copies = 0, firstCopy = 0;
++    for (unsigned i = 0; i < count && i < formats.size(); ++i)
++        if (formats[i].swap_copy) {
++            CHECK(formats[i].draw_to_window && formats[i].double_buffer && i < onscreen);
++            if (!copies++) firstCopy = i;
++        }
++    CHECK(copies > 0);
++    for (unsigned i = firstCopy; i < onscreen; ++i) CHECK(formats[i].swap_copy);
++    for (const int samples : {1, 4}) {
++        DoubleBufferedWindow fx(samples, false, true);
++        CHECK(fx.ok);
++        if (!fx.ok) return;
++        chooseColor(GL_BACK);
++        glClearColor(0, 1, 0, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++        expectColor(GL_FRONT, 0, 255, 0);
++        expectColor(GL_BACK, 0, 255, 0);
++        // Drawing on the kept image changes the back buffer only.
++        glClearColor(0, 0, 1, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        expectColor(GL_FRONT, 0, 255, 0);
++        expectColor(GL_BACK, 0, 0, 255);
++        CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++        expectColor(GL_FRONT, 0, 0, 255);
++        expectColor(GL_BACK, 0, 0, 255);
++    }
++}
++
+ TEST(gpu_window_front_and_back_blends_against_each_image) {
+     DoubleBufferedWindow fx(1, false);
+     CHECK(fx.ok);
+diff --git a/vendor/SPIRV-Cross/spirv_msl.cpp b/vendor/SPIRV-Cross/spirv_msl.cpp
+index b2f0675..01db08b 100644
+--- a/vendor/SPIRV-Cross/spirv_msl.cpp
++++ b/vendor/SPIRV-Cross/spirv_msl.cpp
+@@ -14213,8 +14213,12 @@ string CompilerMSL::argument_decl(const SPIRFunction::Parameter &arg)
+ 			decl += to_expression(name_id);
+ 		}
+ 	}
+-	else if (is_array(type) && !type_is_image)
++	else if (is_array(type) && !type_is_image &&
++	         !(builtin && builtin_type == BuiltInSampleMask && get<SPIRType>(var.basetype).storage == StorageClassInput))
+ 	{
++		// (WineMetalGL: not the sample mask input, a scalar in MSL. The entry point declares
++		// `uint gl_SampleMaskIn [[sample_mask]]` and access chains drop its index, also in a
++		// function the entry point calls, such as a wrapped main; it is passed as `thread uint&`.)
+ 		// Arrays of opaque types are special cased.
+ 		if (!address_space.empty())
+ 			decl = join(address_space, " ", decl);
+@@ -14697,8 +14701,16 @@ void CompilerMSL::replace_illegal_names()
+ 		// Types too (WineMetalGL): a GLSL struct named vertex, fragment, ...
+ 		// makes Metal reject the whole MSL ("declaration of anonymous struct
+ 		// must be a definition"), unlike variable, function and member names.
++		// So does one named as a type of the metal namespace, which `using
++		// namespace metal` makes ambiguous: SOLIDWORKS's RealView shaders name
++		// an interface block `interpolant` (metal::interpolant).
++		static const unordered_set<string> msl_namespace_types = {
++			"interpolant", "array", "array_ref", "atomic", "vec", "matrix", "packed_vec", "patch_control_point",
++			"imageblock", "texture_buffer", "visible_function_table", "intersection_function_table",
++			"acceleration_structure", "intersector", "intersection_result", "ray", "mesh", "sampler",
++		};
+ 		auto &dec = meta->decoration;
+-		if (keywords.find(dec.alias) != end(keywords))
++		if (keywords.find(dec.alias) != end(keywords) || msl_namespace_types.count(dec.alias))
+ 			dec.alias += "0";
+ 
+ 		for (auto &mbr_dec : meta->members)
