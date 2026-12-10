@@ -267,13 +267,76 @@ def tree_wine(app, stock, replaced):
     return app / "MacOS/wine"
 
 
-def release_runtime(version, stock):
+RELEASE_MODULES = {"winemac.so": "winemac", "win32u.so": "win32u", "aarch64-windows/mshtml.dll": "mshtml"}
+# Copied, not linked, in a tree (ui-lab/CADNativeUI/build.py): Wine finds its modules next to
+# the real path of ntdll.so, and the loader and the bundle seal belong together.
+TREE_COPIES = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionprofile"),
+               Path("CodeResources"), Path("_CodeSignature"), WINE_MODULES)
+
+
+def release_tree(version, manifest, stock, cache):
+    """The tree of the user's signed runtime with the release's rebuilt modules, made once in `cache`.
+
+    The release package holds only the rebuilt modules (version/winemac.so, win32u.so, mshtml.dll),
+    built against the pinned runtime: every module they replace must match the manifest."""
+    replaced = {}
+    for name, key in RELEASE_MODULES.items():
+        path = WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
+        if digest(stock / path) != manifest[f"stock_{key}_sha256"]:
+            raise RuntimeError(f"The Wine runtime is not the pinned MetalSharp Wine build ({name} differs)")
+        rebuilt = version / Path(name).name
+        if digest(rebuilt) != manifest[f"{key}_sha256"]:
+            raise RuntimeError(f"{rebuilt.name} differs from the release checksum")
+        replaced[path] = rebuilt
+    key = hashlib.sha256("".join(manifest[f"{k}_sha256"] for k in RELEASE_MODULES.values()).encode()
+                         + str(stock).encode()).hexdigest()[:16]
+    tree = cache / f"wine-{key}/MetalSharp-Wine.app"
+    if tree.is_dir():
+        return tree
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".tree-", dir=cache) as temp:
+        output = Path(temp) / "MetalSharp-Wine.app/Contents"
+
+        def populate(relative):
+            (output / relative).mkdir(parents=True)
+            for item in (stock / relative).iterdir():
+                path = relative / item.name
+                dest = output / path
+                if path in TREE_COPIES:
+                    if sp.run(["/bin/cp", "-c", "-R", "-p", item, dest], stderr=sp.DEVNULL).returncode:
+                        shutil.rmtree(dest, ignore_errors=True)
+                        sp.run(["/bin/cp", "-R", "-p", item, dest], check=True)
+                elif any(leaf != path and leaf.is_relative_to(path) for leaf in (*TREE_COPIES, *replaced)):
+                    populate(path)
+                elif item.is_symlink() and not Path(item.readlink()).is_absolute():
+                    dest.symlink_to(item.readlink())
+                else:
+                    dest.symlink_to(item, target_is_directory=item.is_dir())
+
+        populate(Path("."))
+        for path, rebuilt in replaced.items():
+            (output / path).unlink()
+            shutil.copy2(rebuilt, output / path)
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        (Path(temp) / "MetalSharp-Wine.app").rename(tree)
+    return tree
+
+
+def release_runtime(version, stock, cache=None):
     """CADNativeUI release (ui-lab/CADNativeUI/build_release.py): one tree with winemac.so,
-    win32u.so and mshtml.dll rebuilt, and the guest bridge for the macOS menu bar and Finder panels."""
+    win32u.so and mshtml.dll rebuilt, and the guest bridge for the macOS menu bar and Finder panels.
+
+    A laboratory version directory holds the tree; a release package holds the modules, and the
+    tree is made from the user's runtime in `cache`."""
     version = version.resolve(strict=True)
     manifest = json.loads((version / "runtime-manifest.json").read_text())
-    app = version / "MetalSharp-Wine.app/Contents"
-    modules = {"winemac.so": "winemac", "win32u.so": "win32u", "aarch64-windows/mshtml.dll": "mshtml"}
+    if (version / "MetalSharp-Wine.app").is_dir():
+        app = version / "MetalSharp-Wine.app/Contents"
+    elif cache is not None:
+        app = release_tree(version, manifest, stock, cache) / "Contents"
+    else:
+        raise RuntimeError("The release package needs runtime_cache in the config")
+    modules = RELEASE_MODULES
     for name, key in modules.items():
         path = WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
         if (digest(stock / path) != manifest[f"stock_{key}_sha256"]
@@ -310,6 +373,44 @@ def registry_defaults(path):
 
 GRAPHICS_OPTIONS = r"HKCU\Software\SolidWorks\SOLIDWORKS 2025\graphics\options"
 FORCE_RENDER_SYSTEM = "Force RenderSystem"
+SW_KEY = "HKEY_CURRENT_USER\\Software\\SolidWorks\\SOLIDWORKS 2025\\"
+# Graphics presets of the Mac launcher: SOLIDWORKS's own options (Tools > Options > Display),
+# written before the session; the user can still change them in SOLIDWORKS.
+#   maximum: GL4 render system, RealView for every opened document (the bridge turns it on, a view
+#            setting that does not modify the document), shadows, ambient occlusion, anti-aliased
+#            edges.  Measured on MyCNC (733 parts, M4, 1800x943 view): 26.4 FPS mouse rotation.
+#   balanced: GL4 render system, shadows, anti-aliased edges; RealView as each document has it.
+#   compatible: SOLIDWORKS's legacy OpenGL path, options unchanged.
+# Every preset turns full-scene anti-aliasing off: with it on, SOLIDWORKS asks WGL for an 8x multisample
+# visual for each new document view; Apple GPUs have 4x, no visual matches and that view stays black.
+# Anti-aliased edges give the smooth silhouettes instead.
+GRAPHICS_PRESETS = {
+    "maximum": {"General": {"Display Shadows In Shaded Mode": 1, "Display Ambient Occlusion Shadows": 1},
+                "Edges": {"Show Fullscene Anti Alias": 0, "Show Anti Alias Shaded Edges": 1}},
+    "balanced": {"General": {"Display Shadows In Shaded Mode": 1, "Display Ambient Occlusion Shadows": 0},
+                 "Edges": {"Show Fullscene Anti Alias": 0, "Show Anti Alias Shaded Edges": 1}},
+    "compatible": {"Edges": {"Show Fullscene Anti Alias": 0}},
+}
+# SOLIDWORKS picks its interface language from the Windows display language among the installed
+# lang folders, and Wine takes that from the locale.  english also clears "Use English language".
+SW_LOCALES = {
+    "english": "en_US", "russian": "ru_RU", "chinese-simplified": "zh_CN", "chinese": "zh_TW",
+    "german": "de_DE", "french": "fr_FR", "italian": "it_IT", "japanese": "ja_JP", "korean": "ko_KR",
+    "spanish": "es_ES", "portuguese-brazilian": "pt_BR", "polish": "pl_PL", "czech": "cs_CZ",
+    "turkish": "tr_TR",
+}
+
+
+def graphics_lines(preset):
+    lines = []
+    for key, values in GRAPHICS_PRESETS[preset].items():
+        lines += [f"[{SW_KEY}{key}]", *(f'"{name}"=dword:{value:08x}' for name, value in values.items()), ""]
+    return lines
+
+
+def language_lines():
+    """A language other than English needs "Use English language" off."""
+    return [f"[{SW_KEY}General]", '"Use English language"=dword:00000000', ""]
 
 
 @contextmanager
@@ -470,8 +571,16 @@ def main():
                         help="WINEMETALGL_LOG levels for the session, such as wine:3,driver:2 (diagnostics)")
     parser.add_argument("--gl-env", metavar="NAME=VALUE", action="append", default=[],
                         help="Extra WINEMETALGL_* or CADMETALGL_* variable for the session (diagnostics)")
+    parser.add_argument("--graphics", choices=sorted(GRAPHICS_PRESETS),
+                        help="Graphics preset of the Mac launcher (implies --render-system unless compatible)")
+    parser.add_argument("--sw-language", metavar="NAME",
+                        help="SOLIDWORKS interface language: an installed lang folder such as english or russian")
+    parser.add_argument("--open-in-running", action="store_true",
+                        help="Hand the models to the SOLIDWORKS session already running in this prefix")
     parser.add_argument("models", nargs="*")
     args = parser.parse_args()
+    if args.graphics and args.graphics != "compatible":
+        args.render_system = True
     cfg = json.loads(args.config.read_text())
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         raise RuntimeError("Run using native Apple Silicon Python 3.11+")
@@ -524,8 +633,12 @@ def main():
             mode += ", SOLIDWORKS compatibility win32u"
         print(f"CADNativeUI launcher: {mode}", flush=True)
     bridge = None
+    if args.sw_language and (args.sw_language not in SW_LOCALES or not (
+            exe.parent / "lang" / args.sw_language).is_dir()):
+        parser.error(f"SOLIDWORKS has no installed {args.sw_language!r} interface language")
     if release:
-        wine, bridge = release_runtime(Path(release).expanduser(), runtime)
+        cache = Path(cfg["runtime_cache"]).expanduser() if cfg.get("runtime_cache") else None
+        wine, bridge = release_runtime(Path(release).expanduser(), runtime, cache)
         print("CADNativeUI release: macOS menu bar, Finder panels, partial flush, PropertyManager fixes",
               flush=True)
     for path in (wine, server):
@@ -565,6 +678,18 @@ def main():
         # Only pass already accessible Windows paths; do not expose the whole Mac as Z:.
         if any(not re.match(r"^[A-Za-z]:\\", item) for item in args.models):
             raise RuntimeError("Supply Windows drive paths already mapped in your FEX prefix")
+    if args.open_in_running:
+        # The session's bridge serves the request (cadnativeui_bridge.c, --open); the bridge copy
+        # it runs from is in its own temporary folder on C:.
+        if not (release and args.models):
+            parser.error("--open-in-running takes the models of a CADNativeUI release session")
+        expected = digest(bridge)
+        running = [item for item in prefix.glob("drive_c/CADNativeUI-*/" + bridge.name) if digest(item) == expected]
+        if not running:
+            raise RuntimeError("No SOLIDWORKS session is running in this prefix")
+        guest = fr"C:\{running[0].parent.name}\{bridge.name}"
+        return sp.run([wine, guest, "--open", *args.models], env=env, cwd=prefix / "drive_c",
+                      stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=120).returncode
     with ExitStack() as stack:
         stack.enter_context(lock(lock_path))
         require_no_interrupted_profile(prefix / "drive_c")
@@ -593,6 +718,11 @@ def main():
             stack.enter_context(mac_document_associations(reg, prefix))
         if args.render_system and not args.check_profile:
             stack.enter_context(render_system(reg))
+        preferences = graphics_lines(args.graphics) if args.graphics else []
+        if args.sw_language and args.sw_language != "english":
+            preferences += language_lines()
+        if preferences and not args.check_profile:
+            reg.import_lines(preferences, prefix / "drive_c")
         if args.taskpane_candidate or args.taskpane_gecko:
             stack.enter_context(temporary_bundled_gecko(reg, runtime, prefix / "drive_c"))
         if not (args.initialize_adapter or native_ui):
@@ -609,6 +739,11 @@ def main():
                 if release:
                     process_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_SW_COMPAT="1",
                                        CADNATIVEUI_NATIVE_MENU="1", CADNATIVEUI_MAC_KEYS="1")
+                if args.graphics == "maximum":
+                    process_env["CADNATIVEUI_REALVIEW"] = "1"
+                if args.sw_language:
+                    locale = SW_LOCALES[args.sw_language] + ".UTF-8"
+                    process_env.update(LANG=locale, LC_ALL=locale)
                 if cfg.get("shutdown_helper"):
                     helper = Path(cfg["shutdown_helper"]).expanduser().resolve(strict=True)
                     if digest(helper) != cfg["shutdown_helper_sha256"]:

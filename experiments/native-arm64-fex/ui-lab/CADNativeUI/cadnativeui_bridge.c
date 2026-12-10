@@ -2,8 +2,11 @@
  * CADNativeUI bridge: the guest half of the SOLIDWORKS menus in the macOS menu bar.
  *
  *   cadnativeui_bridge.exe
+ *   cadnativeui_bridge.exe --open PATH...
  *
  * Started by the launcher next to SLDWORKS.exe; exits when SOLIDWORKS exits.
+ * With --open it only hands PATH... to the bridge of the running session and
+ * exits: the Mac launcher uses it when Finder opens documents while SOLIDWORKS runs.
  *
  * - SOLIDWORKS keeps its menu off the frame window (GetMenu is 0) and draws its
  *   own bar.  This asks IFrame::GetMenu for the current handle (it changes with
@@ -21,6 +24,9 @@
  *   window "CADNativeUI.Bridge": open, save as / export, Pack and Go.  They run
  *   through the SOLIDWORKS API as in tools/solidworks-v3-file-bridge.c, outside
  *   SOLIDWORKS's own message handling.
+ * - With CADNATIVEUI_REALVIEW=1 (the launcher's Maximum graphics) a document that
+ *   the frame shows for the first time gets RealView, a view setting that does not
+ *   modify the document.
  *
  * Built with x86_64-w64-mingw32-gcc -municode (see build_bridge in build.py).
  */
@@ -48,6 +54,7 @@ static HWND frame_hwnd;
 static LONG published_menu = -1;
 static WCHAR frame_title[512];
 static int menu_ticks = 5, idle_ticks;
+static BOOL realview;
 
 struct request
 {
@@ -302,6 +309,7 @@ static void open_paths(WCHAR *text)
                 VARIANT args[] = {output_integer(&activation), integer(0), flag(FALSE), title};
                 invoke(app, L"ActivateDoc3", DISPATCH_METHOD, args, 4, &activated);
                 VariantClear(&activated);
+                if (frame_hwnd && IsWindow(frame_hwnd)) SetForegroundWindow(frame_hwnd);
             }
             VariantClear(&title);
         }
@@ -438,6 +446,35 @@ static void handle_request(struct request *request)
     }
 }
 
+/* RealView for the document the frame now shows, once per frame title: a document the user
+ * turned it off in keeps that while it stays open. */
+static void show_realview(const WCHAR *title)
+{
+    static WCHAR seen[32][ARRAYSIZE(frame_title)];
+    static unsigned int count;
+    IDispatch *doc;
+    VARIANT extension, current, on, done;
+    unsigned int i;
+
+    for (i = 0; i < count && i < ARRAYSIZE(seen); i++)
+        if (!wcscmp(seen[i], title)) return;
+    if (!(doc = active_document())) return;
+    wcscpy(seen[count++ % ARRAYSIZE(seen)], title);
+    VariantInit(&current);
+    if (SUCCEEDED(invoke(doc, L"Extension", DISPATCH_PROPERTYGET | DISPATCH_METHOD, NULL, 0, &extension)) &&
+        V_VT(&extension) == VT_DISPATCH && V_DISPATCH(&extension) &&
+        SUCCEEDED(invoke(V_DISPATCH(&extension), L"ViewDisplayRealView", DISPATCH_PROPERTYGET, NULL, 0, &current)) &&
+        V_VT(&current) == VT_BOOL && !V_BOOL(&current))
+    {
+        on = flag(TRUE);
+        invoke(V_DISPATCH(&extension), L"ViewDisplayRealView", DISPATCH_PROPERTYPUT, &on, 1, &done);
+        VariantClear(&done);
+    }
+    VariantClear(&current);
+    VariantClear(&extension);
+    IDispatch_Release(doc);
+}
+
 /* Name the current menu on the frame; FALSE once SOLIDWORKS is gone. */
 static BOOL publish_menu(void)
 {
@@ -457,6 +494,7 @@ static BOOL publish_menu(void)
     {
         wcscpy(frame_title, title);
         menu_ticks = MENU_TICKS;
+        if (realview && title[0]) show_realview(title);
     }
     if (menu_ticks > 0)
         menu_ticks--;
@@ -522,12 +560,43 @@ static BOOL attach_solidworks(void)
     return TRUE;
 }
 
-int wmain(void)
+/* --open PATH...: WM_COPYDATA to the running session's bridge window. */
+static int forward_open(int argc, WCHAR **argv)
+{
+    HWND bridge = FindWindowExW(HWND_MESSAGE, NULL, L"CADNativeUI.Bridge", NULL);
+    COPYDATASTRUCT data;
+    DWORD_PTR accepted = 0;
+    size_t chars = 0;
+    WCHAR *text;
+    int i;
+
+    if (!bridge) return 5;
+    for (i = 2; i < argc; i++) chars += wcslen(argv[i]) + 1;
+    if (chars < 2 || chars > 32768 || !(text = malloc(chars * sizeof(WCHAR)))) return 2;
+    text[0] = 0;
+    for (i = 2; i < argc; i++)
+    {
+        if (i > 2) wcscat(text, L"\n");
+        wcscat(text, argv[i]);
+    }
+    data.dwData = REQUEST_OPEN;
+    data.cbData = (DWORD)(wcslen(text) * sizeof(WCHAR));
+    data.lpData = text;
+    if (!SendMessageTimeoutW(bridge, WM_COPYDATA, 0, (LPARAM)&data, SMTO_ABORTIFHUNG, 10000, &accepted))
+        accepted = 0;
+    free(text);
+    return accepted ? 0 : 6;
+}
+
+int wmain(int argc, WCHAR **argv)
 {
     WNDCLASSW cls = {0};
+    const WCHAR *graphics = _wgetenv(L"CADNATIVEUI_REALVIEW");
     HWND window;
     MSG msg;
 
+    if (argc > 2 && !wcscmp(argv[1], L"--open")) return forward_open(argc, argv);
+    realview = graphics && !wcscmp(graphics, L"1");
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 2;
     if (!attach_solidworks())
     {

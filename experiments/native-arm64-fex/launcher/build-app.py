@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Build "SOLIDWORKS 2025.app": the Mac launcher with its engine and Finder integration.
+
+    build-app.py OUTPUT.app --overlay DIR --compat DIR --cadnativeui DIR [--version X.Y.Z]
+
+- Contents/MacOS/SOLIDWORKS: the SwiftUI launcher (Sources/), arm64, macOS 14+.
+- Contents/PlugIns: Quick Look thumbnail and preview extensions (tools/solidworks-quicklook).
+- Contents/Resources/engine: launch.py, the CADMetalGL overlay, the Wine compatibility DLLs and the
+  CADNativeUI modules with the guest bridge. No SOLIDWORKS, Wine runtime or Windows files.
+- Info.plist: SOLIDWORKS document types (imported com.solidworks.* declarations) with this app as
+  their owner, and exchange formats it can import as an alternate.
+
+--overlay is a CADMetalGL overlay (six files and manifest.json, build-overlay.py); --compat holds
+wbemprox.dll, msvcp140_atomic_wait.dll, WpfShutdownProfiler.dll and checksums.json; --cadnativeui
+is a CADNativeUI version directory (ui-lab/CADNativeUI/build_release.py) whose rebuilt modules are
+taken, with the bridge compiled here from cadnativeui_bridge.c.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess as sp
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+FEX = HERE.parent
+REPO = FEX.parent.parent
+BUNDLE_ID = "org.swv3.arm64-fex"
+DOCUMENTS = {
+    "sldprt": "SOLIDWORKS Part", "sldasm": "SOLIDWORKS Assembly", "slddrw": "SOLIDWORKS Drawing",
+    "prtdot": "SOLIDWORKS Part Template", "asmdot": "SOLIDWORKS Assembly Template",
+    "drwdot": "SOLIDWORKS Drawing Template", "sldlfp": "SOLIDWORKS Library Feature Part",
+    "sldftp": "SOLIDWORKS Forming Tool", "sldblk": "SOLIDWORKS Block", "slddrt": "SOLIDWORKS Sheet Format",
+}
+# Formats SOLIDWORKS imports; offered in Open With, not claimed.
+EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com.solidworks.parasolid": ["x_t", "x_b"],
+            "public.standard-tesselated-geometry-format": ["stl"], "com.autodesk.dxf": ["dxf"],
+            "com.autodesk.dwg": ["dwg"]}
+LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def info_plist(version):
+    imported = [{
+        "UTTypeIdentifier": f"com.solidworks.{ext}",
+        "UTTypeDescription": name,
+        "UTTypeConformsTo": ["public.data", "public.content", "public.3d-content"],
+        "UTTypeTagSpecification": {"public.filename-extension": [ext, ext.upper()]},
+    } for ext, name in DOCUMENTS.items()]
+    imported += [{
+        "UTTypeIdentifier": "com.solidworks.parasolid", "UTTypeDescription": "Parasolid",
+        "UTTypeConformsTo": ["public.data", "public.3d-content"],
+        "UTTypeTagSpecification": {"public.filename-extension": EXCHANGE["com.solidworks.parasolid"]},
+    }]
+    owned = [f"com.solidworks.{ext}" for ext in DOCUMENTS]
+    owned += [f"com.shapr3d.solidworks.{ext}" for ext in ("sldprt", "sldasm", "slddrw")]
+    return {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleLocalizations": LANGUAGES,
+        "CFBundleDisplayName": "SOLIDWORKS 2025",
+        "CFBundleName": "SOLIDWORKS 2025",
+        "CFBundleExecutable": "SOLIDWORKS",
+        "CFBundleIconFile": "SOLIDWORKS.icns",
+        "CFBundleIdentifier": BUNDLE_ID,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version.replace(".", ""),
+        "LSApplicationCategoryType": "public.app-category.graphics-design",
+        "LSMinimumSystemVersion": "14.0",
+        "LSArchitecturePriority": ["arm64"],
+        "NSHighResolutionCapable": True,
+        "NSSupportsAutomaticTermination": False,
+        "NSHumanReadableCopyright": "Independent compatibility launcher, MIT licensed. SOLIDWORKS is a trademark of Dassault Systèmes.",
+        "CFBundleDocumentTypes": [
+            {"CFBundleTypeName": "SOLIDWORKS Document", "CFBundleTypeRole": "Editor",
+             "LSHandlerRank": "Owner", "LSItemContentTypes": owned, "CFBundleTypeIconSystemGenerated": 1},
+            {"CFBundleTypeName": "CAD Exchange Format", "CFBundleTypeRole": "Viewer",
+             "LSHandlerRank": "Alternate", "LSItemContentTypes": list(EXCHANGE)},
+        ],
+        "UTImportedTypeDeclarations": imported,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--overlay", type=Path, required=True)
+    parser.add_argument("--compat", type=Path, required=True)
+    parser.add_argument("--cadnativeui", type=Path, required=True)
+    parser.add_argument("--version", default="0.6.0")
+    parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
+    args = parser.parse_args()
+    output = args.output.absolute()
+    if output.suffix != ".app" or output.exists():
+        parser.error("Give a new .app path")
+
+    with tempfile.TemporaryDirectory(prefix=".swlauncher-", dir=output.parent) as temp:
+        app = Path(temp) / output.name
+        contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        resources = contents / "Resources"
+        engine = resources / "engine"
+        engine.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(args.version)))
+        (contents / "PkgInfo").write_text("APPL????")
+
+        sp.run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-swift-version", "5",
+                "-target", "arm64-apple-macos14.0", *sorted((HERE / "Sources").glob("*.swift")),
+                "-o", contents / "MacOS/SOLIDWORKS"], check=True)
+        sp.run(["bash", REPO / "tools/solidworks-macos/build-icon.sh", resources / "SOLIDWORKS.icns"], check=True)
+
+        plugins = Path(temp) / "plugins"
+        sp.run(["bash", REPO / "tools/solidworks-quicklook/build.sh", plugins, BUNDLE_ID], check=True)
+        (contents / "PlugIns").mkdir()
+        for name in ("SOLIDWORKSThumbnail.appex", "SOLIDWORKSPreview.appex"):
+            shutil.copytree(plugins / name, contents / "PlugIns" / name, symlinks=True)
+
+        shutil.copy2(FEX / "launch.py", engine / "launch.py")
+        overlay = json.loads((args.overlay / "manifest.json").read_text())
+        for name, expected in overlay.items():
+            if digest(args.overlay / name) != expected:
+                raise RuntimeError(f"Overlay file {name} differs from its manifest")
+            (engine / "overlay" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(args.overlay / name, engine / "overlay" / name)
+        shutil.copy2(args.overlay / "manifest.json", engine / "overlay/manifest.json")
+
+        sums = json.loads((args.compat / "checksums.json").read_text())
+        (engine / "compat").mkdir()
+        for name in ("wbemprox.dll", "msvcp140_atomic_wait.dll", "WpfShutdownProfiler.dll"):
+            if digest(args.compat / name) != sums[name]:
+                raise RuntimeError(f"{name} differs from checksums.json")
+            shutil.copy2(args.compat / name, engine / "compat" / name)
+        shutil.copy2(args.compat / "checksums.json", engine / "compat/checksums.json")
+
+        source = args.cadnativeui.resolve(strict=True)
+        manifest = json.loads((source / "runtime-manifest.json").read_text())
+        tree = source / "MetalSharp-Wine.app/Contents/lib/wine"
+        native = engine / "cadnativeui"
+        native.mkdir()
+        for relative, key in (("aarch64-unix/winemac.so", "winemac"), ("aarch64-unix/win32u.so", "win32u"),
+                              ("aarch64-windows/mshtml.dll", "mshtml")):
+            module = tree / relative
+            if digest(module) != manifest[f"{key}_sha256"]:
+                raise RuntimeError(f"{relative} differs from the CADNativeUI manifest")
+            shutil.copy2(module, native / module.name)
+        bridge = native / "cadnativeui_bridge.exe"
+        sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-s",
+                FEX / "ui-lab/CADNativeUI/cadnativeui_bridge.c", "-o", bridge,
+                "-lole32", "-loleaut32", "-luser32", "-lshell32", "-luuid"], check=True)
+        manifest["bridge_sha256"] = digest(bridge)
+        manifest["layout"] = ("rebuilt winemac.so, win32u.so and mshtml.dll of the pinned MetalSharp Wine; "
+                              "launch.py makes the runtime tree from the user's signed runtime")
+        manifest.pop("entry", None)
+        (native / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+        licenses = resources / "licenses"
+        shutil.copytree(FEX / "licenses", licenses)
+        shutil.copy2(REPO / "LICENSE", licenses / "MIT-LICENSE.txt")
+        (resources / "NOTICE.txt").write_text(
+            "SOLIDWORKS 2025 for Apple Silicon - launcher and compatibility engine.\n\n"
+            "Contains no SOLIDWORKS, Dassault Systemes, Microsoft or Wine runtime files.\n"
+            "engine/cadnativeui: Wine modules (LGPL-2.1) rebuilt from MetalSharp Wine "
+            f"{manifest['wine_revision']} with the patches in experiments/native-arm64-fex/ui-lab/CADNativeUI.\n"
+            "engine/overlay: CADMetalGL, built from WineMetalGL (LGPL-3.0/GPL-3.0) with "
+            "experiments/native-arm64-fex/patches.\n"
+            "engine/compat: Wine builds of wbemprox and msvcp140_atomic_wait (LGPL-2.1) and the WPF shutdown "
+            "helper (GCC Runtime Library Exception).\n"
+            "Source: https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon\n")
+
+        sp.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+        sp.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
+        app.rename(output)
+    print(output)
+
+
+if __name__ == "__main__":
+    main()
