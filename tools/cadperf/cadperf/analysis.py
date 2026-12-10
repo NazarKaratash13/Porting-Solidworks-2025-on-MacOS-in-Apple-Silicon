@@ -14,6 +14,9 @@ FEX_ROW = re.compile(r"^(?:0x)?([0-9a-f]+)\s+([0-9a-f]+)\s+(.+)$", re.I)
 FEX_DLL = re.compile(r"^(.+)\+0x([0-9a-f]+)\s+\(0x[0-9a-f]+\)$", re.I)
 FEX_RIP = re.compile(r"^JIT_0x([0-9a-f]+)_0x[0-9a-f]+$", re.I)
 MODULE = re.compile(r"\(in ([^)]+)\)")
+CPU_METRIC = re.compile(
+    r"^\s*\d+:\d+\s+[├└]─\s+(.*?)\s{2,}([0-9,]+|n/a)\s+([-0-9.,]+%|n/a)\s*$"
+)
 FRAME = re.compile(r"winemetalgl:stats: frame (\d+) ([\d.]+) ms(.*)")
 TRANSIENT = re.compile(r"winemetalgl:transient: frame (\d+) ([\d.]+) KiB(.*)")
 INDEX_COPY = re.compile(r"copied (\d+) of \d+ indices \((\d+) KiB in all\)")
@@ -35,6 +38,28 @@ FIELDS = {
 }
 FIELDS = {name: re.compile(pattern) for name, pattern in FIELDS.items()}
 WAIT = re.compile(r"mach_msg|__psynch_|__ulock_wait|semaphore_wait|kevent|__workq_kernreturn|__wait4|__select|^read(?: \(|$)", re.I)
+
+
+def cpu_counter_summary(path: Path) -> dict:
+    metrics = {}
+    unavailable = []
+    with path.open(errors="replace") as stream:
+        for line in stream:
+            match = CPU_METRIC.match(line)
+            if not match:
+                continue
+            name, total_text, rate_text = match.groups()
+            total = int(total_text.replace(",", "")) if total_text != "n/a" else None
+            rate = float(rate_text[:-1].replace(",", "")) if rate_text != "n/a" else None
+            if rate is not None and not 0 <= rate <= 100:
+                rate = None
+            if total is None and rate is None:
+                unavailable.append(name)
+            else:
+                metrics[name] = {"total": total, "average_percent": rate}
+    if not metrics and not unavailable:
+        raise ValueError(f"No CPU Counters metrics in {path}")
+    return {"metrics": metrics, "unavailable": unavailable}
 
 
 def leaf_samples(sample: Path) -> Counter:
