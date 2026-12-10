@@ -523,7 +523,11 @@ static LRESULT CALLBACK bridge_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
         memcpy(request->text, data->lpData, chars * sizeof(WCHAR));
         request->text[chars] = 0;
         /* Answer at once: SOLIDWORKS's thread waits for this reply. */
-        PostMessageW(hwnd, WM_BRIDGE_REQUEST, 0, (LPARAM)request);
+        if (!PostMessageW(hwnd, WM_BRIDGE_REQUEST, 0, (LPARAM)request))
+        {
+            free(request);
+            return FALSE;
+        }
         return TRUE;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);

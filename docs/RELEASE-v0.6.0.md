@@ -6,7 +6,7 @@
 
 v0.6.0 turns the ARM64/FEX + CADMetalGL lab build into a Mac app you install into Applications. One release covers the full product: graphics, CAD workflows, Finder integration and the launcher.
 
-## 19× faster, with more on screen
+## MyCNC rotation with RealView
 
 The benchmark assembly is MyCNC, 733 components with full detail. The test rotates it with the middle mouse button, sent straight to the SOLIDWORKS view window. Frame times come from the CADMetalGL frame log.
 
@@ -15,7 +15,7 @@ The benchmark assembly is MyCNC, 733 components with full detail. The test rotat
 | v0.4.0 | Shaded with edges, shadows, ambient occlusion. RealView unavailable. | **1.4** |
 | v0.6.0 | **RealView** materials and floor reflections, shadows, ambient occlusion, anti-aliased edges | **26.4** |
 
-The v0.6.0 run was a 1800×943 view on an Apple M4 with 16 GB. Frames took 37.9 ms (median) and 39.9 ms (90th percentile). The GPU was busy for 33.1 ms of each frame. RealView wasn't possible in v0.4.0, so v0.6.0 now renders more and still runs about 19 times faster.
+The v0.6.0 run was a 1800×943 view on an Apple M4 with 16 GB. Frames took 37.9 ms (median) and 39.9 ms (90th percentile). The GPU was busy for 33.1 ms of each frame. The roughly 19× ratio applies to these two configurations. The [v0.4.0 release](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.4.0) reported 11.43 visible FPS in a separate Retina test with a different input schedule and frame counting method.
 
 What changed under the hood:
 
@@ -68,11 +68,12 @@ macOS integration
 ## Install
 
 1. Download `SOLIDWORKS-2025-AppleSilicon-v0.6.0.dmg` and drag **SOLIDWORKS 2025** to Applications.
-2. The app has an ad-hoc signature. The first time, Control-click it and choose **Open**.
-3. In the launcher, choose the MetalSharp Wine runtime and the Wine prefix where your licensed SOLIDWORKS 2025 SP5 is installed, then press **Launch SOLIDWORKS**.
-4. macOS asks once whether the app may read your Documents folder, if the prefix is there. It also asks whether SOLIDWORKS files should open in SOLIDWORKS 2025. Answer yes to both.
+2. Install native **arm64 Python 3.11 or later** before launching. Use Homebrew or the macOS universal2 installer from [python.org](https://www.python.org/downloads/macos/). Follow the [current setup guide](../README.md#get-started) to verify the interpreter.
+3. If macOS blocks the ad-hoc-signed download, verify it is from this release. After the first launch attempt, use **System Settings → Privacy & Security → Open Anyway**. [Apple’s instructions](https://support.apple.com/en-us/102445)
+4. In the launcher, select [MetalSharp Wine v11.0](../experiments/native-arm64-fex/runtime.lock.json) and a dedicated native FEX prefix with licensed SOLIDWORKS 2025 SP5, then press **Launch SOLIDWORKS**.
+5. Grant access to Documents if your prefix is there. Confirm the file association if you want Finder to open SOLIDWORKS documents in this launcher.
 
-You need an Apple Silicon Mac and macOS 14 or later. The pinned runtime is [MetalSharp Wine v11.0](../experiments/native-arm64-fex/runtime.lock.json), and SOLIDWORKS 2025 SP5 must be installed in a native FEX prefix with your own license. The app contains no SOLIDWORKS files, licenses, Wine runtime or Windows components.
+The launcher requires an Apple Silicon Mac and macOS 14 or later. The download includes the launcher, graphics overlay, compatibility modules and Finder extensions. Obtain SOLIDWORKS and its license separately.
 
 ## Known limitations
 

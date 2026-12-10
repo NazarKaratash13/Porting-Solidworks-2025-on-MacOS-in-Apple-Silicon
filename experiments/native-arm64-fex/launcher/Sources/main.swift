@@ -45,10 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.setActivationPolicy(.accessory)
         }
         engine.onEnded = { [weak self] success in
-            if success {
-                NSApp.terminate(nil)
-            } else {
-                NSApp.setActivationPolicy(.regular)
+            NSApp.setActivationPolicy(.regular)
+            if !success {
                 self?.window.makeKeyAndOrderFront(nil)
                 NSApp.activate()
             }
@@ -58,8 +56,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { self?.buildMenu() }
         }
         // A session left by an earlier launcher keeps running: show it rather than start another.
-        if Engine.solidworksWindowOwner() != nil, engine.state == .ready { engine.state = .running }
-        engine.configureFinderOnFirstRun()
+        engine.resumeSession()
+        if !CommandLine.arguments.contains("--no-finder-registration") {
+            engine.configureFinderOnFirstRun()
+        }
         launched = true
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -81,22 +81,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if engine.state == .running {
-            engine.showSolidworks()
-        } else {
-            window.makeKeyAndOrderFront(nil)
-        }
+        NSApp.setActivationPolicy(.regular)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
         return false
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !engine.isBusy
+        !engine.isBusy && !engine.installingUpdate
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if engine.isBusy {
+        if engine.isBusy || engine.installingUpdate {
             // The session continues; the launcher stays for documents opened in Finder.
             window.orderOut(nil)
+            if engine.isBusy { NSApp.setActivationPolicy(.accessory) }
             return false
         }
         return true

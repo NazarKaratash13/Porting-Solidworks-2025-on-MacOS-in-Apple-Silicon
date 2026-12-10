@@ -47,7 +47,8 @@ def main():
         resources = app / "Contents/Resources"
         macos.mkdir(parents=True)
         resources.mkdir()
-        shutil.copyfile(source, resources / source.name)
+        for script_file in (source, source.with_name("launcher_runtime.py")):
+            shutil.copyfile(script_file, resources / script_file.name)
         contents = app / "Contents"
         script = "#!/bin/sh\nset -eu\numask 077\n"
         script += log_assignment + "\n"

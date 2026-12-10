@@ -14,6 +14,7 @@ import signal
 import subprocess as sp
 import tempfile
 
+
 ROOT_KEY = r"HKCU\Software\SolidWorks\AllowList"
 CURRENT = ROOT_KEY + r"\Current"
 VENDOR = ROOT_KEY + r"\WineMetalGL"
@@ -139,15 +140,20 @@ class Registry:
             file.flush()
             self.run("import", "C:\\" + Path(file.name).name)
 
-    def value(self, key, name, missing=False):
+    def entry(self, key, name, missing=False):
         data = self.run("query", key, "/v", name, missing=missing)
         if data is None:
             return None
-        m = re.search(rf"^\s*{re.escape(name)}\s+REG_(SZ|DWORD)\s+(.*?)\s*$",
-                      data, re.I | re.M)
-        if not m:
+        match = re.search(rf"^[ \t]*{re.escape(name)}[ \t]+(REG_(?:SZ|DWORD|MULTI_SZ))[ \t]*(.*?)\r?$",
+                          data, re.I | re.M)
+        if not match:
             raise RuntimeError(f"Registry value too complex: {name}")
-        return m.group(2)
+        kind, value = match.groups()
+        return kind.upper(), value
+
+    def value(self, key, name, missing=False):
+        entry = self.entry(key, name, missing=missing)
+        return entry[1] if entry else None
 
 
 @contextmanager
@@ -392,7 +398,7 @@ GRAPHICS_PRESETS = {
     "compatible": {"Edges": {"Show Fullscene Anti Alias": 0}},
 }
 # SOLIDWORKS picks its interface language from the Windows display language among the installed
-# lang folders, and Wine takes that from the locale.  english also clears "Use English language".
+# lang folders, and Wine takes that from the locale.
 SW_LOCALES = {
     "english": "en_US", "russian": "ru_RU", "chinese-simplified": "zh_CN", "chinese": "zh_TW",
     "german": "de_DE", "french": "fr_FR", "italian": "it_IT", "japanese": "ja_JP", "korean": "ko_KR",
@@ -401,16 +407,23 @@ SW_LOCALES = {
 }
 
 
+def select_language(preferred, installed):
+    by_code = {locale.split("_")[0]: name for name, locale in SW_LOCALES.items()}
+    for tag in preferred:
+        parts = tag.lower().replace("_", "-").split("-")
+        name = by_code.get(parts[0])
+        if parts[0] == "zh":
+            name = "chinese" if set(parts[1:]) & {"hant", "tw", "hk", "mo"} else "chinese-simplified"
+        if name in installed:
+            return name
+    return "english" if "english" in installed else None
+
+
 def graphics_lines(preset):
     lines = []
     for key, values in GRAPHICS_PRESETS[preset].items():
         lines += [f"[{SW_KEY}{key}]", *(f'"{name}"=dword:{value:08x}' for name, value in values.items()), ""]
     return lines
-
-
-def language_lines():
-    """A language other than English needs "Use English language" off."""
-    return [f"[{SW_KEY}General]", '"Use English language"=dword:00000000', ""]
 
 
 @contextmanager
@@ -544,6 +557,9 @@ def temporary_bundled_gecko(reg, runtime, drive):
 
 
 def main():
+    from launcher_runtime import (apply_locale, DESKTOP_KEY, ENGLISH_MENUS, LANGUAGE_KEY, publish_session,
+                                  record_usage, session_bridge, temporary_registry_value, UI_LANGUAGES)
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="Local JSON; do not commit it")
     mode = parser.add_mutually_exclusive_group()
@@ -573,8 +589,11 @@ def main():
                         help="Extra WINEMETALGL_* or CADMETALGL_* variable for the session (diagnostics)")
     parser.add_argument("--graphics", choices=sorted(GRAPHICS_PRESETS),
                         help="Graphics preset of the Mac launcher (implies --render-system unless compatible)")
-    parser.add_argument("--sw-language", metavar="NAME",
-                        help="SOLIDWORKS interface language: an installed lang folder such as english or russian")
+    language = parser.add_mutually_exclusive_group()
+    language.add_argument("--sw-language", metavar="NAME",
+                          help="SOLIDWORKS interface language: an installed lang folder such as english or russian")
+    language.add_argument("--preferred-languages", metavar="TAGS",
+                          help="Ordered macOS language tags, separated by commas")
     parser.add_argument("--open-in-running", action="store_true",
                         help="Hand the models to the SOLIDWORKS session already running in this prefix")
     parser.add_argument("models", nargs="*")
@@ -633,9 +652,14 @@ def main():
             mode += ", SOLIDWORKS compatibility win32u"
         print(f"CADNativeUI launcher: {mode}", flush=True)
     bridge = None
+    if args.preferred_languages:
+        installed = {name for name in SW_LOCALES if (exe.parent / "lang" / name).is_dir()}
+        args.sw_language = select_language(args.preferred_languages.split(","), installed)
     if args.sw_language and (args.sw_language not in SW_LOCALES or not (
             exe.parent / "lang" / args.sw_language).is_dir()):
         parser.error(f"SOLIDWORKS has no installed {args.sw_language!r} interface language")
+    if args.open_in_running and not (release and args.models):
+        parser.error("--open-in-running takes the models of a CADNativeUI release session")
     if release:
         cache = Path(cfg["runtime_cache"]).expanduser() if cfg.get("runtime_cache") else None
         wine, bridge = release_runtime(Path(release).expanduser(), runtime, cache)
@@ -679,15 +703,10 @@ def main():
         if any(not re.match(r"^[A-Za-z]:\\", item) for item in args.models):
             raise RuntimeError("Supply Windows drive paths already mapped in your FEX prefix")
     if args.open_in_running:
-        # The session's bridge serves the request (cadnativeui_bridge.c, --open); the bridge copy
-        # it runs from is in its own temporary folder on C:.
-        if not (release and args.models):
-            parser.error("--open-in-running takes the models of a CADNativeUI release session")
-        expected = digest(bridge)
-        running = [item for item in prefix.glob("drive_c/CADNativeUI-*/" + bridge.name) if digest(item) == expected]
-        if not running:
-            raise RuntimeError("No SOLIDWORKS session is running in this prefix")
-        guest = fr"C:\{running[0].parent.name}\{bridge.name}"
+        running = session_bridge(prefix, lock_path, bridge.name)
+        if running is None or not running.is_file() or digest(running) != digest(bridge):
+            return 5
+        guest = fr"C:\{running.parent.name}\{bridge.name}"
         return sp.run([wine, guest, "--open", *args.models], env=env, cwd=prefix / "drive_c",
                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=120).returncode
     with ExitStack() as stack:
@@ -714,13 +733,18 @@ def main():
                 if Path(folder).is_dir():
                     stack.enter_context(mapped_drive(prefix, letter, Path(folder)))
         reg = Registry(wine, env)
+        if args.sw_language and not args.check_profile:
+            locale = SW_LOCALES[args.sw_language].replace("_", "-")
+            stack.enter_context(temporary_registry_value(reg, DESKTOP_KEY, UI_LANGUAGES,
+                                                         "REG_MULTI_SZ", locale))
+            english = "0x1" if args.sw_language == "english" else "0x0"
+            stack.enter_context(temporary_registry_value(reg, LANGUAGE_KEY, ENGLISH_MENUS,
+                                                         "REG_DWORD", english))
         if release and not args.check_profile:
             stack.enter_context(mac_document_associations(reg, prefix))
         if args.render_system and not args.check_profile:
             stack.enter_context(render_system(reg))
         preferences = graphics_lines(args.graphics) if args.graphics else []
-        if args.sw_language and args.sw_language != "english":
-            preferences += language_lines()
         if preferences and not args.check_profile:
             reg.import_lines(preferences, prefix / "drive_c")
         if args.taskpane_candidate or args.taskpane_gecko:
@@ -742,8 +766,7 @@ def main():
                 if args.graphics == "maximum":
                     process_env["CADNATIVEUI_REALVIEW"] = "1"
                 if args.sw_language:
-                    locale = SW_LOCALES[args.sw_language] + ".UTF-8"
-                    process_env.update(LANG=locale, LC_ALL=locale)
+                    apply_locale(process_env, SW_LOCALES[args.sw_language])
                 if cfg.get("shutdown_helper"):
                     helper = Path(cfg["shutdown_helper"]).expanduser().resolve(strict=True)
                     if digest(helper) != cfg["shutdown_helper_sha256"]:
@@ -758,24 +781,27 @@ def main():
                 cad = sp.Popen([wine, r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe", *args.models],
                                env=process_env, cwd=exe.parent)
                 helper = None
-                if bridge:
-                    bridge_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(
-                                      prefix="CADNativeUI-", dir=prefix / "drive_c")))
-                    shutil.copyfile(bridge, bridge_dir / bridge.name)
-                    bridge_env = {k: v for k, v in process_env.items()
-                                  if not k.startswith(("COR_", "CADNATIVEUI_NATIVE_MENU"))}
-                    helper = sp.Popen([wine, fr"C:\{bridge_dir.name}\{bridge.name}"], env=bridge_env,
-                                      cwd=prefix / "drive_c", stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-                try:
-                    result = cad.wait()
-                finally:
-                    if helper:
-                        # The bridge leaves within a poll interval once the frame is gone.
-                        try:
-                            helper.wait(timeout=20)
-                        except sp.TimeoutExpired:
-                            helper.terminate()
-                            helper.wait(timeout=10)
+                with ExitStack() as session:
+                    try:
+                        if bridge:
+                            bridge_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(
+                                              prefix="CADNativeUI-", dir=prefix / "drive_c")))
+                            shutil.copyfile(bridge, bridge_dir / bridge.name)
+                            session.enter_context(publish_session(prefix, lock_path, cad, bridge_dir))
+                            bridge_env = {k: v for k, v in process_env.items()
+                                          if not k.startswith(("COR_", "CADNATIVEUI_NATIVE_MENU"))}
+                            helper = sp.Popen([wine, fr"C:\{bridge_dir.name}\{bridge.name}"], env=bridge_env,
+                                              cwd=prefix / "drive_c", stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                        with record_usage(cfg.get("usage_file")):
+                            result = cad.wait()
+                    finally:
+                        if helper:
+                            # The bridge leaves within a poll interval once the frame is gone.
+                            try:
+                                helper.wait(timeout=20)
+                            except sp.TimeoutExpired:
+                                helper.terminate()
+                                helper.wait(timeout=10)
         finally:
             try:
                 drain(45)

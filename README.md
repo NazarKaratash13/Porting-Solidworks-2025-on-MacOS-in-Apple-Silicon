@@ -40,12 +40,15 @@ Double-clicking a file opens it in SOLIDWORKS, or in the copy that's already run
 
 ## Get started
 
-1. Download the DMG from [Releases](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.0) and drag **SOLIDWORKS 2025** to Applications. The first time, Control-click the app and choose **Open**: it has an ad-hoc signature.
-2. Install the pinned [MetalSharp Wine v11.0 runtime](experiments/native-arm64-fex/runtime.lock.json). Then install SOLIDWORKS 2025 SP5 with your own license in a native FEX prefix. [How to prepare the prefix](experiments/native-arm64-fex/README.md#launch).
-3. Open the launcher, choose the runtime and the prefix, and press **Launch SOLIDWORKS**.
-4. If the prefix is in your Documents folder, macOS asks once for access. It also asks whether SOLIDWORKS files should open in SOLIDWORKS 2025. Allow both.
+1. Download the DMG from [Releases](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/latest) and drag **SOLIDWORKS 2025** to Applications.
+2. Install a native **arm64 Python 3.11 or later**, for example with `brew install python` or the macOS universal2 installer from [python.org](https://www.python.org/downloads/macos/). Verify that `python3 -c 'import platform, sys; print(platform.machine(), sys.version.split()[0])'` reports `arm64` and 3.11 or later.
+3. Install the pinned [MetalSharp Wine v11.0 runtime](experiments/native-arm64-fex/runtime.lock.json). Install licensed SOLIDWORKS 2025 SP5 in a dedicated [ARM64/FEX prefix](experiments/native-arm64-fex/README.md#launch).
+4. Open the launcher. If macOS blocks the ad-hoc-signed download, verify it is from the official release, then use **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. [Apple’s instructions](https://support.apple.com/en-us/102445)
+5. Select the runtime and prefix and click **Launch SOLIDWORKS**. Grant access to Documents if the prefix is there. Confirm the file association if you want SOLIDWORKS to open its documents from Finder.
 
 You need an Apple Silicon Mac and macOS 14 or later. v0.6.0 was tested on an Apple M4 with 16 GB running macOS 27.2. The app holds the launcher, the graphics driver, the Wine modules and the Finder extensions. It contains no SOLIDWORKS files, license, Wine runtime or Windows components.
+
+From v0.6.1, the **Launcher** menu checks for updates from official GitHub Releases. Close SOLIDWORKS before installing an update. **Report an issue** opens a GitHub draft to review and submit yourself. **SOLIDWORKS activity** shows your total time and a daily calendar stored on this Mac. The **SOLIDWORKS language** picker applies the selected installed language on the next CAD launch. Automatic mode follows the first installed match in the macOS language list.
 
 ## Excel and data exchange
 

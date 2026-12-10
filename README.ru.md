@@ -40,12 +40,15 @@ Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной
 
 ## Как начать
 
-1. Скачайте DMG из [релизов](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.0) и перетащите **SOLIDWORKS 2025** в «Программы». В первый раз откройте его через Control-щелчок → **Открыть**: у приложения ad-hoc подпись.
-2. Установите закреплённую [среду MetalSharp Wine v11.0](experiments/native-arm64-fex/runtime.lock.json). Затем установите SOLIDWORKS 2025 SP5 со своей лицензией в нативный префикс FEX. [Как подготовить префикс](experiments/native-arm64-fex/README.md#launch).
-3. Откройте лаунчер, выберите среду и префикс и нажмите **Запустить SOLIDWORKS**.
-4. Если префикс лежит в «Документах», macOS один раз спросит доступ к папке. Ещё она спросит, открывать ли файлы SOLIDWORKS в SOLIDWORKS 2025. Разрешите оба.
+1. Скачайте DMG из [релизов](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/latest) и перетащите **SOLIDWORKS 2025** в «Программы».
+2. Установите нативный **Python 3.11 или новее для arm64**, например через `brew install python` или установщик universal2 с [python.org](https://www.python.org/downloads/macos/). Команда `python3 -c 'import platform, sys; print(platform.machine(), sys.version.split()[0])'` должна показать `arm64` и версию от 3.11.
+3. Установите закреплённую [среду MetalSharp Wine v11.0](experiments/native-arm64-fex/runtime.lock.json) и лицензированный SOLIDWORKS 2025 SP5 в отдельный [префикс ARM64/FEX](experiments/native-arm64-fex/README.md#launch).
+4. Откройте лаунчер. Если macOS блокирует скачанное приложение с ad-hoc подписью, убедитесь, что оно из официального релиза. После первой попытки откройте **Системные настройки → Конфиденциальность и безопасность → Всё равно открыть**. [Инструкция Apple](https://support.apple.com/ru-ru/102445)
+5. Укажите среду и префикс, затем нажмите **Запустить SOLIDWORKS**. Если префикс лежит в «Документах», подтвердите доступ к папке. Разрешите ассоциацию файлов, если хотите открывать их из Finder.
 
 Нужны Mac с Apple Silicon и macOS 14 или новее. v0.6.0 проверена на Apple M4 с 16 ГБ и macOS 27.2. В приложении лежат лаунчер, графический драйвер, модули Wine и расширения Finder. Файлов SOLIDWORKS, лицензии, среды Wine и компонентов Windows в нём нет.
+
+Начиная с v0.6.1 меню **Лаунчер** проверяет обновления в официальных GitHub Releases. Перед установкой закройте SOLIDWORKS. Кнопка **Сообщить об ошибке** открывает черновик на GitHub, который можно проверить и отправить. **Активность SOLIDWORKS** показывает общее время и календарь по дням. Данные хранятся на этом Mac. Выбранный установленный язык интерфейса применяется при следующем запуске SOLIDWORKS. В автоматическом режиме используется первый подходящий язык из списка языков macOS.
 
 ## Excel и обмен данными
 

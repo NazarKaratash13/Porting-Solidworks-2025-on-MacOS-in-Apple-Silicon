@@ -94,7 +94,7 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.6.0")
+    parser.add_argument("--version", default="0.6.1")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     args = parser.parse_args()
     output = args.output.absolute()
@@ -122,7 +122,8 @@ def main():
         for name in ("SOLIDWORKSThumbnail.appex", "SOLIDWORKSPreview.appex"):
             shutil.copytree(plugins / name, contents / "PlugIns" / name, symlinks=True)
 
-        shutil.copy2(FEX / "launch.py", engine / "launch.py")
+        for name in ("launch.py", "launcher_runtime.py"):
+            shutil.copy2(FEX / name, engine / name)
         overlay = json.loads((args.overlay / "manifest.json").read_text())
         for name, expected in overlay.items():
             if digest(args.overlay / name) != expected:
@@ -146,12 +147,13 @@ def main():
         native.mkdir()
         for relative, key in (("aarch64-unix/winemac.so", "winemac"), ("aarch64-unix/win32u.so", "win32u"),
                               ("aarch64-windows/mshtml.dll", "mshtml")):
-            module = tree / relative
+            # A published compatibility payload has the same verified modules, laid out flat.
+            module = tree / relative if tree.is_dir() else source / Path(relative).name
             if digest(module) != manifest[f"{key}_sha256"]:
                 raise RuntimeError(f"{relative} differs from the CADNativeUI manifest")
             shutil.copy2(module, native / module.name)
         bridge = native / "cadnativeui_bridge.exe"
-        sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-s",
+        sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-s", "-Wl,--no-insert-timestamp",
                 FEX / "ui-lab/CADNativeUI/cadnativeui_bridge.c", "-o", bridge,
                 "-lole32", "-loleaut32", "-luser32", "-lshell32", "-luuid"], check=True)
         manifest["bridge_sha256"] = digest(bridge)

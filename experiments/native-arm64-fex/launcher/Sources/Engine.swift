@@ -33,12 +33,17 @@ final class Engine: ObservableObject {
     @Published var installedSWLanguages: [String] = []
     @Published var finderReady = false
     @Published var alert: String?
+    @Published private(set) var lastExitStatus: Int32?
+    @Published var installingUpdate = false
+    @Published var notice: String?
 
     private let defaults = UserDefaults.standard
     private let files = FileManager.default
     private var process: Process?
     private var windowTimer: Timer?
     private var queued: [String] = []
+    private var setupDocuments: [URL] = []
+    private var forwarding = false
     var onRunning: (() -> Void)?
     var onEnded: ((Bool) -> Void)?
 
@@ -48,6 +53,7 @@ final class Engine: ObservableObject {
         .appendingPathComponent("Library/Logs/SOLIDWORKS-ARM64", isDirectory: true)
     var userConfig: URL { support.appendingPathComponent("config.json") }
     var sessionConfig: URL { support.appendingPathComponent("session.json") }
+    var usageFile: URL { support.appendingPathComponent("usage.json") }
     var engineDir: URL { Bundle.main.resourceURL!.appendingPathComponent("engine", isDirectory: true) }
 
     init() {
@@ -92,12 +98,16 @@ final class Engine: ObservableObject {
         Task.detached {
             // Unreadable (access not granted yet): keep the saved choice and show it as it is.
             guard let found = try? FileManager.default.contentsOfDirectory(atPath: lang.path) else { return }
-            let languages = found.filter { swLanguageNames[$0] != nil }.sorted {
+            let languages = found.filter { name in
+                var directory: ObjCBool = false
+                return swLanguageNames[name] != nil && FileManager.default.fileExists(
+                    atPath: lang.appendingPathComponent(name).path, isDirectory: &directory) && directory.boolValue
+            }.sorted {
                 ($0 == "english" ? "" : swLanguageNames[$0]!) < ($1 == "english" ? "" : swLanguageNames[$1]!)
             }
             await MainActor.run {
+                guard self.loadConfig()?["prefix"] as? String == config["prefix"] as? String else { return }
                 self.installedSWLanguages = languages
-                if self.swLanguage != "auto", !languages.contains(self.swLanguage) { self.swLanguage = "auto" }
             }
         }
     }
@@ -109,11 +119,17 @@ final class Engine: ObservableObject {
         config["prefix"] = prefix.path
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: userConfig, options: .atomic)
+        installedSWLanguages = []
         refresh()
+        if !setupDocuments.isEmpty {
+            let urls = setupDocuments
+            setupDocuments.removeAll()
+            open(urls)
+        }
     }
 
     /// The private config plus this bundle's engine: launch.py reads it.
-    private func writeSessionConfig() throws {
+    @discardableResult private func writeSessionConfig() throws -> [String: Any] {
         guard var config = loadConfig() else { throw LaunchError(t(.setupNeeded)) }
         let compat = engineDir.appendingPathComponent("compat")
         let sums = try JSONSerialization.jsonObject(with: Data(contentsOf: compat.appendingPathComponent("checksums.json"))) as? [String: String] ?? [:]
@@ -124,10 +140,12 @@ final class Engine: ObservableObject {
         config["shutdown_helper_sha256"] = sums["WpfShutdownProfiler.dll"]
         config["cadnativeui_release"] = engineDir.appendingPathComponent("cadnativeui").path
         config["runtime_cache"] = support.appendingPathComponent("runtime").path
+        config["usage_file"] = usageFile.path
         if config["home_drive"] == nil { config["home_drive"] = "H" }
         try files.createDirectory(at: support, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: sessionConfig, options: .atomic)
+        return config
     }
 
     // MARK: Session
@@ -137,7 +155,12 @@ final class Engine: ObservableObject {
     }
 
     func launch(models: [String] = []) {
-        guard !isBusy else { return }
+        guard !isBusy, !installingUpdate else { return }
+        if resumeSession() {
+            queued += models
+            forwardQueued()
+            return
+        }
         do {
             try writeSessionConfig()
             guard let python = Engine.python() else { throw LaunchError(t(.errorNoPython)) }
@@ -148,10 +171,17 @@ final class Engine: ObservableObject {
             let handle = try FileHandle(forWritingTo: log)
             var arguments = [engineDir.appendingPathComponent("launch.py").path, "--config", sessionConfig.path,
                              "--graphics", graphics.rawValue]
-            if swLanguage != "auto" { arguments += ["--sw-language", swLanguage] }
+            let requestedLanguage = swLanguage
+            if requestedLanguage == "auto" {
+                arguments += ["--preferred-languages", Locale.preferredLanguages.joined(separator: ",")]
+            } else {
+                arguments += ["--sw-language", requestedLanguage]
+            }
             let process = Process()
             process.executableURL = python
-            process.arguments = arguments + models
+            // The guest command line can ignore a batch of model paths on cold start.
+            // Route those documents through the same COM bridge used by a running session.
+            process.arguments = arguments
             process.standardOutput = handle
             process.standardError = handle
             process.standardInput = FileHandle.nullDevice
@@ -162,6 +192,8 @@ final class Engine: ObservableObject {
             }
             try process.run()
             self.process = process
+            queued += models
+            lastExitStatus = nil
             state = .starting(Date())
             watchForWindow()
         } catch {
@@ -173,6 +205,7 @@ final class Engine: ObservableObject {
         windowTimer?.invalidate()
         process = nil
         queued.removeAll()
+        lastExitStatus = status == 0 ? nil : status
         if status == 0 {
             state = .ready
             onEnded?(true)
@@ -185,44 +218,44 @@ final class Engine: ObservableObject {
         refresh()
     }
 
-    /// SOLIDWORKS's own windows (its splash, then the frame) belong to the Wine process.
+    var liveSession: CADSession? {
+        guard let prefix = loadConfig()?["prefix"] as? String else { return nil }
+        return CADSession.read(prefix: prefix)
+    }
+
+    /// A restarted launcher can reconnect to the supervisor of the configured prefix.
+    @discardableResult func resumeSession() -> Bool {
+        guard !isBusy, state != .setup, let session = liveSession else { return false }
+        state = session.hasWindow ? .running : .starting(Date())
+        watchForWindow()
+        return true
+    }
+
     private func watchForWindow() {
         windowTimer?.invalidate()
         windowTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
             Task { @MainActor in
                 guard let self else { timer.invalidate(); return }
-                guard case .starting = self.state else { timer.invalidate(); return }
-                if Engine.solidworksWindowOwner() != nil {
+                let session = self.liveSession
+                if self.process == nil && session == nil {
                     timer.invalidate()
+                    self.queued.removeAll()
+                    self.state = .ready
+                    self.onEnded?(true)
+                    return
+                }
+                if case .starting = self.state, session?.hasWindow == true {
                     self.state = .running
                     self.onRunning?()
-                    if !self.queued.isEmpty {
-                        let paths = self.queued
-                        self.queued.removeAll()
-                        self.forward(paths)
-                    }
+                    self.forwardQueued()
                 }
+                if self.process != nil && self.state == .running { timer.invalidate() }
             }
         }
     }
 
-    static func solidworksWindowOwner() -> pid_t? {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { return nil }
-        for window in list {
-            guard let owner = window[kCGWindowOwnerName as String] as? String, owner.contains("Wine"),
-                  (window[kCGWindowLayer as String] as? Int) == 0,
-                  let bounds = window[kCGWindowBounds as String] as? [String: Any],
-                  let width = bounds["Width"] as? Double, let height = bounds["Height"] as? Double,
-                  width >= 400, height >= 250,
-                  let pid = window[kCGWindowOwnerPID as String] as? pid_t else { continue }
-            return pid
-        }
-        return nil
-    }
-
     func showSolidworks() {
-        if let pid = Engine.solidworksWindowOwner() {
+        if let pid = liveSession?.pid {
             NSRunningApplication(processIdentifier: pid)?.activate()
         }
     }
@@ -236,7 +269,10 @@ final class Engine: ObservableObject {
         if let workspace = loadConfig()?["local_workspace"] as? String {
             roots.append((URL(fileURLWithPath: workspace).resolvingSymlinksInPath().path, "W:"))
         }
-        roots.append((files.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path, "H:"))
+        let homeDrive = loadConfig()?["home_drive"] as? String ?? "H"
+        if homeDrive.range(of: "^[A-Za-z]$", options: .regularExpression) != nil {
+            roots.append((files.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path, homeDrive.uppercased() + ":"))
+        }
         for (root, drive) in roots where path == root || path.hasPrefix(root + "/") {
             let relative = path.dropFirst(root.count).replacingOccurrences(of: "/", with: "\\")
             return drive + (relative.isEmpty ? "\\" : relative)
@@ -245,36 +281,56 @@ final class Engine: ObservableObject {
     }
 
     func open(_ urls: [URL]) {
-        let paths = urls.compactMap(windowsPath)
+        guard !installingUpdate else {
+            alert = t(.updateBusy)
+            return
+        }
+        if state == .setup {
+            setupDocuments += urls
+            return
+        }
+        let paths = urls.compactMap(windowsPath).filter { !$0.contains("\n") && !$0.contains("\r") }
         if paths.count < urls.count { alert = t(.errorOutsideHome) }
         guard !paths.isEmpty else { return }
+        if !isBusy { resumeSession() }
         switch state {
-        case .running: forward(paths)
-        case .starting: queued += paths
-        case .setup: break
-        default: launch(models: paths)
+        case .running, .starting:
+            queued += paths
+            forwardQueued()
+        default:
+            launch(models: paths)
         }
     }
 
-    /// The running session's bridge opens them (launch.py --open-in-running).
-    private func forward(_ paths: [String]) {
-        guard let python = Engine.python() else { return }
+    /// Only retry the explicit "bridge not ready" result, so a failed acknowledgement
+    /// does not cause the same documents to be submitted twice.
+    private func forwardQueued() {
+        guard state == .running, !forwarding, !queued.isEmpty,
+              let python = Engine.python() else { return }
+        let paths = queued
+        queued.removeAll()
+        forwarding = true
         let script = engineDir.appendingPathComponent("launch.py").path
         let config = sessionConfig.path
-        Task.detached {
-            for attempt in 0..<20 {
-                let process = Process()
-                process.executableURL = python
-                process.arguments = [script, "--config", config, "--open-in-running"] + paths
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                guard (try? process.run()) != nil else { return }
-                process.waitUntilExit()
-                if process.terminationStatus == 0 { break }
-                // The bridge attaches once SOLIDWORKS registers its automation object.
-                try? await Task.sleep(nanoseconds: UInt64(attempt < 5 ? 2 : 5) * 1_000_000_000)
-            }
-            await MainActor.run { self.showSolidworks() }
+        Task {
+            let status = await Task.detached {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(120))
+                while ContinuousClock.now < deadline {
+                    let relay = Process()
+                    relay.executableURL = python
+                    relay.arguments = [script, "--config", config, "--open-in-running"] + paths
+                    relay.standardOutput = FileHandle.nullDevice
+                    relay.standardError = FileHandle.nullDevice
+                    guard (try? relay.run()) != nil else { return Int32(1) }
+                    relay.waitUntilExit()
+                    if relay.terminationStatus != 5 { return relay.terminationStatus }
+                    try? await Task.sleep(for: .seconds(2))
+                }
+                return Int32(5)
+            }.value
+            forwarding = false
+            if status == 0 { showSolidworks() } else { alert = t(.finderOpenFailed) }
+            forwardQueued()
         }
     }
 

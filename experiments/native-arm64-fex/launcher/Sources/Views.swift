@@ -7,6 +7,11 @@ private let accentDeep = Color(red: 0.55, green: 0.04, blue: 0.10)
 struct LauncherView: View {
     @ObservedObject var engine: Engine
     @State private var showSetup = false
+    @State private var showActivity = false
+    @State private var confirmUpdate = false
+    @State private var confirmReport = false
+    @StateObject private var updates = LauncherUpdates()
+
 
     var body: some View {
         HStack(spacing: 0) {
@@ -20,12 +25,29 @@ struct LauncherView: View {
         .preferredColorScheme(.dark)
         .environment(\.locale, Locale(identifier: engine.language.rawValue))
         .sheet(isPresented: $showSetup) { SetupView(engine: engine, isPresented: $showSetup) }
+        .sheet(isPresented: $showActivity) { ActivityView(engine: engine) }
         .onAppear { if engine.state == .setup { showSetup = true } }
-        .alert(engine.t(.errorTitle), isPresented: Binding(get: { engine.alert != nil }, set: { if !$0 { engine.alert = nil } })) {
-            Button(engine.t(.ok)) { engine.alert = nil }
+        .task { await updates.schedule(engine: engine) }
+        .confirmationDialog(engine.t(.reportIssue), isPresented: $confirmReport) {
+            Button(engine.t(.openGitHub)) {
+                let report = LauncherReport.issue(version: Engine.version,
+                                                  os: ProcessInfo.processInfo.operatingSystemVersion,
+                                                  exitStatus: engine.lastExitStatus)
+                NSWorkspace.shared.open(report)
+            }
+            Button(engine.t(.cancel), role: .cancel) {}
+        } message: { Text(engine.t(.reportNote)) }
+        .confirmationDialog(engine.t(.installUpdate), isPresented: $confirmUpdate) {
+            Button(engine.t(.installUpdate)) { Task { await updates.install(engine: engine) } }
+            Button(engine.t(.cancel), role: .cancel) {}
         } message: {
-            Text(engine.alert ?? "")
+            Text("v\(Engine.version) → v\(updates.release?.version ?? "")\n" + engine.t(.installNote))
         }
+        .alert(engine.alert == nil ? engine.t(.checkUpdates) : engine.t(.errorTitle),
+               isPresented: Binding(get: { engine.alert != nil || engine.notice != nil },
+                                    set: { if !$0 { engine.alert = nil; engine.notice = nil } })) {
+            Button(engine.t(.ok)) { engine.alert = nil; engine.notice = nil }
+        } message: { Text(engine.alert ?? engine.notice ?? "") }
     }
 
     private var background: some View {
@@ -69,8 +91,13 @@ struct LauncherView: View {
                 footer(labels: true)
                 footer(labels: false)
             }
-            .padding(.top, 14)
-            .padding(.bottom, 26)
+            .padding(.top, 12)
+            Text(engine.t(.keepLauncher))
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 7)
+                .padding(.bottom, 15)
         }
         .padding(.horizontal, 32)
     }
@@ -89,9 +116,30 @@ struct LauncherView: View {
                 try? FileManager.default.createDirectory(at: engine.logs, withIntermediateDirectories: true)
                 NSWorkspace.shared.open(engine.logs)
             }
-            footerButton(engine.t(.releaseNotes), symbol: "sparkles", label: labels) {
-                NSWorkspace.shared.open(Engine.releaseURL)
+            Menu {
+                if let release = updates.release {
+                    Button(engine.t(.installUpdate) + " · v" + release.version) { confirmUpdate = true }
+                        .disabled(engine.installingUpdate)
+                }
+                Button(engine.t(.checkUpdates)) { Task { await updates.check(engine: engine, interactive: true) } }
+                    .disabled(updates.checking)
+                Button(engine.t(.releaseNotes)) { NSWorkspace.shared.open(Engine.releaseURL) }
+                Divider()
+                Button(engine.t(.activity)) { showActivity = true }
+                Button(engine.t(.reportIssue)) { confirmReport = true }
+            } label: {
+                if labels {
+                    Label(engine.t(.launcherTools), systemImage: updates.release == nil ? "sparkles" : "arrow.down.circle.fill")
+                } else {
+                    Image(systemName: updates.release == nil ? "sparkles" : "arrow.down.circle.fill").imageScale(.large)
+                }
             }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+            .help(engine.t(.launcherTools))
             if engine.state != .setup && !engine.isBusy {
                 footerButton(engine.t(.settings), symbol: "folder.badge.gearshape", label: labels) { showSetup = true }
             }
@@ -115,6 +163,17 @@ struct LauncherView: View {
     }
 
     @ViewBuilder private var status: some View {
+        if engine.installingUpdate {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(engine.t(.preparingUpdate)).font(.system(size: 13, weight: .medium))
+            }
+        } else {
+            sessionStatus
+        }
+    }
+
+    @ViewBuilder private var sessionStatus: some View {
         switch engine.state {
         case .starting(let since):
             TimelineView(.periodic(from: since, by: 1)) { context in
@@ -176,7 +235,7 @@ struct LauncherView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled({ if case .starting = engine.state { return true } else { return false } }())
+        .disabled(engine.installingUpdate || { if case .starting = engine.state { return true } else { return false } }())
         .opacity({ if case .starting = engine.state { return 0.55 } else { return 1 } }())
         .keyboardShortcut(.defaultAction)
     }
@@ -203,7 +262,7 @@ struct LauncherView: View {
                 }
                 .labelsHidden()
                 .frame(maxWidth: 260, alignment: .leading)
-                Text(engine.t(.swLanguageNote)).font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(engine.t(.languageUsage)).font(.system(size: 12)).foregroundStyle(.secondary)
             }
             card(title: engine.t(.interfaceLanguage), symbol: "globe") {
                 Picker("", selection: $engine.languageChoice) {

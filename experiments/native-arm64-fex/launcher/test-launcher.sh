@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+
+launcher=$(cd "$(dirname "$0")" && pwd -P)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+(
+    cd "$launcher/.."
+    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*.py'
+)
+sources="$launcher/Sources"
+xcrun --sdk macosx swiftc -swift-version 5 -target arm64-apple-macos14.0 \
+    "$launcher/Tests/LauncherTests.swift" \
+    "$sources/"{CADSession,Engine,Reports,Strings,SupportStrings,Updates}.swift -o "$tmp/launcher-tests"
+"$tmp/launcher-tests"
