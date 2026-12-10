@@ -11,6 +11,7 @@
 | `sw_perf_status`, `sw_perf_targets` | Чип, версия macOS, версия порта, SHA-256 CADMetalGL и PID текущей учётной записи |
 | `sw_perf_capture` | Time Profiler, CPU Counters, Processor Trace, Metal System Trace или macOS `sample` |
 | `sw_perf_trace_view` | Оглавление, таблицы, стеки, инвертированный стек, детали Metal и ARM64-дизассемблирование нативной функции |
+| `sw_perf_cpu_counters` | Доступные аппаратные счётчики с исключением значений-заполнителей Instruments |
 | `sw_perf_cpu_hotspots` | Стеки `sample` по слоям и доля отсчётов, которая попала в ожидание или I/O |
 | `sw_perf_fex` | ARM64 host PC → запись карты FEX → гостевой модуль и RVA → инструкции x86-64 из оригинального PE |
 | `sw_perf_graphics` | Кадры и пики CADMetalGL, проходы, буферы команд, компиляция и линковка, временная память, копирование и задержки |

@@ -6,7 +6,7 @@ import unittest
 from PIL import Image
 
 from cadperf.ab import compare
-from cadperf.analysis import leaf_samples, map_addresses
+from cadperf.analysis import cpu_counter_summary, leaf_samples, map_addresses
 from cadperf.metal import analyze_metal
 from cadperf.spec import GPU_WEIGHTS, compare_results
 
@@ -16,6 +16,16 @@ class CadPerfTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+
+    def test_cpu_counter_summary_ignores_instruments_placeholder(self):
+        path = self.root / "counters.txt"
+        path.write_text(
+            "212096:1  ├─ Cycles       339,018,277                     n/a\n"
+            "212096:1  └─ Useful               n/a  -922,337,203,685.4776%\n"
+        )
+        result = cpu_counter_summary(path)
+        self.assertEqual(result["metrics"]["Cycles"]["total"], 339018277)
+        self.assertEqual(result["unavailable"], ["Useful"])
 
     def test_jit_overlap_retains_ambiguity_and_ignores_parent_sample_weight(self):
         sample = self.root / "sample.txt"

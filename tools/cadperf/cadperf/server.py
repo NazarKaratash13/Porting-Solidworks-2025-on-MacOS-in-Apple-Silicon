@@ -25,7 +25,10 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from .ab import compare as compare_ab
-from .analysis import cpu_hotspots, graphics_stats, guest_instruction, guest_module_at, map_addresses, write_fex_subset
+from .analysis import (
+    cpu_counter_summary, cpu_hotspots, graphics_stats, guest_instruction,
+    guest_module_at, map_addresses, write_fex_subset,
+)
 from .metal import analyze_metal
 from .spec import compare_results
 
@@ -218,12 +221,16 @@ async def sw_perf_capture(pid: int, profile: Profiler = "time", seconds: Seconds
 @mcp.tool(annotations=CAPTURE)
 async def sw_perf_trace_view(run: str, view: View = "toc", trace: str = "recording.trace",
                              track: str = "", detail: str = "", node: str = "",
-                             sort: str = "", lines: LineCount = 60) -> dict:
+                             sort: str = "", lines: LineCount = 60,
+                             start_seconds: Annotated[float, Field(ge=0, le=2_147_483_647, allow_inf_nan=False)] | None = None,
+                             duration_seconds: Annotated[float, Field(gt=0, le=2_147_483_647, allow_inf_nan=False)] | None = None) -> dict:
     """Inspect an Instruments trace. Start with toc, then use its exact track/detail names.
     For disassembly, use a call tree node ID from the same track and detail.
     For tracks, the track parameter is a dynamic track type such as Process.
     """
     path = trace_path(run, trace)
+    if view in ("toc", "tables", "tracks") and (start_seconds is not None or duration_seconds is not None):
+        raise ToolError("A time range applies to a trace detail.")
     if view == "toc":
         args = [*XCTRACE, "toc", str(path)]
     elif view == "tables":
@@ -247,6 +254,11 @@ async def sw_perf_trace_view(run: str, view: View = "toc", trace: str = "recordi
             args.extend(["--source", node, "--source-mode", "disassembly"])
         if sort:
             args.extend(["--sort", sort])
+        if start_seconds is not None:
+            args.extend(["--time-start", f"{round(start_seconds * 1_000_000_000)}ns"])
+        if duration_seconds is not None:
+            nanoseconds = max(1, round(duration_seconds * 1_000_000_000))
+            args.extend(["--duration", f"{nanoseconds}ns"])
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix="view-", suffix=".txt", delete=False) as file:
         output = Path(file.name)
     try:
@@ -254,6 +266,25 @@ async def sw_perf_trace_view(run: str, view: View = "toc", trace: str = "recordi
     except TimeoutError as exc:
         raise ToolError(f"Timed out reading trace. Partial output: {output}") from exc
     return {"exit_code": code, "trace": str(path), "full_output": str(output), "text": preview(output, lines)}
+
+
+@mcp.tool(annotations=CAPTURE)
+async def sw_perf_cpu_counters(run: str, trace: str = "recording.trace") -> dict:
+    """Summarize an Instruments CPU Counters recording. Display only available metrics
+    and filter sentinel values from unavailable counter ratios.
+    """
+    path = trace_path(run, trace)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix="cpu-counters-",
+                                     suffix=".txt", delete=False) as file:
+        output = Path(file.name)
+    code = await collect([*XCTRACE, "show", str(path), "--track", "CPU Counters",
+                          "--summary", "Summary: Metrics"], output, timeout=75)
+    if code:
+        raise ToolError(preview(output, 12))
+    try:
+        return {"trace": str(path), "full_output": str(output), **cpu_counter_summary(output)}
+    except (OSError, ValueError) as error:
+        raise ToolError(str(error)) from error
 
 
 @mcp.tool(annotations=READ_ONLY)
