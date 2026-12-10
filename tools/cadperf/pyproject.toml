@@ -1,0 +1,15 @@
+[project]
+name = "cadperf"
+version = "0.1.0"
+description = "Local SolidWorks Apple Silicon profiling and A/B analysis over MCP"
+requires-python = ">=3.11"
+dependencies = ["mcp==2.3.0", "Pillow>=11,<14"]
+
+[project.scripts]
+cadperf = "cadperf.server:main"
+cadperf-ab = "cadperf.ab:main"
+cadperf-adapt = "cadperf.adapter:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
