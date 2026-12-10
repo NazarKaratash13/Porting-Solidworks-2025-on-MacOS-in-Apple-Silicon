@@ -2,6 +2,7 @@ name: macOS build artifacts
 
 on:
   push:
+    branches: ['**']
     tags: ['v*']
     paths:
       - 'tools/solidworks-*/**'
