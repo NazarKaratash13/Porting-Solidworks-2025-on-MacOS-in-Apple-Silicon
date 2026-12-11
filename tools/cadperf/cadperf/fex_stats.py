@@ -42,9 +42,11 @@ def read_stats(pid: int) -> dict:
         raise OSError(error, os.strerror(error))
     try:
         size = os.fstat(fd).st_size
-        if not HEADER.size <= size <= MAX_BYTES:
+        if size < HEADER.size:
             raise ValueError("Invalid FEX shared-memory size.")
-        with mmap.mmap(fd, size, access=mmap.ACCESS_READ) as shared:
+        # Darwin may reserve all backing storage up front. The header advertises
+        # the logical extent and decode_stats validates it against this aperture.
+        with mmap.mmap(fd, min(size, MAX_BYTES), access=mmap.ACCESS_READ) as shared:
             return decode_stats(shared[:])
     finally:
         os.close(fd)

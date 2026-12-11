@@ -1,0 +1,43 @@
+--- a/Source/Windows/UnixLib/FEXUnixLib.cpp
++++ b/Source/Windows/UnixLib/FEXUnixLib.cpp
+@@ -5,6 +5,7 @@
+ #include <string>
+ #include <sys/mman.h>
+ #ifdef __APPLE__
++#include <sys/stat.h>
+ // macOS has no prctl: hardware TSO, kernel unaligned-atomic handling and VMA names are Linux
+ // interfaces, so those requests report failure and FEX keeps its own fallbacks.
+ static inline int prctl(int, ...) {
+@@ -108,7 +109,14 @@
+     return nullptr;
+   }
+
+-  if (ftruncate(fd, MapSize) == -1) {
++#ifdef __APPLE__
++  // Darwin POSIX shared memory can be sized only once. Reserve the full backing
++  // object now, while mapping only the prefix the guest requested.
++  const uint32_t BackingSize = MaxSize;
++#else
++  const uint32_t BackingSize = MapSize;
++#endif
++  if (ftruncate(fd, BackingSize) == -1) {
+     goto err;
+   }
+
+@@ -151,9 +159,16 @@
+     return false;
+   }
+
++#ifdef __APPLE__
++  struct stat Info {};
++  if (fstat(fd, &Info) == -1 || Info.st_size < NewSize) {
++    goto err;
++  }
++#else
+   if (ftruncate(fd, NewSize) == -1) {
+     goto err;
+   }
++#endif
+
+   {
+     auto SharedBase = mmap(SHMBase, NewSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
