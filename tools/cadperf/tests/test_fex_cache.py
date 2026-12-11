@@ -1,9 +1,11 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from cadperf.fex_cache import MAX_TEST_DATABASE_BYTES, cache_key, prepare_cache
-from cadperf.fex_stats import HEADER, THREAD, decode_stats, delta
+from cadperf.fex_stats import HEADER, THREAD, decode_stats, delta, read_stats
 
 
 PROVENANCE = dict.fromkeys(("fex_pe_sha256", "fex_unix_sha256", "wine_sha256",
@@ -50,3 +52,16 @@ class FexCacheTests(unittest.TestCase):
         self.assertEqual(delta(before, after)["disk_hits"], 5)
         with self.assertRaises(ValueError):
             decode_stats(image(100, 4, HEADER.size))
+
+    def test_stats_reads_the_logical_extent_of_a_preallocated_object(self):
+        logical_size = HEADER.size + THREAD.size
+        image = (HEADER.pack(2, 2, THREAD.size, b"2610-test", HEADER.size, logical_size, 0)
+                 + THREAD.pack(0, 10, 123, *([0] * 12)))
+        with tempfile.TemporaryFile() as backing:
+            backing.write(image)
+            backing.truncate(4 * 1024**2)
+            backing.flush()
+            with patch("cadperf.fex_stats.ctypes.CDLL") as darwin:
+                darwin.return_value.shm_open.return_value = os.dup(backing.fileno())
+                snapshot = read_stats(42)
+        self.assertEqual(snapshot["threads"][10]["compile_ticks"], 123)
