@@ -29,6 +29,7 @@ from .analysis import (
     cpu_counter_summary, cpu_hotspots, graphics_stats, guest_instruction,
     guest_module_at, map_addresses, write_fex_subset,
 )
+from .fex_stats import read_stats
 from .metal import analyze_metal
 from .spec import compare_results
 
@@ -159,6 +160,25 @@ def sw_perf_status() -> dict:
 def sw_perf_targets() -> dict:
     """List current-user SOLIDWORKS, SPECapc and Wine Server PIDs for passive attach."""
     return {"targets": list(processes().values())}
+
+
+@mcp.tool(annotations=READ_ONLY)
+def sw_perf_fex_counters(pid: int) -> dict:
+    """Summarize live ARM64EC JIT counters from a listed process with FEX_PROFILESTATS enabled."""
+    target = processes().get(pid)
+    if target is None or target["process"] not in ("sldworks.exe", "bench.exe"):
+        raise ToolError("Select a running SOLIDWORKS or SPECapc PID with sw_perf_targets.")
+    try:
+        snapshot = read_stats(pid)
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"FEX statistics are unavailable: {exc}") from exc
+    if processes().get(pid) != target:
+        raise ToolError("Target changed during selection. Refresh sw_perf_targets.")
+    threads = snapshot["threads"]
+    names = ("compile_ticks", "compile_count", "disk_hits", "disk_misses", "disk_lookup_ticks")
+    totals = {name: sum(slot[name] for slot in threads.values()) for name in names}
+    return {"pid": pid, "build": snapshot["build"], "live_threads": len(threads),
+            "counters": totals, "time_unit": "host counter ticks summed across live guest threads"}
 
 
 @mcp.tool(annotations=CAPTURE)
