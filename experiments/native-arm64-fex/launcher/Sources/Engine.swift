@@ -169,8 +169,8 @@ final class Engine: ObservableObject {
             let log = logs.appendingPathComponent("session-\(stamp).log")
             files.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
             let handle = try FileHandle(forWritingTo: log)
-            var arguments = [engineDir.appendingPathComponent("launch.py").path, "--config", sessionConfig.path,
-                             "--graphics", graphics.rawValue]
+            var arguments = Engine.engineArguments(engineDir.appendingPathComponent("launch.py").path,
+                                                   ["--config", sessionConfig.path, "--graphics", graphics.rawValue])
             let requestedLanguage = swLanguage
             if requestedLanguage == "auto" {
                 arguments += ["--preferred-languages", Locale.preferredLanguages.joined(separator: ",")]
@@ -318,7 +318,7 @@ final class Engine: ObservableObject {
                 while ContinuousClock.now < deadline {
                     let relay = Process()
                     relay.executableURL = python
-                    relay.arguments = [script, "--config", config, "--open-in-running"] + paths
+                    relay.arguments = Engine.engineArguments(script, ["--config", config, "--open-in-running"] + paths)
                     relay.standardOutput = FileHandle.nullDevice
                     relay.standardError = FileHandle.nullDevice
                     guard (try? relay.run()) != nil else { return Int32(1) }
@@ -419,6 +419,13 @@ final class Engine: ObservableObject {
     nonisolated static func python() -> URL? { pythonPath }
 
     nonisolated static let pythonPath: URL? = findPython()
+
+    /// The arguments that start launch.py from the bundle. `-B` keeps Python from writing
+    /// __pycache__ into Contents/Resources/engine: the code signature does not list such a
+    /// file, so after the first launch `codesign --verify` of the installed app would fail.
+    nonisolated static func engineArguments(_ script: String, _ rest: [String]) -> [String] {
+        ["-B", script] + rest
+    }
 
     nonisolated private static func findPython() -> URL? {
         var candidates = ["/opt/homebrew/bin/python3"]

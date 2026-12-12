@@ -10,6 +10,10 @@ struct LauncherTests {
             precondition(SupportKey.allCases.allSatisfy { supportStrings[language]?[$0]?.isEmpty == false })
         }
 
+        // Python must not write bytecode into the signed bundle (it would break its seal).
+        precondition(Engine.engineArguments("/engine/launch.py", ["--config", "c", "--open-in-running", "a b.sldprt"])
+                     == ["-B", "/engine/launch.py", "--config", "c", "--open-in-running", "a b.sldprt"])
+
         let name = "SOLIDWORKS-2025-AppleSilicon-v0.6.1.dmg"
         let official = "https://github.com/\(UpdateRelease.repository)/releases/download/v0.6.1/\(name)"
         let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
