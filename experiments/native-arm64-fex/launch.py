@@ -227,21 +227,28 @@ def ui_experiment_lock(config_path, prefix, runtime, overlay, hashes, candidate)
 
 
 WINE_MODULES = Path("lib/wine/aarch64-unix")
+WINE_SERVER = Path("MacOS/wineserver")
+
+
+def module_path(name):
+    """Where a rebuilt module goes in Contents: wineserver next to the loader, a name with a
+    slash (aarch64-windows/mshtml.dll) in lib/wine, any other in lib/wine/aarch64-unix."""
+    if name == WINE_SERVER.name:
+        return WINE_SERVER
+    return WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
 
 
 def tree_wine(app, stock, replaced):
     """Entry of a symlink tree of the signed Wine in which only `replaced` was rebuilt.
 
-    `replaced` names one module of lib/wine/aarch64-unix, or a tuple of them; a name with a
-    slash (aarch64-windows/mshtml.dll) is relative to lib/wine.
+    `replaced` names one module, or a tuple of them (module_path).
 
     ui-lab/CADNativeUI/build.py copies the loaders and links everything else.
     The tree is entered through Contents/MacOS/wine, like the signed app:
     entering through lib/wine/aarch64-unix/wine.app stops SOLIDWORKS at its
     splash screen (ui-lab/CADNativeUI/WINDOWS_RU.md, 4.1).
     """
-    modules = {WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
-               for name in ((replaced,) if isinstance(replaced, str) else replaced)}
+    modules = {module_path(name) for name in ((replaced,) if isinstance(replaced, str) else replaced)}
 
     def check(relative):
         names = {item.name for item in (app / relative).iterdir()}
@@ -267,14 +274,15 @@ def tree_wine(app, stock, replaced):
     if not (app / "MacOS/wine").is_file() or (app / "MacOS/wine").is_symlink():
         raise RuntimeError("The Wine tree must hold its own Contents/MacOS/wine")
     # The outer bundle seal lists the signed module, so only the nested bundle
-    # and the rebuilt library are checked with codesign.
-    for item in (WINE_MODULES / "wine.app", *sorted(path for path in modules if path.suffix == ".so")):
+    # and the rebuilt native modules are checked with codesign.
+    for item in (WINE_MODULES / "wine.app",
+                 *sorted(path for path in modules if path.suffix == ".so" or path == WINE_SERVER)):
         sp.run(["/usr/bin/codesign", "--verify", "--strict", app / item], check=True)
     return app / "MacOS/wine"
 
 
 RELEASE_MODULES = {"winemac.so": "winemac", "win32u.so": "win32u", "ntdll.so": "ntdll",
-                   "aarch64-windows/mshtml.dll": "mshtml"}
+                   "wineserver": "wineserver", "aarch64-windows/mshtml.dll": "mshtml"}
 # Copied, not linked, in a tree (ui-lab/CADNativeUI/build.py): Wine finds its modules next to
 # the real path of ntdll.so, and the loader and the bundle seal belong together.
 TREE_COPIES = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionprofile"),
@@ -284,11 +292,11 @@ TREE_COPIES = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionp
 def release_tree(version, manifest, stock, cache):
     """The tree of the user's signed runtime with the release's rebuilt modules, made once in `cache`.
 
-    The release package holds only the rebuilt modules (version/winemac.so, win32u.so, ntdll.so, mshtml.dll),
-    built against the pinned runtime: every module they replace must match the manifest."""
+    The release package holds only the rebuilt modules (version/winemac.so, win32u.so, ntdll.so, wineserver,
+    mshtml.dll), built against the pinned runtime: every module they replace must match the manifest."""
     replaced = {}
     for name, key in RELEASE_MODULES.items():
-        path = WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
+        path = module_path(name)
         if digest(stock / path) != manifest[f"stock_{key}_sha256"]:
             raise RuntimeError(f"The Wine runtime is not the pinned MetalSharp Wine build ({name} differs)")
         rebuilt = version / Path(name).name
@@ -331,7 +339,7 @@ def release_tree(version, manifest, stock, cache):
 
 def release_runtime(version, stock, cache=None):
     """CADNativeUI release (ui-lab/CADNativeUI/build_release.py): one tree with winemac.so,
-    win32u.so, ntdll.so and mshtml.dll rebuilt, and the guest bridge for the macOS menu bar and
+    win32u.so, ntdll.so, wineserver and mshtml.dll rebuilt, and the guest bridge for the macOS menu bar and
     Finder panels.
 
     A laboratory version directory holds the tree; a release package holds the modules, and the
@@ -346,7 +354,7 @@ def release_runtime(version, stock, cache=None):
         raise RuntimeError("The release package needs runtime_cache in the config")
     modules = RELEASE_MODULES
     for name, key in modules.items():
-        path = WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
+        path = module_path(name)
         if (digest(stock / path) != manifest[f"stock_{key}_sha256"]
                 or digest(app / path) != manifest[f"{key}_sha256"]):
             raise RuntimeError(f"{name} differs from the CADNativeUI release build")
@@ -665,6 +673,7 @@ def main():
     if release:
         cache = Path(cfg["runtime_cache"]).expanduser() if cfg.get("runtime_cache") else None
         wine, bridge = release_runtime(Path(release).expanduser(), runtime, cache)
+        server = wine.with_name(WINE_SERVER.name)
         print("CADNativeUI release: macOS menu bar, Finder panels, partial flush, PropertyManager fixes",
               flush=True)
     for path in (wine, server):
@@ -769,6 +778,11 @@ def main():
                     process_env.update(CADNATIVEUI_TRANSACTIONS="1", CADNATIVEUI_SW_COMPAT="1",
                                        CADNATIVEUI_NATIVE_MENU="1", CADNATIVEUI_MAC_KEYS="1",
                                        CADNATIVEUI_MAC_COMMIT="1")
+                    # CADNATIVEUI_WINDOW_TREE_CACHE: GetWindow answers from win32u.so while the
+                    # rebuilt wineserver counts no window tree change (build_wineserver.py).
+                    # "window_tree_cache": false in the config asks the server every time again.
+                    if cfg.get("window_tree_cache", True):
+                        process_env["CADNATIVEUI_WINDOW_TREE_CACHE"] = "1"
                 if args.graphics == "maximum":
                     process_env["CADNATIVEUI_REALVIEW"] = "1"
                 if args.sw_language:

@@ -2,9 +2,16 @@
 
 Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed, with RealView, Simulation and real Finder integration. The ARM64 build runs through FEX and Wine, and it draws through CADMetalGL, an OpenGL driver for Metal tuned for CAD.
 
-**[Download v0.6.3](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.3)** · [Release notes](docs/RELEASE-v0.6.0.md) · [Русская версия](README.ru.md)
+**[Download v0.6.4](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.4)** · [Release notes](docs/RELEASE-v0.6.4.md) · [Русская версия](README.ru.md)
 
 ![MyCNC with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
+
+## New in v0.6.4
+
+- **Shaded views turn about twice as fast.** The shaded test of SPECapc for SOLIDWORKS 2025 went from 8.5–8.9 s to 3.8–4.3 s on the Motor model and from 9.0–9.7 s to 3.8–4.2 s on MyCNC, at full Retina resolution. RealView takes about 20% less time. The picture is the same.
+- **SOLIDWORKS Performance Test (Rx) 2025:** Graphics 30.5 → 24.6 s, RealView 27.6 → 22.2 s, Overall 132.2 → 125.0 s. Opening and saving files didn't get faster.
+
+Between v0.6.0 and v0.6.3: [launcher updates and activity](docs/RELEASE-v0.6.1.md), [less memory](docs/RELEASE-v0.6.2.md), [faster zoom and no false low-memory warning](docs/RELEASE-v0.6.3.md).
 
 ## Highlights of v0.6.0
 
@@ -46,7 +53,7 @@ Double-clicking a file opens it in SOLIDWORKS, or in the copy that's already run
 4. Open the launcher. If macOS blocks the ad-hoc-signed download, verify it is from the official release, then use **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. [Apple’s instructions](https://support.apple.com/en-us/102445)
 5. Select the runtime and prefix and click **Launch SOLIDWORKS**. Grant access to Documents if the prefix is there. Confirm the file association if you want SOLIDWORKS to open its documents from Finder.
 
-You need an Apple Silicon Mac and macOS 14 or later. v0.6.0 was tested on an Apple M4 with 16 GB running macOS 27.2. The app holds the launcher, the graphics driver, the Wine modules and the Finder extensions. It contains no SOLIDWORKS files, license, Wine runtime or Windows components.
+You need an Apple Silicon Mac and macOS 14 or later. v0.6.4 was tested on an Apple M4 with 16 GB running macOS 27.2. The app holds the launcher, the graphics driver, the Wine modules and the Finder extensions. It contains no SOLIDWORKS files, license, Wine runtime or Windows components.
 
 From v0.6.1, the **Launcher** menu checks for updates from official GitHub Releases. Close SOLIDWORKS before installing an update. **Report an issue** opens a GitHub draft to review and submit yourself. **SOLIDWORKS activity** shows your total time and a daily calendar stored on this Mac. The **SOLIDWORKS language** picker applies the selected installed language on the next CAD launch. Automatic mode follows the first installed match in the macOS language list.
 

@@ -25,6 +25,7 @@ REV = "4baf68bd767aff04f3671cb8a80adca41c9a3eaf"
 DRIVER = Path("dlls/winemac.drv")
 MODULES = Path("lib/wine/aarch64-unix")
 WINE_LIB = Path("lib/wine")
+SERVER = Path("MacOS/wineserver")
 SIGNED = "signed/MetalSharp-Wine.app/Contents"
 STOCK_DRIVER = "f085e8238eeaa2d4d90c18621aaef013e890e06c7c585f2e65b2c4dcff681e87"
 
@@ -141,9 +142,9 @@ def wine_tree(stock, output, module, candidate=None):
 
     `module` may instead map several modules to their rebuilt files: a bare name is a
     library in lib/wine/aarch64-unix, a path such as aarch64-windows/mshtml.dll is
-    relative to lib/wine."""
+    relative to lib/wine, and wineserver is next to the loader in MacOS."""
     modules = module if isinstance(module, dict) else {module: candidate}
-    replaced = {(WINE_LIB / name if "/" in str(name) else MODULES / name): rebuilt
+    replaced = {(SERVER if name == "wineserver" else WINE_LIB / name if "/" in str(name) else MODULES / name): rebuilt
                 for name, rebuilt in modules.items()}
 
     def populate(relative):
@@ -171,7 +172,7 @@ def wine_tree(stock, output, module, candidate=None):
     # codesign on MacOS/wine would check the outer bundle seal, which lists the
     # signed module; the nested wine.app bundle and the rebuilt libraries are whole.
     # Rebuilt PE modules are not code-signed, as in the signed app.
-    for path in (MODULES / "wine.app", *(path for path in replaced if path.suffix == ".so")):
+    for path in (MODULES / "wine.app", *(path for path in replaced if path.suffix == ".so" or path == SERVER)):
         sp.run(["/usr/bin/codesign", "--verify", "--strict", output / path], check=True)
 
 

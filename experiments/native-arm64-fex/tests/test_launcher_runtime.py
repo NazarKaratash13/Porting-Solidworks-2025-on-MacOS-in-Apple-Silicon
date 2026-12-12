@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from launch import RELEASE_MODULES, WINE_MODULES, Registry, digest, release_tree, select_language
+from launch import RELEASE_MODULES, WINE_MODULES, WINE_SERVER, Registry, digest, module_path, release_tree, select_language
 from launcher_runtime import (SESSION_FILE, daily_usage, publish_session, save_usage,
                               session_bridge, temporary_registry_value)
 
@@ -97,7 +97,7 @@ class LauncherRuntimeTests(unittest.TestCase):
         package.mkdir()
         manifest = {}
         for name, key in RELEASE_MODULES.items():
-            path = WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
+            path = module_path(name)
             (stock / path).parent.mkdir(parents=True, exist_ok=True)
             (stock / path).write_text("stock " + name)
             (package / Path(name).name).write_text("rebuilt " + name)
@@ -116,6 +116,26 @@ class LauncherRuntimeTests(unittest.TestCase):
                              "stock lib/wine/aarch64-unix/wineserver.so")
             # The signed runtime itself is never changed.
             self.assertEqual((stock / WINE_MODULES / "ntdll.so").read_text(), "stock ntdll.so")
+
+    def test_release_tree_replaces_the_server_next_to_the_loader(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stock, package, manifest = self.make_release(root)
+            (stock / "bin").symlink_to("MacOS")
+            (stock / "MacOS/widl").write_text("stock tool")
+            tree = release_tree(package, manifest, stock, root / "cache") / "Contents"
+            self.assertEqual((tree / WINE_SERVER).read_text(), "rebuilt wineserver")
+            self.assertFalse((tree / WINE_SERVER).is_symlink())
+            # Both ways to the server reach the rebuilt one, the other tools stay links.
+            self.assertEqual((tree / "bin/wineserver").resolve(), (tree / WINE_SERVER).resolve())
+            self.assertTrue((tree / "MacOS/widl").is_symlink())
+            self.assertEqual((stock / WINE_SERVER).read_text(), "stock wineserver")
+            # A runtime tree of the previous release is another one, not changed in place.
+            manifest["wineserver_sha256"] = digest(stock / WINE_SERVER)
+            (package / "wineserver").write_text("stock wineserver")
+            other = release_tree(package, manifest, stock, root / "cache") / "Contents"
+            self.assertNotEqual(other, tree)
+            self.assertEqual((tree / WINE_SERVER).read_text(), "rebuilt wineserver")
 
     def test_release_tree_refuses_a_package_without_ntdll_or_another_runtime(self):
         with tempfile.TemporaryDirectory() as temp:

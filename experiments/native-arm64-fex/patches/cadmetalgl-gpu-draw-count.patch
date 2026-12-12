@@ -1,0 +1,1650 @@
+diff --git a/src/core/api/buffer.mm b/src/core/api/buffer.mm
+index 742f794..fe71676 100644
+--- a/src/core/api/buffer.mm
++++ b/src/core/api/buffer.mm
+@@ -88,6 +88,9 @@ void returnReleasedMemory() {
+     return storage;
+ }
+ 
++// The largest glCopyBufferSubData run on the CPU when neither buffer is busy.
++constexpr GLsizeiptr kCpuCopyMax = 64 << 10;
++
+ bool gpuBusy(Context& ctx, const Buffer& buffer) {
+     return buffer.lastUseSerial && !ctx.share().queue.isComplete(buffer.lastUseSerial);
+ }
+@@ -724,6 +727,21 @@ void CopyBufferSubData(Context& ctx, GLenum readTarget, GLenum writeTarget, GLin
+     // Any non-persistent mapping of either buffer (GL 4.6 section 6.7).
+     if (src->mappedNonPersistent() || dst->mappedNonPersistent()) return ctx.setError(GL_INVALID_OPERATION);
+     if (!size) return;
++    // A small copy from a source the GPU no longer writes to a destination it no
++    // longer uses runs on the CPU: a map of the destination then waits for nothing.
++    // SOLIDWORKS's culling reads its counters with copies and maps, three a frame:
++    // the first waits for the frame's GPU work, the others found the source idle
++    // and each cost a commit and a GPU round trip.
++    const auto idle = [&](uint64_t serial) { return !serial || ctx.share().queue.isComplete(serial); };
++    if (size <= kCpuCopyMax && !src->mapped && !dst->mapped && src->contents() && dst->contents() &&
++        idle(src->lastWriteSerial) && idle(dst->lastUseSerial)) {
++        std::memmove(dst->contents() + writeOffset, src->contents() + readOffset, static_cast<size_t>(size));
++        if (dst->shadowValid) dst->shadowWrite(writeOffset, size, dst->contents() + writeOffset);
++        stats::count(&stats::Frame::cpuBufferCopies);
++        ++dst->version;
++        dst->wrote(writeOffset, size);
++        return;
++    }
+     [ctx.stream().blit(true) copyFromBuffer:src->mtl sourceOffset:static_cast<NSUInteger>(readOffset) toBuffer:dst->mtl
+                         destinationOffset:static_cast<NSUInteger>(writeOffset) size:static_cast<NSUInteger>(size)];
+     // The copied bytes are on the CPU when the source has no pending GPU
+diff --git a/src/core/api/draw.mm b/src/core/api/draw.mm
+index f744b2d..32be273 100644
+--- a/src/core/api/draw.mm
++++ b/src/core/api/draw.mm
+@@ -360,11 +360,19 @@ void multiDrawElementsIndirect(Context& ctx, GLenum mode, GLenum type, const voi
+ // GL 4.6 / GL_ARB_indirect_parameters: the draw count is the uint at
+ // `offset` in PARAMETER_BUFFER (read on the CPU after any GPU write to it),
+ // at most `maxdrawcount`. -1 with the GL error set.
+-GLsizei parameterDrawCount(Context& ctx, GLintptr offset, GLsizei maxdrawcount) {
+-    if (offset < 0 || offset % 4 || maxdrawcount < 0) return ctx.setError(GL_INVALID_VALUE), -1;
++// The errors of a count at `offset` in PARAMETER_BUFFER: false with the GL error set.
++bool parameterCountValid(Context& ctx, GLintptr offset, GLsizei maxdrawcount) {
++    if (offset < 0 || offset % 4 || maxdrawcount < 0) return ctx.setError(GL_INVALID_VALUE), false;
+     Buffer* buffer = ctx.state.parameterBuffer.get();
+     if (!buffer || !buffer->mtl || 4 > buffer->size - offset || buffer->mappedNonPersistent())
+-        return ctx.setError(GL_INVALID_OPERATION), -1;
++        return ctx.setError(GL_INVALID_OPERATION), false;
++    return true;
++}
++
++GLsizei parameterDrawCount(Context& ctx, GLintptr offset, GLsizei maxdrawcount) {
++    if (!parameterCountValid(ctx, offset, maxdrawcount)) return -1;
++    Buffer* buffer = ctx.state.parameterBuffer.get();
++    stats::count(&stats::Frame::indirectCountCpu);
+     if (buffer->lastWriteSerial) waitForGpuUnlocked(ctx, buffer->lastWriteSerial, true);
+     // Another context may have specified the buffer again during the wait.
+     if (!buffer->mtl || 4 > buffer->size - offset) return ctx.setError(GL_INVALID_OPERATION), -1;
+@@ -373,6 +381,18 @@ GLsizei parameterDrawCount(Context& ctx, GLintptr offset, GLsizei maxdrawcount)
+     return static_cast<GLsizei>(std::min<uint32_t>(count, static_cast<uint32_t>(maxdrawcount)));
+ }
+ 
++// A validated multi-draw with its count in PARAMETER_BUFFER at `offset`,
++// drawn with the count read by the GPU (DrawState::drawIndirectCount): false,
++// having drawn nothing, when the CPU must read it.
++bool drawCountOnGpu(Context& ctx, GLenum mode, GLenum type, const void* indirect, GLintptr offset, GLsizei maxdrawcount,
++                    uintptr_t step) {
++    Buffer* commands = ctx.state.drawIndirectBuffer.get();
++    Buffer* counts = ctx.state.parameterBuffer.get();
++    if (!commands || !counts) return false;
++    return ctx.draw().drawIndirectCount(mode, type, *commands, reinterpret_cast<uintptr_t>(indirect), maxdrawcount, step, *counts,
++                                        static_cast<uintptr_t>(offset));
++}
++
+ // The errors each command of a multi-draw would generate, checked once
+ // before any command is read, so that they are generated when none draws.
+ bool validMultiDraw(Context& ctx, GLenum mode, const GLenum* type, const void* indirect) {
+@@ -413,6 +433,8 @@ void MultiDrawArraysIndirectCount(Context& ctx, GLenum mode, const void* indirec
+     if (stride < 0 || stride % 4) return ctx.setError(GL_INVALID_VALUE);
+     if (!validMultiDraw(ctx, mode, nullptr, indirect)) return;
+     const uintptr_t step = stride ? static_cast<uintptr_t>(stride) : 16;
++    if (!parameterCountValid(ctx, drawcount, maxdrawcount) || !indirectCommandsFit(ctx, indirect, maxdrawcount, step, 16)) return;
++    if (maxdrawcount == 0 || drawCountOnGpu(ctx, mode, GL_NONE, indirect, drawcount, maxdrawcount, step)) return;
+     const GLsizei count = parameterDrawCount(ctx, drawcount, maxdrawcount);
+     if (count < 0 || !indirectCommandsFit(ctx, indirect, maxdrawcount, step, 16)) return;
+     multiDrawArraysIndirect(ctx, mode, indirect, count, step);
+@@ -424,6 +446,8 @@ void MultiDrawElementsIndirectCount(Context& ctx, GLenum mode, GLenum type, cons
+     if (stride < 0 || stride % 4) return ctx.setError(GL_INVALID_VALUE);
+     if (!validMultiDraw(ctx, mode, &type, indirect)) return;
+     const uintptr_t step = stride ? static_cast<uintptr_t>(stride) : 20;
++    if (!parameterCountValid(ctx, drawcount, maxdrawcount) || !indirectCommandsFit(ctx, indirect, maxdrawcount, step, 20)) return;
++    if (maxdrawcount == 0 || drawCountOnGpu(ctx, mode, type, indirect, drawcount, maxdrawcount, step)) return;
+     const GLsizei count = parameterDrawCount(ctx, drawcount, maxdrawcount);
+     if (count < 0 || !indirectCommandsFit(ctx, indirect, maxdrawcount, step, 20)) return;
+     multiDrawElementsIndirect(ctx, mode, type, indirect, count, step);
+diff --git a/src/core/draw.h b/src/core/draw.h
+index df6c678..e4ca3f8 100644
+--- a/src/core/draw.h
++++ b/src/core/draw.h
+@@ -118,6 +118,25 @@ public:
+     // path (always with WINEMETALGL_TESS_MDI_GPU=0).
+     bool drawPatchesIndirectGpu(GLenum type, Buffer& commands, uintptr_t offset, GLsizei drawcount, uintptr_t stride);
+ 
++    // glMultiDraw*IndirectCount (validated by the caller: the commands fit
++    // for `maxCount`, the parameter buffer holds the count at `countOffset`)
++    // with the draw count read by the GPU, so the CPU neither waits for the
++    // culling that wrote the count nor ends the pass in progress. A prelude
++    // kernel takes the commands below the count: for a program without
++    // textures it encodes them into an indirect command buffer the pass
++    // executes; otherwise (Metal's indirect command buffers bind no textures)
++    // it copies them, the others zeroed, and the pass draws `maxCount` Metal
++    // indirect draws. Only for commands and counts written before the command
++    // buffer being recorded (the prelude runs ahead of it; SOLIDWORKS's culling
++    // ends at a command barrier, which commits: CommandStream::memoryBarrier)
++    // and draws the GPU path takes (indirectCpuReason; provoking-last lists
++    // for triangles and lines; no gl_DrawID). True when it drew, or reported
++    // the state's error; false, having drawn nothing, for the CPU path (always
++    // with WINEMETALGL_GPU_DRAW_COUNT=0; =mask never uses indirect command
++    // buffers).
++    bool drawIndirectCount(GLenum mode, GLenum type, Buffer& commands, uintptr_t offset, GLsizei maxCount, uintptr_t stride,
++                           Buffer& counts, uintptr_t countOffset);
++
+     // glDispatchCompute / glDispatchComputeIndirect (validated by the caller);
+     // `indirect` is the DISPATCH_INDIRECT_BUFFER, or null.
+     void dispatch(GLuint x, GLuint y, GLuint z, Buffer* indirect, GLintptr offset);
+@@ -166,10 +185,29 @@ private:
+         id<MTLBuffer> buffer;
+         NSUInteger offset;
+         NSUInteger count = 1, stride = 0;
+-        // With `indexBuffers`, command i reads its indices from
+-        // indexBuffers[bufferOf[i]] instead of the draw's index buffer.
+-        const __strong id<MTLBuffer>* indexBuffers = nullptr;
++        // With `indexOffsets`, command i reads its indices from
++        // indexOffsets[bufferOf[i]] bytes further in the index buffer.
++        const NSUInteger* indexOffsets = nullptr;
+         const uint8_t* bufferOf = nullptr;
++        // drawIndirectCount: `buffer`, `offset`, `count` (maxdrawcount) and
++        // `stride` describe the GL commands, the GPU's draw count is the
++        // word at `countOffset` of `countBuffer`. issue() encodes a prelude
++        // kernel (after prepare(), whose commit would move the draw to the
++        // next command buffer) that writes, with `countMode` 1, commands
++        // `icbRange` of `icb` (DrawState::icbRange), which the pass executes;
++        // with 2, a copy of the commands with those past the count made
++        // empty, drawn as one Metal indirect draw each. A command reads at
++        // most `countIndices` indices of the draw's index buffer (with
++        // `countUnit`, the copies of DrawState::rotatedElements,
++        // `countPhaseStride` indices apart).
++        int countMode = 0;
++        int countKind = -1;  // 0: 16-bit indices, 1: 32-bit indices, 2: arrays
++        id<MTLBuffer> countBuffer = nil;
++        NSUInteger countOffset = 0;
++        uint32_t countUnit = 0, countIndices = 0, countPhaseStride = 0;
++        id<MTLIndirectCommandBuffer> icb = nil;
++        id<MTLBuffer> icbArgs = nil;
++        NSRange icbRange{0, 0};
+     };
+     // Encodes one draw. indexData (CPU, uint32) or indexBuffer select indexed drawing.
+     // minVertex/vertexSpan is the vertex range attribute conversion must cover.
+@@ -192,8 +230,14 @@ private:
+     // mode Metal draws, `indexBuffer` and `indexType` the indices, and
+     // `source` the commands the GPU reads. False: the CPU reads them.
+     bool listProvokingLast(GLenum& mode, GLenum type, Buffer& commands, uintptr_t offset, GLsizei count, uintptr_t stride,
+-                           Buffer* elements, IndirectSource& source, __strong id<MTLBuffer>& indexBuffer, MTLIndexType& indexType);
+-    id<MTLBuffer> rotatedElements(Buffer& elements, GLenum type, uint32_t unit, uint32_t phase);
++                           Buffer* elements, IndirectSource& source, __strong id<MTLBuffer>& indexBuffer, NSUInteger& indexOffset,
++                           MTLIndexType& indexType);
++    // The buffer of the copies of `elements` (of `type` indices) that list
++    // each primitive's last vertex first, for primitives of `unit` (3:
++    // triangles, 2: lines) vertices from index p, at p * phaseStride indices
++    // (Buffer::RotatedIndices): those of the phases in `phases` (bit p) are
++    // brought up to date. Nil if it cannot be made.
++    id<MTLBuffer> rotatedElements(Buffer& elements, GLenum type, uint32_t unit, uint32_t phases, uint32_t& phaseStride);
+     id<MTLBuffer> provokingLastPattern(GLenum mode, uint64_t count);
+     // WINEMETALGL_STATS: counts and describes `reason` for the draw.
+     void noteIndirectCpu(stats::IndirectCpu reason, GLenum mode, GLenum type, LinkedProgram& program);
+@@ -503,7 +547,19 @@ private:
+     // prefix), and its per-command choices of rotated element buffers.
+     std::unordered_map<GLenum, IndexPattern> provokingPatterns_;
+     std::vector<uint8_t> commandPhases_;
+-    id<MTLBuffer> phaseBuffers_[3] = {nil, nil, nil};
++    NSUInteger phaseOffsets_[3] = {0, 0, 0};
++    // Indirect command buffers of drawIndirectCount: each used by one command
++    // buffer at a time (`serial`), its commands handed out in ranges.
++    struct IcbArena {
++        id<MTLIndirectCommandBuffer> icb = nil;
++        id<MTLBuffer> args = nil;  // WmglCommandBuffer naming icb
++        NSUInteger capacity = 0, used = 0;
++        uint64_t serial = 0;
++    };
++    std::vector<IcbArena> icbArenas_;
++    size_t icbCurrent_ = SIZE_MAX;
++    // `count` commands of an arena for the command buffer being recorded; false if none.
++    bool icbRange(NSUInteger count, IndirectSource& source);
+     const IndexPattern* indexPattern(GLenum mode, bool rotate, GLsizei count);
+     // The draw target validateDraw built, for the same draw's first prepare()
+     // (validatedFor_: drawCount_ of that draw, 0: none).
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index ceb3487..7eae772 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -1752,7 +1752,15 @@ VertexFetch vertexFetch(const shader::StageOutput::VertexInput& input, const Ver
+     for (size_t i = 0; i < program.link.samplers.size(); ++i)
+         samplerBinding(program, i, preparedSamplers_[i].view, preparedSamplers_[i].sampler, &preparedSamplers_[i].texture);
+     preparedProgram_ = &program;
+-    for (size_t i = 0; i < program.link.images.size(); ++i) imageBinding(program, i);
++    // A clear waiting for a pass of the target (CommandStream::resolveClearsUsing)
++    // runs before the draw's pass when the draw samples or images its textures.
++    CommandStream& stream = ctx_.stream();
++    for (size_t i = 0; i < program.link.images.size(); ++i) {
++        id<MTLTexture> view = imageBinding(program, i);
++        if (stream.clearsPending()) stream.resolveClearsUsing(view);
++    }
++    if (stream.clearsPending())
++        for (const PreparedSampler& s : preparedSamplers_) stream.resolveClearsUsing(s.view);
+     prepareImageShadows(program);
+ }
+ 
+@@ -2290,6 +2298,41 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+ bool drawOffsetFits(int64_t v) { return v >= -32768 && v <= 32767; }
+ }  // namespace
+ 
++namespace {
++
++// The kernels that encode a multi-draw's commands below the GPU's draw count
++// into an indirect command buffer: 16-bit indices (0), 32-bit indices (1),
++// arrays (2).
++id<MTLComputePipelineState> countKernel(int kind) {
++    static std::once_flag once;
++    static id<MTLComputePipelineState> states[3] = {nil, nil, nil};
++    std::call_once(once, [] {
++        static NSString* const names[3] = {@"wmgl_count_elements_u16", @"wmgl_count_elements_u32", @"wmgl_count_arrays"};
++        for (int k = 0; k < 3; ++k) {
++            id<MTLFunction> function = [Device::get().utilityLibrary() newFunctionWithName:names[k]];
++            NSError* error = nil;
++            if (function) states[k] = [Device::get().mtl() newComputePipelineStateWithFunction:function error:&error];
++            if (!states[k]) WMGL_ERR(Pipeline, "multi-draw count kernel: %s", error ? error.localizedDescription.UTF8String : "missing");
++        }
++    });
++    return kind >= 0 && kind < 3 ? states[kind] : nil;
++}
++
++// The kernel that copies a multi-draw's commands with those at or past the
++// GPU's draw count made empty (wmgl_count_mask).
++id<MTLComputePipelineState> countMaskKernel() {
++    static id<MTLComputePipelineState> state = [] {
++        id<MTLFunction> function = [Device::get().utilityLibrary() newFunctionWithName:@"wmgl_count_mask"];
++        NSError* error = nil;
++        id<MTLComputePipelineState> made = function ? [Device::get().mtl() newComputePipelineStateWithFunction:function error:&error] : nil;
++        if (!made) WMGL_ERR(Pipeline, "multi-draw count kernel: %s", error ? error.localizedDescription.UTF8String : "missing");
++        return made;
++    }();
++    return state;
++}
++
++}  // namespace
++
+ bool DrawState::issue(GLenum mode, GLint first, GLsizei count, GLsizei instances, const uint32_t* indexData,
+                       id<MTLBuffer> indexBuffer, NSUInteger indexOffset, MTLIndexType indexType, GLint baseVertex,
+                       GLint minVertex, GLsizei vertexSpan, bool listed, const IndirectSource* indirect,
+@@ -2341,6 +2384,7 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+         WMGL_WARN(Draw, "too many vertex buffers for one draw");
+         return false;
+     }
++    if (indirect && indirect->countMode == 1) key.indirectCommands = 1;
+     // Consecutive draws often have the same pipeline: compared before the cache's hash.
+     id<MTLRenderPipelineState> pipeline = nil;
+     stats::Timer phase(&stats::Frame::drawPipelineNanos);  // then bind, then encode
+@@ -2383,6 +2427,61 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+         indexOffset = allocation.offset;
+         indexType = MTLIndexTypeUInt16;
+     }
++    IndirectSource counted;
++    if (indirect && indirect->countMode) {
++        // A multi-draw count the GPU reads (drawIndirectCount): a prelude
++        // kernel for the command buffer the draw is in turns the commands
++        // below the count into what the pass draws.
++        CommandStream& stream = ctx_.stream();
++        counted = *indirect;
++        const uint32_t words = indirect->countKind == 2 ? 4 : 5;
++        id<MTLComputePipelineState> kernel = indirect->countMode == 1 ? countKernel(indirect->countKind) : countMaskKernel();
++        TransientAllocation masked;
++        if (indirect->countMode == 2) {
++            masked = transient_.allocate(indirect->count * words * 4, serial, 16, TransientSite::Index);
++            if (!masked.buffer) return false;
++        } else if (!icbRange(indirect->count, counted)) {
++            return false;
++        }
++        id<MTLComputeCommandEncoder> pre = kernel ? stream.preludeCompute() : nil;
++        if (!pre) return false;
++        [pre setComputePipelineState:kernel];
++        [pre setBuffer:indirect->buffer offset:0 atIndex:0];
++        [pre setBuffer:indirect->countBuffer offset:0 atIndex:1];
++        if (indirect->countMode == 1) {
++            const uint32_t params[9] = {static_cast<uint32_t>(indirect->offset / 4), static_cast<uint32_t>(indirect->stride / 4),
++                                        static_cast<uint32_t>(indirect->count), static_cast<uint32_t>(indirect->countOffset / 4),
++                                        static_cast<uint32_t>(native), indirect->countUnit, indirect->countIndices,
++                                        static_cast<uint32_t>(counted.icbRange.location), indirect->countPhaseStride};
++            [pre setBuffer:counted.icbArgs offset:0 atIndex:2];
++            [pre setBytes:params length:sizeof(params) atIndex:3];
++            if (indexBuffer) [pre setBuffer:indexBuffer offset:indexOffset atIndex:4];
++            [pre useResource:counted.icb usage:MTLResourceUsageWrite];
++        } else {
++            const uint32_t params[8] = {static_cast<uint32_t>(indirect->offset / 4), static_cast<uint32_t>(indirect->stride / 4),
++                                        static_cast<uint32_t>(indirect->count), static_cast<uint32_t>(indirect->countOffset / 4),
++                                        words, indirect->countUnit, indirect->countPhaseStride,
++                                        indirect->countKind == 2 ? UINT32_MAX : indirect->countIndices};
++            [pre setBuffer:masked.buffer offset:masked.offset atIndex:2];
++            [pre setBytes:params length:sizeof(params) atIndex:3];
++            counted = IndirectSource{masked.buffer, masked.offset, indirect->count, NSUInteger{words} * 4};
++        }
++        const NSUInteger width = std::min<NSUInteger>(256, kernel.maxTotalThreadsPerThreadgroup);
++        [pre dispatchThreads:MTLSizeMake(indirect->count, 1, 1) threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
++        indirect = &counted;
++    }
++    if (indirect && indirect->icb) {
++        // The commands the prelude kernel encoded (wmgl_count_*), executed
++        // with the state bound above.
++        if (indexBuffer) [encoder useResource:indexBuffer usage:MTLResourceUsageRead stages:MTLRenderStageVertex];
++        [encoder executeCommandsInBuffer:indirect->icb withRange:indirect->icbRange];
++        stats::countRenderDraw(indirect->count - 1);
++        ctx_.stream().noteDraw();
++        // What the encoder has bound is not known after the commands ran.
++        encoderState_.pass = 0;
++        encoderState_.pipeline = nil;
++        return true;
++    }
+     if (indirect) {
+         // The GL command structures are Metal's indirect arguments
+         // (MTLDraw[Indexed]PrimitivesIndirectArguments), field for field;
+@@ -2393,8 +2492,8 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+             if (indexBuffer)
+                 [encoder drawIndexedPrimitives:native
+                                      indexType:indexType
+-                                   indexBuffer:indirect->indexBuffers ? indirect->indexBuffers[indirect->bufferOf[i]] : indexBuffer
+-                             indexBufferOffset:indexOffset
++                                   indexBuffer:indexBuffer
++                             indexBufferOffset:indexOffset + (indirect->indexOffsets ? indirect->indexOffsets[indirect->bufferOf[i]] : 0)
+                                 indirectBuffer:indirect->buffer
+                           indirectBufferOffset:at];
+             else
+@@ -2635,23 +2734,155 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+     IndirectSource source{commands.mtl, static_cast<NSUInteger>(offset), static_cast<NSUInteger>(count),
+                           static_cast<NSUInteger>(stride)};
+     id<MTLBuffer> indexBuffer = elements ? elements->mtl : nil;
++    NSUInteger indexOffset = 0;
+     MTLIndexType indexType = type == GL_UNSIGNED_SHORT ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+     GLenum drawMode = mode;
+-    if (lastVertex &&
+-        !listProvokingLast(drawMode, type, commands, offset, count, stride, elements, source, indexBuffer, indexType)) {
++    if (lastVertex && !listProvokingLast(drawMode, type, commands, offset, count, stride, elements, source, indexBuffer, indexOffset,
++                                         indexType)) {
+         if (stats::g_enabled) noteIndirectCpu(stats::kIndirectPrimitive, mode, type, *current);
+         return 0;
+     }
+     stats::count(&stats::Frame::indirectGpu, static_cast<uint64_t>(count));
+     if (count > 1) stats::count(&stats::Frame::indirectGpuBatches);
+     if (lastVertex) stats::count(&stats::Frame::indirectGpuLastVertex, static_cast<uint64_t>(count));
+-    issue(drawMode, 0, 0, 1, nullptr, indexBuffer, 0, indexType, 0, 0, 0, lastVertex, &source);
++    issue(drawMode, 0, 0, 1, nullptr, indexBuffer, indexOffset, indexType, 0, 0, 0, lastVertex, &source);
+     const uint64_t serial = ctx_.stream().serial();
+     commands.lastUseSerial = serial;
+     if (elements && indexBuffer == elements->mtl) elements->lastUseSerial = serial;
+     return count;
+ }
+ 
++bool DrawState::icbRange(NSUInteger count, IndirectSource& source) {
++    CommandStream& stream = ctx_.stream();
++    const uint64_t serial = stream.serial();
++    IcbArena* arena = icbCurrent_ < icbArenas_.size() ? &icbArenas_[icbCurrent_] : nullptr;
++    if (!arena || arena->serial != serial || arena->used + count > arena->capacity) {
++        arena = nullptr;
++        for (size_t i = 0; i < icbArenas_.size(); ++i) {
++            IcbArena& a = icbArenas_[i];
++            if (a.capacity < count || (a.serial && a.serial != serial && !stream.queue().isComplete(a.serial))) continue;
++            if (a.serial == serial && a.used + count > a.capacity) continue;
++            if (a.serial != serial) a.used = 0;
++            arena = &a;
++            icbCurrent_ = i;
++            break;
++        }
++    }
++    if (!arena) {
++        constexpr NSUInteger kMaxCommands = 1u << 16;
++        constexpr size_t kMaxArenas = 48;
++        if (count > kMaxCommands || icbArenas_.size() >= kMaxArenas) return false;
++        id<MTLFunction> function = [Device::get().utilityLibrary() newFunctionWithName:@"wmgl_count_arrays"];
++        id<MTLArgumentEncoder> encoder = [function newArgumentEncoderWithBufferIndex:2];
++        if (!encoder) return false;
++        MTLIndirectCommandBufferDescriptor* desc = [MTLIndirectCommandBufferDescriptor new];
++        desc.commandTypes = MTLIndirectCommandTypeDraw | MTLIndirectCommandTypeDrawIndexed;
++        desc.inheritPipelineState = YES;
++        desc.inheritBuffers = YES;
++        desc.maxVertexBufferBindCount = 0;
++        desc.maxFragmentBufferBindCount = 0;
++        NSUInteger capacity = 4096;
++        while (capacity < count) capacity *= 2;
++        IcbArena a;
++        a.icb = [Device::get().mtl() newIndirectCommandBufferWithDescriptor:desc maxCommandCount:capacity
++                                                                    options:MTLResourceStorageModePrivate];
++        a.args = [Device::get().mtl() newBufferWithLength:std::max<NSUInteger>(16, encoder.encodedLength)
++                                                  options:MTLResourceStorageModeShared];
++        if (!a.icb || !a.args) return false;
++        [encoder setArgumentBuffer:a.args offset:0];
++        [encoder setIndirectCommandBuffer:a.icb atIndex:0];
++        a.capacity = capacity;
++        icbArenas_.push_back(a);
++        icbCurrent_ = icbArenas_.size() - 1;
++        arena = &icbArenas_.back();
++        WMGL_INFO(Perf, "indirect command buffer %zu of %lu commands for multi-draw counts on the GPU", icbArenas_.size(),
++                  static_cast<unsigned long>(capacity));
++    }
++    arena->serial = serial;
++    source.icb = arena->icb;
++    source.icbArgs = arena->args;
++    source.icbRange = NSMakeRange(arena->used, count);
++    arena->used += count;
++    return true;
++}
++
++bool DrawState::drawIndirectCount(GLenum mode, GLenum type, Buffer& commands, uintptr_t offset, GLsizei maxCount, uintptr_t stride,
++                                  Buffer& counts, uintptr_t countOffset) {
++    // WINEMETALGL_GPU_DRAW_COUNT=0: the CPU reads every count; =mask: the
++    // masked commands only, no indirect command buffers.
++    static const int mode_ = [] {
++        const char* v = std::getenv("WINEMETALGL_GPU_DRAW_COUNT");
++        return !v ? 2 : v[0] == '0' ? 0 : std::strcmp(v, "mask") == 0 ? 1 : 2;
++    }();
++    if (!mode_ || maxCount <= 0 || mode == GL_PATCHES || Device::get().caps().drawOffsets16) return false;
++    const int kind = type == GL_NONE ? 2 : type == GL_UNSIGNED_INT ? 1 : type == GL_UNSIGNED_SHORT ? 0 : -1;
++    if (kind < 0 || !countMaskKernel()) return false;
++    if (!commands.mtl || !counts.mtl || commands.mappedNonPersistent() || counts.mappedNonPersistent()) return false;
++    if (offset % 4 || stride % 4 || countOffset % 4 || offset / 4 > UINT32_MAX || countOffset / 4 > UINT32_MAX ||
++        stride / 4 > UINT32_MAX || static_cast<uint64_t>(maxCount) * (stride / 4) > UINT32_MAX)
++        return false;
++    CommandStream& stream = ctx_.stream();
++    // The prelude runs ahead of the command buffer being recorded: nothing it
++    // reads may be written in it.
++    const uint64_t serial = stream.serial();
++    if (commands.lastWriteSerial == serial || counts.lastWriteSerial == serial) return false;
++    ImageShadowScope shadows(*this);
++    beginDraw(mode);
++    // Errors (and a draw conditional rendering discards) as the CPU path's first command reports them.
++    if (!validateDraw(mode) || !conditionalRenderAllows(ctx_)) return true;
++    LinkedProgram* current = executable();
++    if (!current) return false;
++    bool lastVertex = false;
++    if (indirectCpuReason(mode, type, *current, &lastVertex) != stats::kIndirectCpuReasons) return false;
++    // gl_DrawID is a uniform set for each command.
++    if (Program* owner = stageProgram(*current, static_cast<int>(Stage::Vertex));
++        owner && owner->linked && owner->linked->link.builtinUniforms.drawId >= 0)
++        return false;
++    Buffer* elements = kind != 2 ? ctx_.state.vertexArray->elementBuffer.get() : nullptr;
++    if (kind != 2 && (!elements || !elements->mtl || elements->mappedNonPersistent())) return false;
++    id<MTLBuffer> indexBuffer = elements ? elements->mtl : nil;
++    uint32_t unit = 0, phaseStride = 0, indexCount = 0;
++    if (elements) {
++        const uint64_t indices = static_cast<uint64_t>(std::max<GLsizeiptr>(0, elements->size)) / (kind ? 4 : 2);
++        indexCount = static_cast<uint32_t>(std::min<uint64_t>(indices, UINT32_MAX));
++    }
++    if (lastVertex) {
++        // Each command's primitives start at its first index: the copy of the
++        // element buffer whose primitives start where they do (listProvokingLast),
++        // which the kernels choose from the first index.
++        if (kind == 2 || (mode != GL_TRIANGLES && mode != GL_LINES)) return false;
++        unit = mode == GL_TRIANGLES ? 3 : 2;
++        if (!(indexBuffer = rotatedElements(*elements, type, unit, (1u << unit) - 1, phaseStride))) return false;
++    }
++    const uint32_t words = kind == 2 ? 4 : 5;
++    // Metal's indirect command buffers draw only with pipelines whose
++    // functions bind no texture or sampler of their own (argument buffers
++    // aside): the others draw every command of the multi-draw, those at or
++    // past the count made empty.
++    const bool textures = !current->link.samplers.empty() || !current->link.images.empty();
++    IndirectSource source{commands.mtl, static_cast<NSUInteger>(offset), static_cast<NSUInteger>(maxCount),
++                          static_cast<NSUInteger>(stride ? stride : words * 4)};
++    source.countMode = mode_ == 2 && !textures && countKernel(kind) ? 1 : 2;
++    source.countKind = kind;
++    source.countBuffer = counts.mtl;
++    source.countOffset = static_cast<NSUInteger>(countOffset);
++    source.countUnit = unit;
++    source.countPhaseStride = phaseStride;
++    source.countIndices = indexCount;
++    const bool drew = issue(mode, 0, 0, 1, nullptr, indexBuffer, 0, kind == 1 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16, 0, 0, 0,
++                            lastVertex, &source);
++    if (!drew) return false;
++    stats::count(&stats::Frame::indirectCountGpu);
++    if (source.countMode == 1) stats::count(&stats::Frame::indirectCountIcb);
++    stats::count(&stats::Frame::indirectGpu, static_cast<uint64_t>(maxCount));
++    stats::count(&stats::Frame::indirectGpuBatches);
++    if (lastVertex) stats::count(&stats::Frame::indirectGpuLastVertex, static_cast<uint64_t>(maxCount));
++    const uint64_t used = stream.serial();
++    commands.lastUseSerial = counts.lastUseSerial = used;
++    if (elements) elements->lastUseSerial = used;
++    return true;
++}
++
+ namespace {
+ 
+ // The utility kernels that copy element buffers of 16-bit (0) and 32-bit
+@@ -2674,27 +2905,24 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+ 
+ }  // namespace
+ 
+-id<MTLBuffer> DrawState::rotatedElements(Buffer& elements, GLenum type, uint32_t unit, uint32_t phase) {
++id<MTLBuffer> DrawState::rotatedElements(Buffer& elements, GLenum type, uint32_t unit, uint32_t phases, uint32_t& phaseStride) {
+     const int wide = type == GL_UNSIGNED_INT ? 1 : 0;
+-    std::unique_ptr<Buffer::RotatedIndices>& slot = elements.rotatedIndices[wide][unit == 3 ? phase : 3 + phase];
+-    if (slot && slot->mtl && slot->version == elements.version) return slot->mtl;
++    std::unique_ptr<Buffer::RotatedIndices>& slot = elements.rotatedIndices[wide][unit == 3 ? 0 : 1];
+     const size_t size = wide ? 4 : 2, n = static_cast<size_t>(std::max<GLsizeiptr>(0, elements.size)) / size;
++    // Copies 4-byte aligned (Metal's index buffer offsets), as many as there are phases.
++    const size_t stride = (n + 1) & ~size_t{1}, bytes = stride * unit * size;
++    if (slot && slot->mtl && slot->bytes == bytes) {
++        bool current = true;
++        for (uint32_t phase = 0; phase < unit; ++phase)
++            if ((phases >> phase) & 1) current &= slot->made[phase] && slot->versions[phase] == elements.version;
++        if (current) {
++            phaseStride = slot->phaseStride;
++            return slot->mtl;
++        }
++    }
+     id<MTLComputePipelineState> kernel = lastFirstKernel(wide);
+-    if (!elements.mtl || !n || n > UINT32_MAX || !kernel) return nil;
+-    const size_t bytes = n * size;
+-    // The copy is made on the GPU, in order with the commands that write
+-    // the element buffer and those that read the copy: after changes whose
+-    // ranges the buffer recorded, only the primitives they touch.
+-    size_t from = 0, to = n, low = 0, high = 0;
+-    const bool update = slot && slot->mtl && slot->bytes == bytes && elements.changedSince(slot->version, low, high);
+-    if (update) {
+-        from = std::min(n, low / size);
+-        to = std::min(n, (high + size - 1) / size);
+-        // Whole primitives: from the start of the one `from` is in.
+-        if (from > phase) from -= (from - phase) % unit;
+-        else from = 0;
+-        if (to > phase) to = std::min(n, to + (unit - (to - phase) % unit) % unit);
+-    } else {
++    if (!elements.mtl || !n || stride * unit > UINT32_MAX || !kernel) return nil;
++    if (!slot || !slot->mtl || slot->bytes != bytes) {
+         slot.reset();
+         if (Buffer::rotatedBytes() + bytes > Buffer::kMaxRotatedBytes) return nil;
+         id<MTLBuffer> mtl = [Device::get().mtl() newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+@@ -2702,14 +2930,31 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+         slot = std::make_unique<Buffer::RotatedIndices>();
+         slot->mtl = mtl;
+         slot->bytes = bytes;
++        slot->phaseStride = static_cast<uint32_t>(stride);
+         Buffer::rotatedBytes() += bytes;
+     }
+-    slot->version = elements.version;
+-    if (to > from) {
++    for (uint32_t phase = 0; phase < unit; ++phase) {
++        if (!((phases >> phase) & 1) || (slot->made[phase] && slot->versions[phase] == elements.version)) continue;
++        // The copy is made on the GPU, in order with the commands that write
++        // the element buffer and those that read the copy: after changes whose
++        // ranges the buffer recorded, only the primitives they touch.
++        size_t from = 0, to = n, low = 0, high = 0;
++        const bool update = slot->made[phase] && elements.changedSince(slot->versions[phase], low, high);
++        if (update) {
++            from = std::min(n, low / size);
++            to = std::min(n, (high + size - 1) / size);
++            // Whole primitives: from the start of the one `from` is in.
++            if (from > phase) from -= (from - phase) % unit;
++            else from = 0;
++            if (to > phase) to = std::min(n, to + (unit - (to - phase) % unit) % unit);
++        }
++        slot->made[phase] = true;
++        slot->versions[phase] = elements.version;
++        if (to <= from) continue;
+         id<MTLComputeCommandEncoder> compute = ctx_.stream().compute();
+         [compute setComputePipelineState:kernel];
+         [compute setBuffer:elements.mtl offset:0 atIndex:0];
+-        [compute setBuffer:slot->mtl offset:0 atIndex:1];
++        [compute setBuffer:slot->mtl offset:phase * stride * size atIndex:1];
+         const uint32_t params[4] = {static_cast<uint32_t>(n), unit, phase, static_cast<uint32_t>(from)};
+         [compute setBytes:params length:sizeof(params) atIndex:2];
+         const NSUInteger width = std::min<NSUInteger>(256, kernel.maxTotalThreadsPerThreadgroup);
+@@ -2719,6 +2964,7 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+                   elements.name, unit == 3 ? "triangles" : "lines", phase, update ? "updated" : "copied", to - from, n,
+                   Buffer::rotatedBytes().load() / 1024);
+     }
++    phaseStride = slot->phaseStride;
+     return slot->mtl;
+ }
+ 
+@@ -2746,7 +2992,7 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+ 
+ bool DrawState::listProvokingLast(GLenum& mode, GLenum type, Buffer& commands, uintptr_t offset, GLsizei count,
+                                   uintptr_t stride, Buffer* elements, IndirectSource& source, __strong id<MTLBuffer>& indexBuffer,
+-                                  MTLIndexType& indexType) {
++                                  NSUInteger& indexOffset, MTLIndexType& indexType) {
+     // The commands are read here: only those no GPU work is writing.
+     if (count <= 0) return false;
+     if (commands.lastWriteSerial && !ctx_.stream().queue().isComplete(commands.lastWriteSerial)) return false;
+@@ -2769,14 +3015,16 @@ void appendMetalList(GLenum mode, const std::vector<uint32_t>& v, bool rotate, s
+             commandPhases_[static_cast<size_t>(i)] = phase;
+             used |= 1u << phase;
+         }
+-        for (uint32_t phase = 0; phase < 3; ++phase) {
+-            phaseBuffers_[phase] = nil;
+-            if ((used >> phase) & 1)
+-                if (!(phaseBuffers_[phase] = rotatedElements(*elements, type, unit, phase))) return false;
+-        }
+-        indexBuffer = phaseBuffers_[__builtin_ctz(used)];
++        uint32_t phaseStride = 0;
++        id<MTLBuffer> rotated = rotatedElements(*elements, type, unit, used, phaseStride);
++        if (!rotated) return false;
++        const NSUInteger size = type == GL_UNSIGNED_INT ? 4 : 2;
++        for (uint32_t phase = 0; phase < 3; ++phase) phaseOffsets_[phase] = NSUInteger{phase} * phaseStride * size;
++        indexBuffer = rotated;
++        indexOffset = phaseOffsets_[__builtin_ctz(used)];
+         if (used & (used - 1)) {
+-            source.indexBuffers = phaseBuffers_;
++            indexOffset = 0;
++            source.indexOffsets = phaseOffsets_;
+             source.bufferOf = commandPhases_.data();
+         }
+         return true;
+diff --git a/src/core/metal/command_stream.h b/src/core/metal/command_stream.h
+index f86125d..117bb2f 100644
+--- a/src/core/metal/command_stream.h
++++ b/src/core/metal/command_stream.h
+@@ -88,8 +88,20 @@ public:
+     // load action (a pass on this target already has draws) — the caller then
+     // clears with a draw.
+     bool clearWithLoadAction(const RenderTargetDesc& target, const PendingClear& clear);
+-    // Forces pending load-action clears to execute (empty pass).
++    // Forces pending load-action clears to execute (empty pass), parked ones
++    // too.
+     void resolvePendingClear();
++    // A full clear of a target followed by work on other targets is parked:
++    // it stays the load action of the target's next pass, unless something
++    // else uses its textures first, which runs it as an empty pass: a draw
++    // sampling them (resolveClearsUsing), a pass on an overlapping target, a
++    // blit, dispatch, present or app-visible commit (resolvePendingClear).
++    // Saves the store of a whole target, which a tile-based GPU otherwise
++    // writes for nothing (SOLIDWORKS clears its overlay and main layers well
++    // before drawing them). WINEMETALGL_PARK_CLEARS=0 runs them at once.
++    // Runs the pending or parked clears of targets with `texture`.
++    void resolveClearsUsing(id<MTLTexture> texture);
++    bool clearsPending() const { return pending_.any() || !parked_.empty(); }
+     // Ends a pass open on `color` that carries a resolve texture,
+     // resolving into it; false if no such pass is open (the caller resolves).
+     bool resolveOpenPass(id<MTLTexture> color);
+@@ -236,7 +248,7 @@ public:
+     uint64_t lastCommitted() const { return lastCommitted_; }
+     // Serial a fence created now covers: the command buffer being recorded, or,
+     // when nothing is recorded or pending, the last committed one (0 if none).
+-    uint64_t fenceSerial() { return buffer_ || pending_.any() ? serial() : lastCommitted_; }
++    uint64_t fenceSerial() { return buffer_ || clearsPending() ? serial() : lastCommitted_; }
+ 
+     Queue& queue() { return queue_; }
+     bool hasDraws() const { return drawsInPass_; }
+@@ -308,6 +320,21 @@ private:
+     RenderTargetDesc target_;
+     RenderTargetDesc pendingTarget_;
+     PendingClear pending_;
++    // Parked clears (resolvePendingClear), oldest first: their targets share
++    // no texture with each other, the pending clear's or the open pass's.
++    struct ParkedClear {
++        RenderTargetDesc target;
++        PendingClear clear;
++    };
++    std::vector<ParkedClear> parked_;
++    static bool parkClears();
++    // Work on `target` starts: the pending clear of another target is parked
++    // (or run, if it cannot be), a parked clear of `target` is pending again,
++    // and parked clears of targets sharing a texture with it run.
++    void leavePendingClear(const RenderTargetDesc& target);
++    void takeParkedClear(const RenderTargetDesc& target);
++    // An empty pass with the clear's load actions (the pending clear waits).
++    void runClear(const RenderTargetDesc& target, const PendingClear& clear);
+     bool drawsInPass_ = false;
+     uint32_t drawsSinceCommit_ = 0;
+     bool indirectWaited_ = false;
+diff --git a/src/core/metal/command_stream.mm b/src/core/metal/command_stream.mm
+index 152b5fe..1407320 100644
+--- a/src/core/metal/command_stream.mm
++++ b/src/core/metal/command_stream.mm
+@@ -240,16 +240,34 @@
+ }
+ 
+ id<MTLRenderCommandEncoder> CommandStream::render(const RenderTargetDesc& target) {
+-    hoistBlocked_ = true;  // a pass that may sample any texture
++    hoistBlocked_ = true;  // a pass that may sample any texture: other targets' clears run first
++    if (pending_.any() && pendingTarget_ != target) {
++        const RenderTargetDesc other = pendingTarget_;
++        const PendingClear clear = pending_;
++        pending_ = PendingClear();
++        runClear(other, clear);
++    }
++    for (size_t i = 0; i < parked_.size();) {
++        if (parked_[i].target == target) {
++            ++i;
++            continue;
++        }
++        const ParkedClear p = parked_[i];
++        parked_.erase(parked_.begin() + static_cast<std::ptrdiff_t>(i));
++        runClear(p.target, p.clear);
++        stats::count(&stats::Frame::clearsParkedRun);
++    }
+     return renderDraw(target);
+ }
+ 
+ id<MTLRenderCommandEncoder> CommandStream::renderDraw(const RenderTargetDesc& target) {
+     if (__builtin_expect(deferred_ != nullptr, 0)) runDeferred();
+     ++renderCalls_;
+-    // A clear recorded for another target while this pass stayed open runs
+-    // first: later draws (here, or sampling that target) must see it.
+-    if (pending_.any() && pendingTarget_ != target) resolvePendingClear();
++    // A clear recorded for another target while this pass stayed open is
++    // parked, or runs first (draws sampling its textures ran it already:
++    // DrawState::prepareSamplerStorage).
++    leavePendingClear(target);
++    if (!parked_.empty()) takeParkedClear(target);
+     if (render_ && target_ == target) {
+         storeDiscard_ = Discard();  // the pass writes the attachments again
+         return render_;
+@@ -271,7 +289,8 @@
+ 
+ bool CommandStream::clearWithLoadAction(const RenderTargetDesc& target, const PendingClear& clear) {
+     if (render_ && target_ == target && drawsInPass_) return false;
+-    if (pending_.any() && pendingTarget_ != target) resolvePendingClear();
++    leavePendingClear(target);
++    if (!parked_.empty()) takeParkedClear(target);
+     if (render_ && target_ == target) endEncoder(PassEnd::Clear);  // pass has no draws: restart it with clears
+     pendingTarget_ = target;
+     for (size_t i = 0; i < 8; ++i) {
+@@ -292,6 +311,12 @@
+ }
+ 
+ void CommandStream::resolvePendingClear() {
++    if (!parked_.empty()) {
++        std::vector<ParkedClear> parked = std::move(parked_);
++        parked_.clear();
++        for (const ParkedClear& p : parked) runClear(p.target, p.clear);
++        stats::count(&stats::Frame::clearsParkedRun, parked.size());
++    }
+     if (!pending_.any()) return;
+     RenderTargetDesc target = pendingTarget_;
+     startRender(target);
+@@ -309,12 +334,138 @@
+     return false;
+ }
+ 
++namespace {
++
++// The same storage: one texture, or views of one.
++bool sameStorage(id<MTLTexture> a, id<MTLTexture> b) {
++    if (!a || !b) return false;
++    id<MTLTexture> ra = a.parentTexture ?: a, rb = b.parentTexture ?: b;
++    return ra == rb;
++}
++
++bool targetUses(const RenderTargetDesc& target, id<MTLTexture> texture) {
++    for (const RenderTargetDesc::Target& c : target.color)
++        if (sameStorage(c.texture, texture)) return true;
++    for (id<MTLTexture> r : target.colorResolve)
++        if (sameStorage(r, texture)) return true;
++    return sameStorage(target.depth.texture, texture) || sameStorage(target.stencil.texture, texture);
++}
++
++bool targetsOverlap(const RenderTargetDesc& a, const RenderTargetDesc& b) {
++    for (const RenderTargetDesc::Target& c : b.color)
++        if (c.texture && targetUses(a, c.texture)) return true;
++    for (id<MTLTexture> r : b.colorResolve)
++        if (r && targetUses(a, r)) return true;
++    return (b.depth.texture && targetUses(a, b.depth.texture)) || (b.stencil.texture && targetUses(a, b.stencil.texture));
++}
++
++}  // namespace
++
+ bool CommandStream::pendingClearUses(id<MTLTexture> texture) const {
+-    if (!pending_.any() || !texture) return false;
+-    auto uses = [&](id<MTLTexture> t) { return t && (t == texture || t.parentTexture == texture || texture.parentTexture == t); };
+-    for (const RenderTargetDesc::Target& c : pendingTarget_.color)
+-        if (uses(c.texture)) return true;
+-    return uses(pendingTarget_.depth.texture) || uses(pendingTarget_.stencil.texture);
++    if (!texture) return false;
++    if (pending_.any() && targetUses(pendingTarget_, texture)) return true;
++    for (const ParkedClear& p : parked_)
++        if (targetUses(p.target, texture)) return true;
++    return false;
++}
++
++bool CommandStream::parkClears() {
++    static const bool enabled = [] {
++        const char* v = std::getenv("WINEMETALGL_PARK_CLEARS");
++        return !v || v[0] != '0';
++    }();
++    return enabled;
++}
++
++void CommandStream::runClear(const RenderTargetDesc& target, const PendingClear& clear) {
++    const RenderTargetDesc savedTarget = pendingTarget_;
++    const PendingClear saved = pending_;
++    pendingTarget_ = target;
++    pending_ = clear;
++    startRender(target);
++    endEncoder();
++    pendingTarget_ = savedTarget;
++    pending_ = saved;
++}
++
++void CommandStream::leavePendingClear(const RenderTargetDesc& target) {
++    if (!pending_.any() || pendingTarget_ == target) return;
++    const RenderTargetDesc other = pendingTarget_;
++    const PendingClear clear = pending_;
++    pending_ = PendingClear();
++    // Kept simple: a multisample resolve or layered target, or one sharing a
++    // texture with the next work's, runs its clear now.
++    bool resolves = false;
++    for (id<MTLTexture> r : other.colorResolve) resolves = resolves || r;
++    if (!parkClears() || resolves || other.layers || targetsOverlap(other, target)) {
++        runClear(other, clear);
++        return;
++    }
++    constexpr size_t kMaxParked = 4;
++    if (parked_.size() >= kMaxParked) {
++        const ParkedClear oldest = parked_.front();
++        parked_.erase(parked_.begin());
++        runClear(oldest.target, oldest.clear);
++        stats::count(&stats::Frame::clearsParkedRun);
++    }
++    parked_.push_back({other, clear});
++    stats::count(&stats::Frame::clearsParked);
++}
++
++void CommandStream::takeParkedClear(const RenderTargetDesc& target) {
++    for (size_t i = 0; i < parked_.size();) {
++        if (parked_[i].target == target) {
++            // Its pass is next: the parked clear is pending again, under any
++            // clear recorded since (leavePendingClear left none of another target).
++            PendingClear merged = parked_[i].clear;
++            for (size_t c = 0; c < 8; ++c) {
++                if (!(pending_.colorMask & (1u << c))) continue;
++                merged.colorMask |= 1u << c;
++                merged.color[c] = pending_.color[c];
++            }
++            if (pending_.depth) {
++                merged.depth = true;
++                merged.depthValue = pending_.depthValue;
++            }
++            if (pending_.stencil) {
++                merged.stencil = true;
++                merged.stencilValue = pending_.stencilValue;
++            }
++            pending_ = merged;
++            pendingTarget_ = target;
++            parked_.erase(parked_.begin() + static_cast<std::ptrdiff_t>(i));
++            stats::count(&stats::Frame::clearsParkedApplied);
++            continue;
++        }
++        if (targetsOverlap(parked_[i].target, target)) {
++            const ParkedClear p = parked_[i];
++            parked_.erase(parked_.begin() + static_cast<std::ptrdiff_t>(i));
++            runClear(p.target, p.clear);
++            stats::count(&stats::Frame::clearsParkedRun);
++            continue;
++        }
++        ++i;
++    }
++}
++
++void CommandStream::resolveClearsUsing(id<MTLTexture> texture) {
++    if (!texture) return;
++    for (size_t i = 0; i < parked_.size();) {
++        if (!targetUses(parked_[i].target, texture)) {
++            ++i;
++            continue;
++        }
++        const ParkedClear p = parked_[i];
++        parked_.erase(parked_.begin() + static_cast<std::ptrdiff_t>(i));
++        runClear(p.target, p.clear);
++        stats::count(&stats::Frame::clearsParkedRun);
++    }
++    if (pending_.any() && targetUses(pendingTarget_, texture)) {
++        const RenderTargetDesc target = pendingTarget_;
++        const PendingClear clear = pending_;
++        pending_ = PendingClear();
++        runClear(target, clear);
++    }
+ }
+ 
+ namespace {
+@@ -455,7 +606,7 @@
+ id<MTLBlitCommandEncoder> CommandStream::uploadBlit(bool keepPendingClear) {
+     loadDiscard_ = Discard();  // the copies may write the invalidated attachments
+     // A clear recorded after this encoder opened must run before new commands.
+-    if (blit_ && (keepPendingClear || !pending_.any())) return blit_;
++    if (blit_ && (keepPendingClear || !clearsPending())) return blit_;
+     if (!keepPendingClear) resolvePendingClear();
+     endEncoder(PassEnd::Blit);
+     uint32_t start, end;
+@@ -504,7 +655,7 @@
+     if (__builtin_expect(deferred_ != nullptr, 0)) runDeferred();
+     hoistBlocked_ = true;  // a dispatch that may read or write any texture
+     loadDiscard_ = Discard();  // the dispatches may write the invalidated attachments
+-    if (compute_ && (keepPendingClear || !pending_.any())) return compute_;
++    if (compute_ && (keepPendingClear || !clearsPending())) return compute_;
+     if (!keepPendingClear) resolvePendingClear();
+     endEncoder(PassEnd::Compute);
+     uint32_t start, end;
+diff --git a/src/core/metal/pipeline_cache.h b/src/core/metal/pipeline_cache.h
+index 6f6f308..d2e4896 100644
+--- a/src/core/metal/pipeline_cache.h
++++ b/src/core/metal/pipeline_cache.h
+@@ -60,6 +60,10 @@ struct PipelineKey {
+     // (shadow maps): the vertex function may write only the position
+     // (LinkedProgram::positionOnlyVertex), with no fragment function.
+     uint8_t positionOnly;
++    // Drawn by the commands of an indirect command buffer (DrawState::drawIndirectCount):
++    // MTLRenderPipelineDescriptor.supportIndirectCommandBuffers.
++    uint8_t indirectCommands;
++    uint8_t keyPad0;  // keeps borders 16-bit aligned with no implicit padding
+     uint16_t borders[2];    // clamp-to-border emulation variants: vertex, fragment (shader::borderVariantId)
+     uint16_t colorFormats[8];  // MTLPixelFormat
+     uint16_t depthFormat, stencilFormat;
+diff --git a/src/core/metal/pipeline_cache.mm b/src/core/metal/pipeline_cache.mm
+index e414f72..c72d7ea 100644
+--- a/src/core/metal/pipeline_cache.mm
++++ b/src/core/metal/pipeline_cache.mm
+@@ -324,7 +324,7 @@ bool save(bool last = false) {
+ bool predictableState(const PipelineKey& key) {
+     return key.rasterization && !key.geometryPass && !key.tessellation && !key.borders[0] && !key.borders[1] &&
+            !key.sampleMask && !key.logicOp && !key.ignoreSampleMask && !key.cull && !key.topologyClass &&
+-           !key.countFragments;
++           !key.countFragments && !key.indirectCommands;
+ }
+ 
+ constexpr size_t kMaxStates = 4096, kStatesPerSignature = 96, kMaxPredicted = 12000;
+@@ -507,6 +507,7 @@ dispatch_queue_t predictionQueue(size_t index) {
+     desc.alphaToCoverageEnabled = key.alphaToCoverage;
+     desc.alphaToOneEnabled = key.alphaToOne;
+     desc.rasterizationEnabled = key.rasterization;
++    desc.supportIndirectCommandBuffers = key.indirectCommands != 0;
+     desc.inputPrimitiveTopology = static_cast<MTLPrimitiveTopologyClass>(key.topologyClass);
+     if (key.tessellation) {
+         desc.tessellationPartitionMode = static_cast<MTLTessellationPartitionMode>((key.tessellation >> 2) & 3);
+diff --git a/src/core/metal/utility_shaders.h b/src/core/metal/utility_shaders.h
+index 0c774ff..f691f4c 100644
+--- a/src/core/metal/utility_shaders.h
++++ b/src/core/metal/utility_shaders.h
+@@ -452,6 +452,87 @@ kernel void wmgl_mdi_patch_expand(device const uint* commands [[buffer(0)]], dev
+         }
+     }
+ }
++// glMultiDraw*IndirectCount with the draw count on the GPU
++// (DrawState::drawIndirectCount). Command i of the multi-draw draws while
++// i is below the parameter buffer's count (at most `max`); later commands,
++// and those that read past the element buffer, draw nothing. With `unit`
++// (2: lines, 3: triangles) a command draws from the copy of the element
++// buffer that lists GL's last vertex of each primitive first for the phase
++// (first index modulo `unit`) its primitives start at, `phaseStride`
++// indices further per phase (DrawState::rotatedElements).
++//
++// wmgl_count_mask copies the commands, the others made empty, for one
++// Metal indirect draw each.
++struct WmglCountMask {
++    uint first;        // the multi-draw's first command, in words
++    uint stride;       // words from one command to the next
++    uint max;          // maxdrawcount
++    uint count;        // word of the draw count in the parameter buffer
++    uint words;        // 4: DrawArraysIndirectCommand, 5: DrawElementsIndirectCommand
++    uint unit;         // provoking-last rotation unit, 0 for none
++    uint phaseStride;  // indices from one rotated copy to the next
++    uint indices;      // indices in the element buffer
++};
++kernel void wmgl_count_mask(device const uint* commands [[buffer(0)]], device const uint* counts [[buffer(1)]],
++                            device uint* out [[buffer(2)]], constant WmglCountMask& p [[buffer(3)]],
++                            uint i [[thread_position_in_grid]]) {
++    if (i >= p.max) return;
++    device const uint* c = commands + p.first + i * p.stride;
++    device uint* o = out + i * p.words;
++    bool draw = i < min(counts[p.count], p.max);
++    const uint first = p.words == 5 ? c[2] : 0u;
++    if (p.words == 5 && (first > p.indices || c[0] > p.indices - first)) draw = false;
++    for (uint w = 0; w < p.words; ++w) o[w] = draw ? c[w] : 0u;
++    if (draw && p.unit) o[2] = first + (first % p.unit) * p.phaseStride;
++}
++
++// wmgl_count_* encode the commands into an indirect command buffer that
++// inherits the pipeline and the buffers of the render pass executing it.
++struct WmglCommandBuffer {
++    command_buffer commands [[id(0)]];
++};
++struct WmglCountDraw {
++    uint first, stride, max, count;
++    uint primitive;    // primitive_type
++    uint unit, indices;
++    uint base;         // first command of the indirect command buffer
++    uint phaseStride;
++};
++template <typename T>
++static void wmgl_count_elements(device const uint* commands, device const uint* counts, device WmglCommandBuffer& icb,
++                                constant WmglCountDraw& p, device const T* index, uint i) {
++    render_command cmd(icb.commands, p.base + i);
++    device const uint* c = commands + p.first + i * p.stride;
++    const uint count = c[0], instances = c[1], first = c[2];
++    if (i >= min(counts[p.count], p.max) || count == 0 || instances == 0 || first > p.indices || count > p.indices - first) {
++        cmd.reset();
++        return;
++    }
++    const uint start = p.unit ? first + (first % p.unit) * p.phaseStride : first;
++    cmd.draw_indexed_primitives(primitive_type(p.primitive), count, index + start, instances, c[3], c[4]);
++}
++kernel void wmgl_count_elements_u16(device const uint* commands [[buffer(0)]], device const uint* counts [[buffer(1)]],
++                                    device WmglCommandBuffer& icb [[buffer(2)]], constant WmglCountDraw& p [[buffer(3)]],
++                                    device const ushort* index [[buffer(4)]], uint i [[thread_position_in_grid]]) {
++    if (i < p.max) wmgl_count_elements(commands, counts, icb, p, index, i);
++}
++kernel void wmgl_count_elements_u32(device const uint* commands [[buffer(0)]], device const uint* counts [[buffer(1)]],
++                                    device WmglCommandBuffer& icb [[buffer(2)]], constant WmglCountDraw& p [[buffer(3)]],
++                                    device const uint* index [[buffer(4)]], uint i [[thread_position_in_grid]]) {
++    if (i < p.max) wmgl_count_elements(commands, counts, icb, p, index, i);
++}
++kernel void wmgl_count_arrays(device const uint* commands [[buffer(0)]], device const uint* counts [[buffer(1)]],
++                              device WmglCommandBuffer& icb [[buffer(2)]], constant WmglCountDraw& p [[buffer(3)]],
++                              uint i [[thread_position_in_grid]]) {
++    if (i >= p.max) return;
++    render_command cmd(icb.commands, p.base + i);
++    device const uint* c = commands + p.first + i * p.stride;
++    if (i >= min(counts[p.count], p.max) || c[0] == 0 || c[1] == 0) {
++        cmd.reset();
++        return;
++    }
++    cmd.draw_primitives(primitive_type(p.primitive), c[2], c[0], c[1], c[3]);
++}
+ )MSL";
+ 
+ }  // namespace wmgl
+diff --git a/src/core/objects.h b/src/core/objects.h
+index d6af678..8a06696 100644
+--- a/src/core/objects.h
++++ b/src/core/objects.h
+@@ -197,15 +197,19 @@ public:
+     bool hasMaxIndex[2] = {};
+     // DrawState::drawIndirect's copies of this element buffer with every
+     // triangle (or line) listing GL's last vertex first, for flat inputs
+-    // with the last-vertex convention (Metal flat-shades from the first),
+-    // valid while `version` is theirs: by index size (0 for 16-bit, 1 for
+-    // 32-bit) and kind, triangles from index 0, 1 or 2 then lines from
+-    // index 0 or 1 (the commands' first index modulo 3 or 2). Their bytes
+-    // count towards kMaxRotatedBytes.
++    // with the last-vertex convention (Metal flat-shades from the first): by
++    // index size (0 for 16-bit, 1 for 32-bit) and kind (0 triangles, 1
++    // lines), one buffer holding the copy for primitives from index p (the
++    // commands' first index modulo 3 or 2) at p * phaseStride indices, so a
++    // command finds its copy from its first index alone. Copy p is valid
++    // while versions[p] is the buffer's (made[p]). Their bytes count
++    // towards kMaxRotatedBytes.
+     struct RotatedIndices {
+         id<MTLBuffer> mtl = nil;
+         size_t bytes = 0;
+-        uint64_t version = 0;
++        uint32_t phaseStride = 0;
++        uint64_t versions[3] = {};
++        bool made[3] = {};
+         ~RotatedIndices() { rotatedBytes() -= bytes; }
+     };
+     static constexpr size_t kMaxRotatedBytes = size_t{2} << 30;
+@@ -213,7 +217,7 @@ public:
+         static std::atomic<size_t> bytes{0};
+         return bytes;
+     }
+-    std::unique_ptr<RotatedIndices> rotatedIndices[2][5];
++    std::unique_ptr<RotatedIndices> rotatedIndices[2][2];
+ 
+     uint8_t* contents() const { return mtl ? static_cast<uint8_t*>(mtl.contents) : nullptr; }
+     // Mapped in a way that forbids GPU use (persistent mappings allow it).
+diff --git a/src/core/stats.h b/src/core/stats.h
+index 9a96c58..d254456 100644
+--- a/src/core/stats.h
++++ b/src/core/stats.h
+@@ -85,6 +85,16 @@ struct Frame {
+     uint64_t indirectGpu = 0, indirectCpu = 0, indirectGpuBatches = 0;
+     // GPU-read commands drawn through indices listing GL's last vertex first.
+     uint64_t indirectGpuLastVertex = 0;
++    // glMultiDraw*IndirectCount calls whose draw count the GPU read (prelude
++    // kernels encoding an indirect command buffer), and those read on the CPU
++    // (after waiting for GPU writes to the parameter buffer).
++    // (indirectCountIcb of them through indirect command buffers, the others
++    // as one Metal indirect draw per command, those past the count empty).
++    uint64_t indirectCountGpu = 0, indirectCountCpu = 0, indirectCountIcb = 0;
++    uint64_t cpuBufferCopies = 0;  // glCopyBufferSubData run on the CPU (api/buffer.mm)
++    // Clears parked (CommandStream::resolvePendingClear), applied as their
++    // target's load actions later, or run as an empty pass after all.
++    uint64_t clearsParked = 0, clearsParkedApplied = 0, clearsParkedRun = 0;
+     // The CPU-read commands by IndirectCpu reason, those that draw nothing
+     // (no vertices or no instances), and the waits for GPU writes to the
+     // commands before reading them.
+diff --git a/src/core/stats.mm b/src/core/stats.mm
+index f68087f..7ff19ff 100644
+--- a/src/core/stats.mm
++++ b/src/core/stats.mm
+@@ -270,7 +270,9 @@ bool counter(const char* name, uint64_t& value) {
+         WMGL_COUNTER(passes), WMGL_COUNTER(pipelineMisses), WMGL_COUNTER(pipelineArchiveHits), WMGL_COUNTER(pipelineWaits),
+         WMGL_COUNTER(programLinks), WMGL_COUNTER(waits), WMGL_COUNTER(convertedVertices), WMGL_COUNTER(cpuIndexDraws),
+         WMGL_COUNTER(tessCpu), WMGL_COUNTER(tessMetal), WMGL_COUNTER(tessMetalFlat), WMGL_COUNTER(tessMdiGpu), WMGL_COUNTER(positionOnlyPipelines), WMGL_COUNTER(indirectGpu),
+-        WMGL_COUNTER(indirectGpuBatches), WMGL_COUNTER(indirectGpuLastVertex),
++        WMGL_COUNTER(indirectGpuBatches), WMGL_COUNTER(indirectGpuLastVertex), WMGL_COUNTER(indirectCountGpu),
++        WMGL_COUNTER(indirectCountCpu), WMGL_COUNTER(indirectCountIcb), WMGL_COUNTER(cpuBufferCopies),
++        WMGL_COUNTER(clearsParked), WMGL_COUNTER(clearsParkedApplied), WMGL_COUNTER(clearsParkedRun),
+         WMGL_COUNTER(indirectCpu), WMGL_COUNTER(indirectCpuEmpty), WMGL_COUNTER(indirectWaits), WMGL_COUNTER(commits),
+         WMGL_COUNTER(queryCommits), WMGL_COUNTER(readsAsync), WMGL_COUNTER(readsWaiting)};
+ #undef WMGL_COUNTER
+@@ -361,13 +363,13 @@ void endFrame(const char* source, int width, int height, bool presented) {
+                  source, width, height, presented);
+     logRawFormat(LogCategory::Perf,
+                  "winemetalgl:stats: frame %llu %.2f ms | gl %.2f ms in %llu calls | present %.2f ms (drawable %.2f ms) | "
+-                 "draws %llu passes %llu | pipelines %llu (%.2f ms) archive %llu waited %llu predicted %llu archived %llu | links %llu (%.2f ms) | transient %llu KiB | "
++                 "draws %llu passes %llu | pipelines %llu (%.2f ms) archive %llu waited %llu predicted %llu archived %llu | links %llu (%.2f ms) | transient %llu KiB (cpu copies %llu) | "
+                  "waits %llu (%.2f ms) | lock %.2f ms | converted %llu vertices, %llu reused (client %llu format %llu "
+-                 "[0x%llx] other %llu) | cpu indices %llu | tessellation cpu %llu metal %llu (flat %llu, prelude %llu, mdi gpu %llu commands %llu) | indirect gpu %llu (batches %llu last vertex %llu) cpu %llu (empty %llu waits %llu; commands %llu "
++                 "[0x%llx] other %llu) | cpu indices %llu | tessellation cpu %llu metal %llu (flat %llu, prelude %llu, mdi gpu %llu commands %llu) | indirect gpu %llu (batches %llu last vertex %llu; count gpu %llu icb %llu cpu %llu) cpu %llu (empty %llu waits %llu; commands %llu "
+                  "stage %llu capture %llu query %llu primitive %llu parameters %llu converted %llu index type %llu "
+                  "restart %llu elements mapped %llu writing %llu max index %llu) | uniforms %llu KiB | commits %llu (query %llu) | "
+                  "pass ends: target %llu blit %llu compute %llu visibility %llu commit %llu barrier %llu clear %llu "
+-                 "other %llu | reads async %llu waiting %llu | client waits %llu (signaled %llu, %.2f ms) | gpu %.2f ms busy %.2f ms | metal %.1f MiB | draw cpu: samplers %.2f vertex %.2f "
++                 "other %llu (clears parked %llu applied %llu run %llu) | reads async %llu waiting %llu | client waits %llu (signaled %llu, %.2f ms) | gpu %.2f ms busy %.2f ms | metal %.1f MiB | draw cpu: samplers %.2f vertex %.2f "
+                  "prepare %.2f pipeline %.2f bind %.2f encode %.2f index %.2f ms | prepare: queries %.2f target %.2f borders "
+                  "%.2f scissors %.2f encoder %.2f (pass starts %.2f: end %.2f buffer %.2f encoder %.2f label %.2f fence %.2f) key %.2f ms | barriers 0x%x | background compiles %.0f ms total | immediate merged %llu\n",
+                  static_cast<unsigned long long>(t.index), t.lastPresent ? ms(now - t.lastPresent) : 0.0, ms(f.glNanos),
+@@ -379,7 +381,8 @@ void endFrame(const char* source, int width, int height, bool presented) {
+                  static_cast<unsigned long long>(g_pipelinesPredicted.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(g_pipelinesArchived.load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(f.programLinks), ms(f.linkNanos),
+-                 static_cast<unsigned long long>(f.transientBytes / 1024), static_cast<unsigned long long>(f.waits),
++                 static_cast<unsigned long long>(f.transientBytes / 1024), static_cast<unsigned long long>(f.cpuBufferCopies),
++                 static_cast<unsigned long long>(f.waits),
+                  ms(f.waitNanos), ms(f.lockNanos), static_cast<unsigned long long>(f.convertedVertices),
+                  static_cast<unsigned long long>(f.convertedReused), static_cast<unsigned long long>(f.convertedClient),
+                  static_cast<unsigned long long>(f.convertedFormat), static_cast<unsigned long long>(f.convertedFormatType),
+@@ -389,6 +392,8 @@ void endFrame(const char* source, int width, int height, bool presented) {
+                  static_cast<unsigned long long>(f.tessMdiGpu), static_cast<unsigned long long>(f.tessMdiGpuCommands),
+                  static_cast<unsigned long long>(f.indirectGpu), static_cast<unsigned long long>(f.indirectGpuBatches),
+                  static_cast<unsigned long long>(f.indirectGpuLastVertex),
++                 static_cast<unsigned long long>(f.indirectCountGpu), static_cast<unsigned long long>(f.indirectCountIcb),
++                 static_cast<unsigned long long>(f.indirectCountCpu),
+                  static_cast<unsigned long long>(f.indirectCpu),
+                  static_cast<unsigned long long>(f.indirectCpuEmpty), static_cast<unsigned long long>(f.indirectWaits),
+                  static_cast<unsigned long long>(f.indirectCpuReasons[kIndirectCommands]),
+@@ -408,7 +413,9 @@ void endFrame(const char* source, int width, int height, bool presented) {
+                  static_cast<unsigned long long>(f.passEnds[2]), static_cast<unsigned long long>(f.passEnds[3]),
+                  static_cast<unsigned long long>(f.passEnds[4]), static_cast<unsigned long long>(f.passEnds[5]),
+                  static_cast<unsigned long long>(f.passEnds[6]), static_cast<unsigned long long>(f.passEnds[7]),
+-                 static_cast<unsigned long long>(f.passEnds[0]), static_cast<unsigned long long>(f.readsAsync),
++                 static_cast<unsigned long long>(f.passEnds[0]), static_cast<unsigned long long>(f.clearsParked),
++                 static_cast<unsigned long long>(f.clearsParkedApplied), static_cast<unsigned long long>(f.clearsParkedRun),
++                 static_cast<unsigned long long>(f.readsAsync),
+                  static_cast<unsigned long long>(f.readsWaiting), static_cast<unsigned long long>(f.clientWaits),
+                  static_cast<unsigned long long>(f.clientWaitsSignaled), ms(f.clientWaitNanos),
+                  ms(g_gpuNanos.exchange(0, std::memory_order_relaxed)), ms(takeGpuBusyNanos()),
+diff --git a/tests/gpu/gl46_tests.cpp b/tests/gpu/gl46_tests.cpp
+index e29ce74..26cf3d2 100644
+--- a/tests/gpu/gl46_tests.cpp
++++ b/tests/gpu/gl46_tests.cpp
+@@ -107,6 +107,165 @@ GPU_TEST_VERSION(gpu_gl46_indirect_count, 46) {
+     glDeleteProgram(p);
+ }
+ 
++// GL_ARB_indirect_parameters with the commands and the count written by a
++// compute shader (GPU culling, as SOLIDWORKS's) before a command barrier:
++// the GPU reads the count (DrawState::drawIndirectCount: prelude kernels
++// encode an indirect command buffer the pass executes), so the CPU neither
++// waits nor ends the pass. Commands past the count, and empty ones, draw
++// nothing; flat inputs with the last-vertex convention take the element
++// copies of each command's phase; the draw samples the texture and reads the
++// uniforms bound for it. Without the barrier (the commands written in the
++// command buffer being recorded) the CPU reads the count instead, with the
++// same result. Elements of both index types, and arrays.
++GPU_TEST_VERSION(gpu_gl46_indirect_count_on_the_gpu, 46) {
++    const char* vs = "#version 460 core\nlayout(location = 0) in vec2 position;\nlayout(location = 1) in float id;\n"
++                     "flat out float fid;\nvoid main() { fid = id; gl_Position = vec4(position, 0.0, 1.0); }\n";
++    // Sampling a texture, the commands are drawn as one Metal indirect draw
++    // each (Metal's indirect command buffers cannot bind textures), the
++    // others through an indirect command buffer.
++    const char* fsTexture = "#version 460 core\nflat in float fid;\nuniform sampler2D t;\nuniform float scale;\nout vec4 o;\n"
++                            "void main() { o = vec4(fid * 0.25, texture(t, vec2(0.5)).g * scale, 0.0, 1.0); }\n";
++    const char* fsPlain = "#version 460 core\nflat in float fid;\nuniform float scale;\nout vec4 o;\n"
++                          "void main() { o = vec4(fid * 0.25, 128.0 / 255.0 * scale, 0.0, 1.0); }\n";
++    const GLuint programs[2] = {gpu::program(vs, fsTexture), gpu::program(vs, fsPlain)};
++    GLuint p = programs[0];
++    const char* cs = "#version 460 core\nlayout(local_size_x = 1) in;\n"
++                     "layout(std430, binding = 0) writeonly buffer Commands { uint c[20]; };\n"
++                     "layout(std430, binding = 1) writeonly buffer Count { uint n[2]; };\n"
++                     "uniform uint visible;\nuniform uint arrays;\n"
++                     "const uint k[20] = uint[20](3u, 1u, 0u, 0u, 0u, 0u, 1u, 4u, 0u, 0u, 3u, 1u, 4u, 0u, 0u, 3u, 1u, 8u, 0u, 0u);\n"
++                     "const uint a[16] = uint[16](3u, 1u, 0u, 0u, 3u, 0u, 3u, 0u, 3u, 1u, 3u, 0u, 3u, 1u, 6u, 0u);\n"
++                     "void main() {\n"
++                     "    for (int i = 0; i < 20; ++i) c[i] = arrays != 0u ? (i < 16 ? a[i] : 0u) : k[i];\n"
++                     "    n[0] = 99u;\n    n[1] = visible;\n}\n";
++    GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
++    glShaderSource(shader, 1, &cs, nullptr);
++    glCompileShader(shader);
++    GLuint cp = glCreateProgram();
++    glAttachShader(cp, shader);
++    glLinkProgram(cp);
++    glDeleteShader(shader);
++    GLint linked = 0;
++    glGetProgramiv(cp, GL_LINK_STATUS, &linked);
++    CHECK(linked);
++    // The triangles of gpu_gl43_multi_draw_indirect_provoking_last: lower
++    // left (last vertex id 3), lower right (1), upper left (2), at first
++    // indices 0, 4 and 8 (phases 0, 1 and 2).
++    const float vertices[9][3] = {
++        {-1, -1, 1}, {0, -1, 2}, {-1, 0, 3}, {1, -1, 2}, {1, 0, 0}, {0, -1, 1}, {-1, 1, 0}, {-1, 0, 3}, {0, 1, 2},
++    };
++    const GLuint indices32[11] = {0, 1, 2, 7, 3, 4, 5, 7, 6, 7, 8};
++    const GLushort indices16[11] = {0, 1, 2, 7, 3, 4, 5, 7, 6, 7, 8};
++    GLuint vao = 0, buffers[5] = {}, texture = 0;
++    glGenVertexArrays(1, &vao);
++    glBindVertexArray(vao);
++    glGenBuffers(5, buffers);
++    glBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
++    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 12, nullptr);
++    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 12, reinterpret_cast<const void*>(8));
++    glEnableVertexAttribArray(0);
++    glEnableVertexAttribArray(1);
++    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
++    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices32), indices32, GL_STATIC_DRAW);
++    glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffers[4]);
++    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(indices16) + 2, nullptr, GL_STATIC_DRAW);
++    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(indices16), indices16);
++    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffers[2]);
++    glBufferData(GL_DRAW_INDIRECT_BUFFER, 20 * 4, nullptr, GL_DYNAMIC_DRAW);
++    glBindBuffer(GL_PARAMETER_BUFFER, buffers[3]);
++    glBufferData(GL_PARAMETER_BUFFER, 8, nullptr, GL_DYNAMIC_DRAW);
++    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffers[2]);
++    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, buffers[3]);
++    glGenTextures(1, &texture);
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, texture);
++    const uint8_t texel[4] = {0, 128, 0, 255};
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texel);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    for (GLuint program : programs) {
++        glUseProgram(program);
++        glUniform1i(glGetUniformLocation(program, "t"), 0);
++        glUniform1f(glGetUniformLocation(program, "scale"), 1.0f);
++    }
++    // `id` -1: the pixel keeps the clear colour.
++    struct Probe { int x, y, id; };
++    auto check = [](const Probe* probes, int count, const char* what) {
++        for (int i = 0; i < count; ++i) {
++            const Probe& probe = probes[i];
++            const uint8_t drawn[4] = {static_cast<uint8_t>(probe.id * 64), 128, 0, 255}, clear[4] = {0, 0, 255, 255};
++            const std::vector<uint8_t> got = gpu::readRGBA8(probe.x, probe.y, 1, 1);
++            const bool ok = gpu::near(got.data(), probe.id < 0 ? clear : drawn, 2);
++            if (!ok)
++                std::fprintf(stderr, "  %s: pixel (%d, %d) is %d %d %d %d (want flat id %d)\n", what, probe.x, probe.y, got[0], got[1],
++                             got[2], got[3], probe.id);
++            CHECK(ok);
++        }
++    };
++    // Runs the culling kernel, then the multi-draw: `barrier` puts the
++    // command barrier between them. Returns whether the GPU read the count.
++    auto frame = [&](GLuint visible, bool arrays, GLenum type, bool barrier) {
++        glClearColor(0, 0, 1, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        gpu::Counters counters;
++        glUseProgram(cp);
++        glUniform1ui(glGetUniformLocation(cp, "visible"), visible);
++        glUniform1ui(glGetUniformLocation(cp, "arrays"), arrays ? 1u : 0u);
++        glDispatchCompute(1, 1, 1);
++        if (barrier) glMemoryBarrier(GL_COMMAND_BARRIER_BIT);
++        glUseProgram(p);
++        if (arrays)
++            glMultiDrawArraysIndirectCount(GL_TRIANGLES, nullptr, 4, 4, 0);
++        else
++            glMultiDrawElementsIndirectCount(GL_TRIANGLES, type, nullptr, 4, 4, 0);
++        CHECK_GL();
++        const bool gpu = counters["indirectCountGpu"] == 1;
++        CHECK_EQ(counters["indirectCountGpu"] + counters["indirectCountCpu"], 1ull);
++        CHECK_EQ(counters["indirectCountIcb"], gpu && p == programs[1] ? 1ull : 0ull);
++        if (gpu) CHECK_EQ(counters["waits"], 0ull);
++        return gpu;
++    };
++    for (GLuint program : programs) {
++    p = program;
++    glProvokingVertex(GL_LAST_VERTEX_CONVENTION);
++    for (GLenum type : {GL_UNSIGNED_INT, GL_UNSIGNED_SHORT}) {
++        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, type == GL_UNSIGNED_INT ? buffers[1] : buffers[4]);
++        const char* name = type == GL_UNSIGNED_INT ? "32-bit" : "16-bit";
++        // Three commands: the first, an empty one and the second triangle.
++        CHECK(frame(3, false, type, true));
++        const Probe three[3] = {{8, 8, 3}, {56, 8, 1}, {8, 56, -1}};
++        check(three, 3, name);
++        // 7 clamped to all 4.
++        CHECK(frame(7, false, type, true));
++        const Probe four[3] = {{8, 8, 3}, {56, 8, 1}, {8, 56, 2}};
++        check(four, 3, name);
++        CHECK(!frame(1, false, type, false));
++        const Probe one[3] = {{8, 8, 3}, {56, 8, -1}, {8, 56, -1}};
++        check(one, 3, name);
++    }
++    // Arrays: vertices 0-2 (last id 3), an empty command, 3-5 (1), 6-8 (2).
++    // Listing their last vertex first takes the CPU's commands.
++    CHECK(!frame(4, true, GL_NONE, true));
++    const Probe arrays[3] = {{8, 8, 3}, {56, 8, 1}, {8, 56, 2}};
++    check(arrays, 3, "arrays, last vertex");
++    // With the first vertex provoking (ids 1, 2, 0) the GPU reads the count.
++    glProvokingVertex(GL_FIRST_VERTEX_CONVENTION);
++    CHECK(frame(4, true, GL_NONE, true));
++    const Probe first[3] = {{8, 8, 1}, {56, 8, 2}, {8, 56, 0}};
++    check(first, 3, "arrays");
++    CHECK(frame(2, true, GL_NONE, true));
++    const Probe two[3] = {{8, 8, 1}, {56, 8, -1}, {8, 56, -1}};
++    check(two, 3, "arrays, two");
++    }
++    glDeleteTextures(1, &texture);
++    glDeleteBuffers(5, buffers);
++    glDeleteVertexArrays(1, &vao);
++    glDeleteProgram(cp);
++    glDeleteProgram(programs[0]);
++    glDeleteProgram(programs[1]);
++}
++
+ // A multi-draw whose commands take the CPU path (the program reads
+ // gl_BaseVertex): every command that draws something draws with its own
+ // parameters and gl_DrawID, and the empty ones (no vertices or no instances,
+@@ -2646,3 +2805,307 @@ GPU_TEST_VERSION(gpu_gl46_aliased_vertex_inputs, 46) {
+     glDeleteVertexArrays(1, &vao);
+     glDeleteProgram(p);
+ }
++
++// glCopyBufferSubData from a buffer the GPU no longer writes into one it no longer
++// uses runs on the CPU: the map after it waits for nothing (SOLIDWORKS reads its
++// culling counters this way). A busy source or destination keeps the GPU copy, in
++// order with the work around it.
++GPU_TEST_VERSION(gpu_gl46_buffer_copy_on_the_cpu, 46) {
++    const char* cs = "#version 460 core\nlayout(local_size_x = 4) in;\n"
++                     "layout(std430, binding = 0) writeonly buffer Out { uint v[4]; };\nuniform uint base;\n"
++                     "void main() { v[gl_LocalInvocationIndex] = base + gl_LocalInvocationIndex; }\n";
++    GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
++    glShaderSource(shader, 1, &cs, nullptr);
++    glCompileShader(shader);
++    const GLuint compute = glCreateProgram();
++    glAttachShader(compute, shader);
++    glLinkProgram(compute);
++    glDeleteShader(shader);
++    GLint linked = 0;
++    glGetProgramiv(compute, GL_LINK_STATUS, &linked);
++    CHECK(linked);
++    const GLuint draw = gpu::program("#version 460 core\nlayout(location = 0) in vec2 position;\n"
++                                     "void main() { gl_Position = vec4(position, 0.0, 1.0); }\n",
++                                     "#version 460 core\nlayout(std430, binding = 1) readonly buffer U { uvec4 v; };\nout vec4 o;\n"
++                                     "void main() { o = vec4(float(v.x) / 255.0, float(v.w) / 255.0, 0.0, 1.0); }\n");
++    GLuint vao = gpu::quad();
++    GLuint buffers[2] = {};
++    glCreateBuffers(2, buffers);
++    const GLuint src = buffers[0], dst = buffers[1];
++    glNamedBufferStorage(src, 16, nullptr, GL_DYNAMIC_STORAGE_BIT);
++    // SOLIDWORKS's readback buffers: read-mappable client storage.
++    glNamedBufferStorage(dst, 16, nullptr, GL_MAP_READ_BIT | GL_DYNAMIC_STORAGE_BIT | GL_CLIENT_STORAGE_BIT);
++    const auto fill = [&](GLuint base) {
++        glUseProgram(compute);
++        glUniform1ui(glGetUniformLocation(compute, "base"), base);
++        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, src);
++        glDispatchCompute(1, 1, 1);
++        glMemoryBarrier(0x00000200);  // GL_BUFFER_UPDATE_BIT
++    };
++    const auto read = [&](GLuint base, const char* what) {
++        const auto* v = static_cast<const GLuint*>(glMapNamedBufferRange(dst, 0, 16, GL_MAP_READ_BIT));
++        CHECK(v != nullptr);
++        if (!v) return;
++        bool ok = true;
++        for (GLuint i = 0; i < 4; ++i) ok = ok && v[i] == base + i;
++        if (!ok) std::fprintf(stderr, "  %s: %u %u %u %u, expected from %u\n", what, v[0], v[1], v[2], v[3], base);
++        CHECK(ok);
++        glUnmapNamedBuffer(dst);
++    };
++    {
++        // Source written by the GPU just now: a GPU copy, the map waits for it.
++        fill(10);
++        gpu::Counters counters;
++        glCopyNamedBufferSubData(src, dst, 0, 0, 16);
++        read(10, "after the GPU's write");
++        CHECK_EQ(counters["cpuBufferCopies"], 0ull);
++    }
++    {
++        // Both idle now: on the CPU, no commit and no wait.
++        gpu::Counters counters;
++        glCopyNamedBufferSubData(src, dst, 4, 0, 4);
++        glCopyNamedBufferSubData(src, dst, 0, 4, 12);
++        const auto* v = static_cast<const GLuint*>(glMapNamedBufferRange(dst, 0, 16, GL_MAP_READ_BIT));
++        CHECK(v != nullptr);
++        if (v) {
++            CHECK_EQ(v[0], 11u);
++            CHECK_EQ(v[1], 10u);
++            CHECK_EQ(v[3], 12u);
++            glUnmapNamedBuffer(dst);
++        }
++        CHECK_EQ(counters["cpuBufferCopies"], 2ull);
++        CHECK_EQ(counters["waits"], 0ull);
++        CHECK_EQ(counters["commits"], 0ull);
++    }
++    {
++        // The destination read by a draw not yet run (a storage buffer: uniform blocks this
++        // small are copied at the draw): the copy waits its turn on the GPU.
++        const GLuint first[4] = {40, 0, 0, 200};
++        glNamedBufferSubData(dst, 0, 16, first);
++        glFinish();
++        glBindVertexArray(vao);
++        glUseProgram(draw);
++        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, dst);
++        glEnable(GL_SCISSOR_TEST);
++        glClearColor(0, 0, 1, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glScissor(0, 0, 32, 64);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        const GLuint second[4] = {120, 0, 0, 80};
++        glNamedBufferSubData(src, 0, 16, second);
++        gpu::Counters counters;
++        glCopyNamedBufferSubData(src, dst, 0, 0, 16);
++        CHECK_EQ(counters["cpuBufferCopies"], 0ull);
++        glScissor(32, 0, 32, 64);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        glDisable(GL_SCISSOR_TEST);
++        const uint8_t left[4] = {40, 200, 0, 255}, right[4] = {120, 80, 0, 255};
++        CHECK(gpu::near(gpu::readRGBA8(16, 32, 1, 1).data(), left));
++        CHECK(gpu::near(gpu::readRGBA8(48, 32, 1, 1).data(), right));
++    }
++    {
++        // The source written by the GPU in the command buffer being recorded: a GPU copy.
++        fill(70);
++        gpu::Counters counters;
++        glCopyNamedBufferSubData(src, dst, 0, 0, 16);
++        CHECK_EQ(counters["cpuBufferCopies"], 0ull);
++        read(70, "after the second write");
++    }
++    glDeleteBuffers(2, buffers);
++    glDeleteVertexArrays(1, &vao);
++    glDeleteProgram(compute);
++    glDeleteProgram(draw);
++    CHECK_GL();
++}
++
++namespace {
++
++struct ParkTarget {
++    GLuint fbo = 0, color = 0, depth = 0;
++};
++
++ParkTarget parkTarget(GLuint sharedDepth = 0) {
++    ParkTarget t;
++    glGenTextures(1, &t.color);
++    glBindTexture(GL_TEXTURE_2D, t.color);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 64, 64);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    t.depth = sharedDepth;
++    if (!t.depth) {
++        glGenTextures(1, &t.depth);
++        glBindTexture(GL_TEXTURE_2D, t.depth);
++        glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH24_STENCIL8, 64, 64);
++    }
++    glGenFramebuffers(1, &t.fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.color, 0);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, t.depth, 0);
++    CHECK_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER), static_cast<GLenum>(GL_FRAMEBUFFER_COMPLETE));
++    return t;
++}
++
++void clearTarget(const ParkTarget& t, float r, float g, float b, float depth) {
++    glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
++    glViewport(0, 0, 64, 64);
++    glClearColor(r, g, b, 1.0f);
++    glClearDepth(depth);
++    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++}
++
++bool pixelIs(const ParkTarget& t, int x, int y, const uint8_t want[4]) {
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);
++    const std::vector<uint8_t> got = gpu::readRGBA8(x, y, 1, 1);
++    return gpu::near(got.data(), want);
++}
++
++}  // namespace
++
++// A full clear followed by work on other framebuffers is parked as the load
++// action of the target's next pass (no empty pass storing the cleared target),
++// but anything using the cleared textures first sees the clear: a draw
++// sampling them, a pass sharing an attachment, an upload, a read.
++GPU_TEST_VERSION(gpu_gl46_parked_clears, 46) {
++    const GLuint flat = gpu::program("#version 460 core\nlayout(location = 0) in vec2 position;\nuniform float z;\n"
++                                     "void main() { gl_Position = vec4(position * 0.5, z, 1.0); }\n",
++                                     "#version 460 core\nuniform vec4 color;\nout vec4 o;\nvoid main() { o = color; }\n");
++    const GLuint sample = gpu::program("#version 460 core\nlayout(location = 0) in vec2 position;\n"
++                                       "void main() { gl_Position = vec4(position, 0.0, 1.0); }\n",
++                                       "#version 460 core\nuniform sampler2D t;\nout vec4 o;\n"
++                                       "void main() { o = texelFetch(t, ivec2(gl_FragCoord.xy), 0); }\n");
++    GLuint vao = gpu::quad();
++    glBindVertexArray(vao);
++    const auto drawFlat = [&](float z, float r, float g, float b) {
++        glUseProgram(flat);
++        glUniform1f(glGetUniformLocation(flat, "z"), z);
++        glUniform4f(glGetUniformLocation(flat, "color"), r, g, b, 1.0f);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    };
++    const uint8_t red[4] = {255, 0, 0, 255}, green[4] = {0, 255, 0, 255}, blue[4] = {0, 0, 255, 255},
++                  white[4] = {255, 255, 255, 255}, yellow[4] = {255, 255, 0, 255};
++    ParkTarget a = parkTarget(), b = parkTarget();
++    glEnable(GL_DEPTH_TEST);
++    glDepthFunc(GL_LESS);
++    {
++        // Cleared, other work, then drawn: the clear is A's next pass's load action.
++        gpu::Counters counters;
++        clearTarget(a, 1, 0, 0, 0.5f);
++        clearTarget(b, 0, 0, 1, 1.0f);
++        drawFlat(0.0f, 0, 1, 0);
++        glBindFramebuffer(GL_FRAMEBUFFER, a.fbo);
++        drawFlat(0.8f, 1, 1, 1);   // behind the cleared depth (0.9 > 0.5 in window space): hidden
++        drawFlat(-0.8f, 0, 1, 0);  // in front: drawn
++        CHECK(pixelIs(a, 2, 2, red));
++        CHECK(pixelIs(a, 32, 32, green));
++        CHECK(pixelIs(b, 32, 32, green));
++        CHECK(pixelIs(b, 2, 2, blue));
++        CHECK_EQ(counters["clearsParked"], 1ull);
++        CHECK_EQ(counters["clearsParkedApplied"], 1ull);
++        CHECK_EQ(counters["clearsParkedRun"], 0ull);
++    }
++    glDisable(GL_DEPTH_TEST);
++    {
++        // Sampled by a draw into another framebuffer: the clear runs before that pass.
++        clearTarget(a, 0, 1, 0, 1.0f);
++        clearTarget(b, 0, 0, 1, 1.0f);
++        drawFlat(0.0f, 1, 1, 1);
++        glUseProgram(sample);
++        glBindTexture(GL_TEXTURE_2D, a.color);
++        glUniform1i(glGetUniformLocation(sample, "t"), 0);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        CHECK(pixelIs(b, 32, 32, green));
++        CHECK(pixelIs(b, 2, 2, green));
++    }
++    {
++        // Read back (glReadPixels, glBlitFramebuffer) while parked.
++        clearTarget(a, 1, 1, 0, 1.0f);
++        clearTarget(b, 0, 0, 1, 1.0f);
++        drawFlat(0.0f, 1, 1, 1);
++        CHECK(pixelIs(a, 5, 5, yellow));
++        clearTarget(a, 1, 0, 0, 1.0f);
++        clearTarget(b, 0, 0, 1, 1.0f);
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, a.fbo);
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, b.fbo);
++        glBlitFramebuffer(0, 0, 32, 64, 0, 0, 32, 64, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++        CHECK(pixelIs(b, 5, 5, red));
++        CHECK(pixelIs(b, 40, 5, blue));
++    }
++    {
++        // An upload into the cleared texture lands over the clear.
++        clearTarget(a, 0, 0, 1, 1.0f);
++        clearTarget(b, 1, 0, 0, 1.0f);
++        drawFlat(0.0f, 1, 1, 1);
++        std::vector<uint8_t> texels(8 * 8 * 4, 255);
++        glBindTexture(GL_TEXTURE_2D, a.color);
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 8, 8, GL_RGBA, GL_UNSIGNED_BYTE, texels.data());
++        CHECK(pixelIs(a, 3, 3, white));
++        CHECK(pixelIs(a, 20, 20, blue));
++    }
++    {
++        // Cleared twice with other work between: the later values win, the
++        // earlier clear's other attachment stays (depth from the first).
++        clearTarget(a, 1, 0, 0, 0.5f);
++        clearTarget(b, 0, 0, 1, 1.0f);
++        drawFlat(0.0f, 1, 1, 1);
++        glBindFramebuffer(GL_FRAMEBUFFER, a.fbo);
++        glClearColor(0, 1, 0, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glBindFramebuffer(GL_FRAMEBUFFER, b.fbo);
++        drawFlat(0.0f, 1, 1, 1);
++        glBindFramebuffer(GL_FRAMEBUFFER, a.fbo);
++        glEnable(GL_DEPTH_TEST);
++        drawFlat(0.8f, 1, 1, 1);    // behind depth 0.5: hidden
++        glDisable(GL_DEPTH_TEST);
++        CHECK(pixelIs(a, 32, 32, green));
++        CHECK(pixelIs(a, 2, 2, green));
++    }
++    {
++        // A framebuffer sharing the cleared depth: the clear runs before its pass.
++        ParkTarget c = parkTarget(a.depth);
++        for (int parkedFirst = 0; parkedFirst < 2; ++parkedFirst) {
++        clearTarget(a, 1, 0, 0, 0.5f);
++        if (parkedFirst) {
++            // A's clear parked by work on B, then C's pass.
++            glBindFramebuffer(GL_FRAMEBUFFER, b.fbo);
++            drawFlat(0.0f, 1, 1, 1);
++        }
++        glBindFramebuffer(GL_FRAMEBUFFER, c.fbo);
++        glClearColor(0, 0, 1, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glBindFramebuffer(GL_FRAMEBUFFER, b.fbo);
++        drawFlat(0.0f, 1, 1, 1);
++        glBindFramebuffer(GL_FRAMEBUFFER, c.fbo);
++        glEnable(GL_DEPTH_TEST);
++        drawFlat(0.8f, 1, 1, 1);   // behind the shared depth's 0.5: hidden
++        drawFlat(-0.8f, 0, 1, 0);  // in front
++        glDisable(GL_DEPTH_TEST);
++        CHECK(pixelIs(c, 32, 32, green));
++        CHECK(pixelIs(c, 2, 2, blue));
++        CHECK(pixelIs(a, 2, 2, red));
++        }
++        glDeleteFramebuffers(1, &c.fbo);
++        glDeleteTextures(1, &c.color);
++    }
++    {
++        // An application's commit runs it (another context may read the texture
++        // after it). With one context current glFlush waits for the pass in
++        // progress, as a pending clear does (Flush, deferFlush); glFinish commits.
++        gpu::Counters counters;
++        clearTarget(a, 0, 1, 0, 1.0f);
++        clearTarget(b, 0, 0, 1, 1.0f);
++        drawFlat(0.0f, 1, 1, 1);
++        glFinish();
++        CHECK_EQ(counters["clearsParkedRun"], 1ull);
++        CHECK(pixelIs(a, 2, 2, green));
++    }
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    for (ParkTarget* t : {&a, &b}) {
++        glDeleteFramebuffers(1, &t->fbo);
++        glDeleteTextures(1, &t->color);
++        glDeleteTextures(1, &t->depth);
++    }
++    glDeleteVertexArrays(1, &vao);
++    glDeleteProgram(flat);
++    glDeleteProgram(sample);
++    CHECK_GL();
++}
+diff --git a/tests/gpu/gpu.h b/tests/gpu/gpu.h
+index 65c2767..e408e7e 100644
+--- a/tests/gpu/gpu.h
++++ b/tests/gpu/gpu.h
+@@ -75,7 +75,8 @@
+     X(glTextureParameteri) X(glGetNamedBufferSubData) X(glBlitNamedFramebuffer) X(glGetTextureSubImage)          \
+     X(glGetCompressedTextureSubImage) X(glTextureStorage3D) X(glTextureSubImage3D) X(glVertexAttrib4fv)          \
+     X(glDisableVertexAttribArray) X(glVertexAttribI4ui)                                                       \
+-    X(glMultiDrawArrays) X(glMultiDrawArraysIndirectCount) X(glDrawElementsBaseVertex) X(glBeginQueryIndexed)     \
++    X(glCopyNamedBufferSubData) X(glNamedBufferStorage) X(glMapNamedBufferRange) X(glUnmapNamedBuffer)           \
++    X(glMultiDrawArrays) X(glMultiDrawArraysIndirectCount) X(glMultiDrawElementsIndirectCount) X(glDrawElementsBaseVertex) X(glBeginQueryIndexed)     \
+     X(glEndQueryIndexed) X(glGetProgramInterfaceiv) X(glCompressedTexSubImage2D) X(glSampleMaski) X(glDeleteRenderbuffers) \
+     X(glCopyBufferSubData) X(glCompressedTexImage3D) X(glTexStorage2DMultisample) X(glNamedFramebufferTextureLayer) \
+     X(glGetTextureParameteriv) X(glTransformFeedbackBufferBase) X(glCreateTransformFeedbacks) X(glGetVertexArrayIndexed64iv) \

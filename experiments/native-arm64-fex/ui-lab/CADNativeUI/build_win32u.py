@@ -10,6 +10,10 @@ loaders and bundle metadata copied and only win32u.so rebuilt
 - win32u-glyph-matrix-sign.patch always applies: GetGlyphOutline turned a
   negative MAT2 entry into +65535 on 64-bit hosts, so rotated glyphs came back
   65535 times too large (SOLIDWORKS drawing dimension values disappeared).
+- win32u-window-tree-cache.patch keeps GetWindow's window tree replies with
+  CADNATIVEUI_WINDOW_TREE_CACHE=1 while the window tree count of the rebuilt
+  wineserver (build_wineserver.py) stands; with another server it keeps none.
+  The shared memory layout comes from the include/ part of the server's patch.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -32,8 +36,11 @@ STOCK_WIN32U = "d28c7ff5223547bdfd4efc9852a01a168932975289b15b3b83bba701b3b58f40
 # win32u.so loads this library, so the rebuild must keep the same backend.
 DEFINES = ['-DSONAME_LIBVULKAN="libvulkan.1.dylib"']
 PATCHES = tuple(Path(__file__).with_name(name) for name in
-                ("win32u-solidworks-compat.patch", "win32u-glyph-matrix-sign.patch"))
-VERSION = "cadnativeui-swcompat-v0.4"
+                ("win32u-solidworks-compat.patch", "win32u-glyph-matrix-sign.patch", "win32u-window-tree-cache.patch"))
+PROTOCOL_PATCH = Path(__file__).with_name("wineserver-window-tree-serial.patch")
+# The signed runtime's deployment target; without it the rebuild would ask for the build Mac's macOS.
+MIN_MACOS = "-mmacosx-version-min=15.0"
+VERSION = "cadnativeui-swcompat-v0.5"
 
 
 def digest(path):
@@ -103,7 +110,7 @@ def compile_win32u(source, configured, stock, output, log):
                 args.append(arg.replace(old_root, str(source)))
         target = objects / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        result = sp.run(["/usr/bin/clang", "-arch", "arm64", *args, *DEFINES, "-I" + str(headers), "-o", str(target)],
+        result = sp.run(["/usr/bin/clang", "-arch", "arm64", MIN_MACOS, *args, *DEFINES, "-I" + str(headers), "-o", str(target)],
                         cwd=configured, capture_output=True, text=True)
         log.write(f"== {name}\n{result.stdout}{result.stderr}")
         if result.returncode:
@@ -112,7 +119,7 @@ def compile_win32u(source, configured, stock, output, log):
 
     with ThreadPoolExecutor(max_workers=6) as pool:
         built = list(pool.map(build, names))
-    sp.run(["/usr/bin/clang", "-arch", "arm64", "-dynamiclib", "-install_name", "@rpath/win32u.so",
+    sp.run(["/usr/bin/clang", "-arch", "arm64", MIN_MACOS, "-dynamiclib", "-install_name", "@rpath/win32u.so",
             "-Wl,-rpath,@loader_path/", "-o", output, *built, stock / MODULES / "ntdll.so",
             "-framework", "CoreText", "-framework", "AppKit", "-framework", "CoreFoundation", "-lm"],
            check=True)
@@ -156,6 +163,7 @@ def main():
             for patch in PATCHES:
                 sp.run(["git", "apply", "--check", patch], cwd=source, check=True)
                 sp.run(["git", "apply", "--verbose", patch], cwd=source, check=True)
+            sp.run(["git", "apply", "--verbose", "--include=include/*", PROTOCOL_PATCH], cwd=source, check=True)
         candidate = staging / "win32u.so"
         with (staging / "build.log").open("w") as log:
             compile_win32u(source, configured, stock, candidate, log)
@@ -168,12 +176,12 @@ def main():
                 shutil.copy2(patch, result / patch.name)
         (result / "runtime-manifest.json").write_text(json.dumps({
             "wine_revision": REV,
-            "patches": {} if args.plain else {patch.name: digest(patch) for patch in PATCHES},
+            "patches": {} if args.plain else {patch.name: digest(patch) for patch in (*PATCHES, PROTOCOL_PATCH)},
             "stock_win32u_sha256": STOCK_WIN32U,
             "win32u_sha256": digest(result / "MetalSharp-Wine.app/Contents" / MODULES / "win32u.so"),
             "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, win32u.so rebuilt",
             "entry": "MetalSharp-Wine.app/Contents/MacOS/wine",
-            "opt_in": "CADNATIVEUI_SW_COMPAT=1",
+            "opt_in": ["CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_WINDOW_TREE_CACHE=1"],
         }, indent=2) + "\n")
         version.mkdir(exist_ok=True)
         for item in result.iterdir():

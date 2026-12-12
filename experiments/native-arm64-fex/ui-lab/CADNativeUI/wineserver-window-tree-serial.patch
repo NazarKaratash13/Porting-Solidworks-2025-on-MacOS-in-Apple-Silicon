@@ -1,0 +1,142 @@
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 5443ed5..0b9da29 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1013,7 +1013,10 @@ typedef volatile struct
+     unsigned char        keystate[256];
+     unsigned __int64     monitor_serial;
+     unsigned __int64     keystate_serial;
++    unsigned __int64     tree_magic;
++    unsigned __int64     tree_serial;
+ } desktop_shm_t;
++#define DESKTOP_TREE_MAGIC 0x43414454524545ull
+ 
+ typedef volatile struct
+ {
+diff --git a/server/protocol.def b/server/protocol.def
+index 580b885..71a3f1a 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1029,7 +1029,10 @@ typedef volatile struct
+     unsigned char        keystate[256];    /* asynchronous key state */
+     unsigned __int64     monitor_serial;   /* winstation monitor update counter */
+     unsigned __int64     keystate_serial;  /* keystate update counter */
++    unsigned __int64     tree_magic;       /* DESKTOP_TREE_MAGIC: the server keeps tree_serial */
++    unsigned __int64     tree_serial;      /* window tree update counter, server-wide */
+ } desktop_shm_t;
++#define DESKTOP_TREE_MAGIC 0x43414454524545ull
+ 
+ typedef volatile struct
+ {
+diff --git a/server/user.h b/server/user.h
+index f1a1f07..5b04793 100644
+--- a/server/user.h
++++ b/server/user.h
+@@ -202,6 +202,7 @@ extern client_ptr_t get_class_client_ptr( struct window_class *class );
+ /* windows station functions */
+ 
+ extern struct winstation *get_visible_winstation(void);
++extern void window_tree_changed(void);
+ extern struct desktop *get_input_desktop( struct winstation *winstation );
+ extern int set_input_desktop( struct winstation *winstation, struct desktop *new_desktop );
+ extern struct desktop *get_desktop_obj( struct process *process, obj_handle_t handle, unsigned int access );
+diff --git a/server/window.c b/server/window.c
+index 3cd82b0..76582a4 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -379,6 +379,7 @@ static int link_window( struct window *win, struct window *previous )
+     }
+ 
+     win->is_linked = 1;
++    if (old_prev != win->entry.prev) window_tree_changed();
+     return old_prev != win->entry.prev;
+ }
+ 
+@@ -430,6 +431,7 @@ static int set_parent_window( struct window *win, struct window *parent )
+         win->parent = (struct window *)grab_object( parent );
+         attach_parent_thread( win, true );
+         link_window( win, WINPTR_TOP );
++        window_tree_changed();
+ 
+         if (is_desktop_window( parent )) set_window_monitor_dpi( win );
+         else SHARED_WRITE_BEGIN( win->shared, window_shm_t )
+@@ -448,6 +450,7 @@ static int set_parent_window( struct window *win, struct window *parent )
+         list_add_head( &win->parent->unlinked, &win->entry );
+         win->is_linked = 0;
+         win->is_orphan = 1;
++        window_tree_changed();
+     }
+     return 1;
+ }
+@@ -2199,6 +2202,7 @@ void free_window_handle( struct window *win )
+     if (win->parent) set_parent_window( win, NULL );
+     free_user_handle( win->handle );
+     win->handle = 0;
++    window_tree_changed();
+     release_object( win );
+ }
+ 
+@@ -2415,6 +2419,7 @@ DECL_HANDLER(set_window_owner)
+ 
+     reply->prev_owner = win->owner;
+     reply->full_owner = win->owner = owner ? owner->handle : 0;
++    window_tree_changed();
+ }
+ 
+ 
+@@ -3105,6 +3110,7 @@ void set_window_rect_visible( user_handle_t window, struct rectangle rect )
+         {
+             list_remove( &win->entry );
+             list_add_before( &ptr->entry, &win->entry );
++            window_tree_changed();
+         }
+         break;
+     }
+diff --git a/server/winstation.c b/server/winstation.c
+index e2aad1e..2c3a478 100644
+--- a/server/winstation.c
++++ b/server/winstation.c
+@@ -42,6 +42,7 @@
+ #define DESKTOP_ALL_ACCESS 0x01ff
+ 
+ static struct list winstation_list = LIST_INIT(winstation_list);
++static unsigned __int64 window_tree_serial = 1;  /* window tree changes, server-wide */
+ 
+ struct winstation_init_data
+ {
+@@ -302,6 +303,8 @@ static bool desktop_init( struct object *obj, const void *init_data )
+         memset( (void *)shared->keystate, 0, sizeof(shared->keystate) );
+         shared->keystate_serial = 1;
+         shared->monitor_serial = winstation->monitor_serial;
++        shared->tree_serial = window_tree_serial;
++        shared->tree_magic = DESKTOP_TREE_MAGIC;
+     }
+     SHARED_WRITE_END;
+ 
+@@ -993,3 +996,26 @@ DECL_HANDLER(enum_winstation)
+         set_error( STATUS_BUFFER_TOO_SMALL );
+     }
+ }
++
++/* A window tree changed (sibling order, parent, owner, a window gone): the count in every
++ * desktop's shared memory tells clients that cached tree replies (win32u's GetWindow) are stale.
++ * Server-wide, as any process may query any window. */
++void window_tree_changed(void)
++{
++    struct winstation *winstation;
++    struct desktop *desktop;
++
++    window_tree_serial++;
++    LIST_FOR_EACH_ENTRY( winstation, &winstation_list, struct winstation, entry )
++    {
++        LIST_FOR_EACH_ENTRY( desktop, &winstation->desktops, struct desktop, entry )
++        {
++            if (!desktop->shared) continue;
++            SHARED_WRITE_BEGIN( desktop->shared, desktop_shm_t )
++            {
++                shared->tree_serial = window_tree_serial;
++            }
++            SHARED_WRITE_END;
++        }
++    }
++}

@@ -44,14 +44,14 @@ Then build the app:
 
 ```sh
 python3 build-app.py "SOLIDWORKS 2025.app" --overlay overlay-dir --compat compat-dir \
-  --cadnativeui cadnativeui-dir --version 0.6.0
+  --cadnativeui cadnativeui-dir --version 0.6.4
 ```
 
 The script compiles the launcher, the guest bridge (`x86_64-w64-mingw32-gcc`) and the Quick Look extensions. It writes the document types into `Info.plist`, copies the license notices and signs the bundle ad hoc.
 
 For an isolated launcher trial, pass `--no-finder-registration` to skip automatic changes to the default Finder associations. Finder's **Open With** still works.
 
-Run the launcher tests with `bash test-launcher.sh`. GitHub Actions builds this app, verifies its code signature and creates the DMG and ZIP. CI recompiles the Swift launcher, the Quick Look extensions and the guest bridge. It uses the checksummed v0.6.0 overlay and Wine modules as inputs. Update the release pin and SHA-256 in `.github/workflows/macos-package.yml` when shipping rebuilt compatibility modules.
+Run the launcher tests with `bash test-launcher.sh`. GitHub Actions builds this app, verifies its code signature and creates the DMG and ZIP. CI recompiles the Swift launcher, the Quick Look extensions and the guest bridge. It uses the checksummed overlay and Wine modules of the pinned release as inputs. Update the release pin and SHA-256 in `.github/workflows/macos-package.yml` when shipping rebuilt compatibility modules.
 
 ## Quick Look
 
