@@ -2,7 +2,7 @@
 
 Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed, with RealView, Simulation and real Finder integration. The ARM64 build runs through FEX and Wine, and it draws through CADMetalGL, an OpenGL driver for Metal tuned for CAD.
 
-**[Download v0.6.0](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.0)** · [Release notes](docs/RELEASE-v0.6.0.md) · [Русская версия](README.ru.md)
+**[Download v0.6.3](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.6.3)** · [Release notes](docs/RELEASE-v0.6.0.md) · [Русская версия](README.ru.md)
 
 ![MyCNC with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
