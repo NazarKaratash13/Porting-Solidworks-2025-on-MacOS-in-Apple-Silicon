@@ -11,5 +11,5 @@ trap 'rm -rf -- "$tmp"' EXIT
 sources="$launcher/Sources"
 xcrun --sdk macosx swiftc -swift-version 5 -target arm64-apple-macos14.0 \
     "$launcher/Tests/LauncherTests.swift" \
-    "$sources/"{CADSession,Engine,Reports,Strings,SupportStrings,Updates}.swift -o "$tmp/launcher-tests"
+    "$sources/"{CADSession,Engine,PanelStrings,Programs,RecentFiles,Reports,Strings,SupportStrings,Updates}.swift -o "$tmp/launcher-tests"
 "$tmp/launcher-tests"

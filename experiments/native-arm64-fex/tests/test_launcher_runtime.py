@@ -2,12 +2,17 @@ from datetime import datetime
 import fcntl
 import json
 from pathlib import Path
+import re
+import subprocess
+import sys
 import tempfile
+from threading import Timer
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from launch import RELEASE_MODULES, WINE_MODULES, WINE_SERVER, Registry, digest, module_path, release_tree, select_language
+from launch import (NEW_UNITS, RELEASE_MODULES, SESSION_OVER, WINE_MODULES, WINE_SERVER, Registry, digest, lock, module_path,
+                    release_tree, select_language, wait_for_exit)
 from launcher_runtime import (SESSION_FILE, daily_usage, publish_session, save_usage,
                               session_bridge, temporary_registry_value)
 
@@ -30,6 +35,11 @@ class LauncherRuntimeTests(unittest.TestCase):
         self.assertEqual(select_language(["zh-Hans"], {"chinese-simplified"}), "chinese-simplified")
         self.assertEqual(select_language(["uk-UA"], {"english"}), "english")
         self.assertIsNone(select_language(["uk-UA"], {"french"}))
+
+    def test_the_launcher_offers_the_units_the_engine_knows(self):
+        engine = (Path(__file__).parents[1] / "launcher/Sources/Engine.swift").read_text()
+        offered = re.search(r"enum NewUnits:.*?case template, ([a-z, ]+)\n", engine, re.S).group(1)
+        self.assertEqual(sorted(offered.split(", ")), sorted(NEW_UNITS))
 
     def test_registry_uses_typed_multi_string_and_restores_it(self):
         original = ("REG_MULTI_SZ", r"en-US\0de-DE")
@@ -63,7 +73,7 @@ class LauncherRuntimeTests(unittest.TestCase):
             bridge.mkdir(parents=True)
             with lock.open("w") as file, publish_session(prefix, lock, SimpleNamespace(pid=4321), bridge):
                 record = json.loads((prefix / SESSION_FILE).read_text())
-                self.assertIsNone(session_bridge(prefix, lock, "bridge.exe"))
+                self.assertIsNone(session_bridge(prefix, lock, "bridge.exe", r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe"))
                 fcntl.flock(file, fcntl.LOCK_EX)
                 outputs = [
                     ("9999 C:\\\\Program Files\\\\SOLIDWORKS\\\\SLDWORKS.exe", None),
@@ -73,8 +83,32 @@ class LauncherRuntimeTests(unittest.TestCase):
                 ]
                 for stdout, expected in outputs:
                     with self.subTest(stdout=stdout), patch("launcher_runtime.sp.run", return_value=SimpleNamespace(stdout=stdout)):
-                        self.assertEqual(session_bridge(prefix, lock, "bridge.exe"), expected)
+                        self.assertEqual(session_bridge(prefix, lock, "bridge.exe", r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe"), expected)
             self.assertFalse((prefix / SESSION_FILE).exists())
+
+    def exit_of(self, program, bridge_code):
+        run = lambda code: subprocess.Popen([sys.executable, "-c", code])
+        return wait_for_exit(run(program), run(f"raise SystemExit({bridge_code})"), patience=1, pause=0.2)
+
+    def test_a_session_waits_for_the_one_before_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "prefix.lock"
+            with path.open("w") as last:
+                fcntl.flock(last, fcntl.LOCK_EX)
+                with self.assertRaisesRegex(RuntimeError, "Another SOLIDWORKS session"):
+                    with lock(path, patience=0.05, pause=0.01):
+                        pass
+                Timer(0.2, fcntl.flock, (last, fcntl.LOCK_UN)).start()
+                with lock(path, patience=5, pause=0.01):
+                    pass
+
+    def test_an_idle_program_without_a_window_is_ended(self):
+        self.assertEqual(self.exit_of("import time; time.sleep(60)", SESSION_OVER), 0)
+
+    def test_a_program_that_still_works_or_has_lost_only_its_bridge_is_left_alone(self):
+        busy = "import time\nend = time.time() + 4\nwhile time.time() < end: pass\nraise SystemExit(7)"
+        self.assertEqual(self.exit_of(busy, SESSION_OVER), 7)
+        self.assertEqual(self.exit_of("import time; time.sleep(3); raise SystemExit(7)", 1), 7)
 
     def test_usage_crosses_midnight_and_accumulates(self):
         end = datetime(2026, 12, 11, 0, 0, 20).timestamp()

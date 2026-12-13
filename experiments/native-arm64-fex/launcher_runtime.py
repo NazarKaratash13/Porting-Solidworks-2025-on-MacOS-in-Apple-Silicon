@@ -12,7 +12,6 @@ from threading import Event, Thread
 import time
 
 SESSION_FILE = ".swv3-fex-session.json"
-LANGUAGE_KEY = r"HKCU\Software\SolidWorks\SOLIDWORKS 2025\General"
 ENGLISH_MENUS = "Use English language"
 DESKTOP_KEY = r"HKCU\Control Panel\Desktop"
 UI_LANGUAGES = "PreferredUILanguages"
@@ -45,7 +44,7 @@ def publish_session(prefix, lock_path, cad, bridge_dir):
         path.unlink(missing_ok=True)
 
 
-def session_bridge(prefix, lock_path, bridge_name):
+def session_bridge(prefix, lock_path, bridge_name, program):
     """Only address the bridge created by the current holder of this prefix's launch lock."""
     try:
         session = json.loads((prefix / SESSION_FILE).read_text())
@@ -65,7 +64,7 @@ def session_bridge(prefix, lock_path, bridge_name):
                           capture_output=True, text=True, timeout=2).stdout.strip().split(maxsplit=1)
         # Darwin ps escapes literal backslashes in a guest's process name.
         if len(identity) != 2 or identity[0] != str(owner) or identity[1].replace(
-                "\\\\", "\\").casefold() != r"c:\program files\solidworks\sldworks.exe":
+                "\\\\", "\\").casefold() != program.casefold():
             return None
         return prefix / "drive_c" / directory / bridge_name
     except (OSError, ValueError, KeyError, TypeError, sp.SubprocessError):

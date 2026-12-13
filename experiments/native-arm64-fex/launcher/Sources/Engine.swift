@@ -21,6 +21,16 @@ enum GraphicsPreset: String, CaseIterable, Identifiable {
     }
 }
 
+/// The unit system SOLIDWORKS gives new documents (launch.py, NEW_UNITS).
+enum NewUnits: String, CaseIterable, Identifiable {
+    case template, mmgs, mks, cgs, ips
+    var id: String { rawValue }
+    var title: PanelKey {
+        switch self { case .template: .unitsTemplate; case .mmgs: .unitsMMGS; case .mks: .unitsMKS; case .cgs: .unitsCGS; case .ips: .unitsIPS }
+    }
+    var arguments: [String] { self == .template ? [] : ["--new-units", rawValue] }
+}
+
 @MainActor
 final class Engine: ObservableObject {
     static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
@@ -30,12 +40,23 @@ final class Engine: ObservableObject {
     @Published var languageChoice: String { didSet { defaults.set(languageChoice, forKey: "launcherLanguage") } }
     @Published var swLanguage: String { didSet { defaults.set(swLanguage, forKey: "swLanguage") } }
     @Published var graphics: GraphicsPreset { didSet { defaults.set(graphics.rawValue, forKey: "graphics") } }
+    @Published var smoothView: Bool { didSet { defaults.set(smoothView, forKey: "smoothView") } }
+    @Published var newUnits: NewUnits { didSet { defaults.set(newUnits.rawValue, forKey: "newUnits") } }
     @Published var installedSWLanguages: [String] = []
     @Published var finderReady = false
     @Published var alert: String?
     @Published private(set) var lastExitStatus: Int32?
-    @Published var installingUpdate = false
+    private(set) var lastLog: URL?
+    @Published var installingUpdate = false { didSet { blocked = installingUpdate || manager.work != nil } }
     @Published var notice: String?
+    @Published private(set) var recents: [RecentFile] = []
+    @Published private(set) var designTables: [DesignTable] = []
+    /// Excel design tables, and whether changes made in SOLIDWORKS go into the workbook.
+    @Published var tablesOn = true { didSet { if tablesOn != oldValue { saveTableSettings() } } }
+    @Published var tablesUpdate = true { didSet { if tablesUpdate != oldValue { saveTableSettings() } } }
+    /// An update, an installation or a move is under way: SOLIDWORKS does not start now.
+    @Published var blocked = false
+    private(set) lazy var manager = ProgramManager(engine: self)
 
     private let defaults = UserDefaults.standard
     private let files = FileManager.default
@@ -47,19 +68,34 @@ final class Engine: ObservableObject {
     var onRunning: (() -> Void)?
     var onEnded: ((Bool) -> Void)?
 
-    let support = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/SOLIDWORKS ARM64", isDirectory: true)
-    let logs = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/SOLIDWORKS-ARM64", isDirectory: true)
+    let support = Engine.folder("Library/Application Support/SOLIDWORKS ARM64", test: "support")
+    let logs = Engine.folder("Library/Logs/SOLIDWORKS-ARM64", test: "logs")
+
+    /// A test copy of the launcher keeps its settings and logs in the folder SOLIDWORKS_LAUNCHER_TEST names.
+    private static func folder(_ path: String, test: String) -> URL {
+        if let root = ProcessInfo.processInfo.environment["SOLIDWORKS_LAUNCHER_TEST"], root.hasPrefix("/") {
+            return URL(fileURLWithPath: root).appendingPathComponent(test, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(path, isDirectory: true)
+    }
     var userConfig: URL { support.appendingPathComponent("config.json") }
     var sessionConfig: URL { support.appendingPathComponent("session.json") }
     var usageFile: URL { support.appendingPathComponent("usage.json") }
+    var recentsFile: URL { support.appendingPathComponent("recents.json") }
+    /// The engine keeps its Wine trees here, and beside it the menu icons and design-tables.
+    var runtimeCache: URL { support.appendingPathComponent("runtime", isDirectory: true) }
+    var tablesFolder: URL { support.appendingPathComponent("design-tables", isDirectory: true) }
     var engineDir: URL { Bundle.main.resourceURL!.appendingPathComponent("engine", isDirectory: true) }
 
     init() {
         languageChoice = defaults.string(forKey: "launcherLanguage") ?? "system"
         swLanguage = defaults.string(forKey: "swLanguage") ?? "auto"
         graphics = GraphicsPreset(rawValue: defaults.string(forKey: "graphics") ?? "") ?? .maximum
+        smoothView = defaults.bool(forKey: "smoothView")
+        newUnits = NewUnits(rawValue: defaults.string(forKey: "newUnits") ?? "") ?? .template
+        let tables = readConfig()["design_tables"] as? [String: Any]
+        tablesOn = tables?["enabled"] as? Bool ?? true
+        tablesUpdate = tables?["update_table"] as? Bool ?? true
         refresh()
     }
 
@@ -72,15 +108,32 @@ final class Engine: ObservableObject {
     }
 
     func t(_ key: Key) -> String { strings[language]?[key] ?? strings[.english]![key]! }
+    func t(_ key: PanelKey) -> String { panelText(key, language) }
 
     // MARK: Configuration
 
-    func loadConfig() -> [String: Any]? {
-        guard let data = try? Data(contentsOf: userConfig),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              object["runtime_app"] is String, object["prefix"] is String else { return nil }
-        return object
+    /// config.json as it is, with every program in it.
+    func readConfig() -> [String: Any] {
+        guard let data = try? Data(contentsOf: userConfig) else { return [:] }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
+
+    func updateConfig(_ change: (inout [String: Any]) -> Void) throws {
+        var config = readConfig()
+        // A file that is there but cannot be read is not replaced by an empty one.
+        if config.isEmpty, files.fileExists(atPath: userConfig.path) { throw LaunchError(t(.problemConfig)) }
+        change(&config)
+        try files.createDirectory(at: support, withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: userConfig, options: .atomic)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: userConfig.path)
+    }
+
+    /// The configuration of the program in use.
+    func loadConfig() -> [String: Any]? { ProgramConfig.session(readConfig()) }
+
+    var year: Int { loadConfig()?["year"] as? Int ?? ProgramConfig.tested }
+    var productName: String { "SOLIDWORKS \(year)" }
 
     func refresh() {
         guard let config = loadConfig() else {
@@ -88,9 +141,11 @@ final class Engine: ObservableObject {
             return
         }
         if state == .setup { state = .ready }
+        refreshLists()
         // Off the main thread: a prefix in Documents or Desktop waits for the macOS privacy prompt.
         let lang = URL(fileURLWithPath: config["prefix"] as! String)
-            .appendingPathComponent("drive_c/Program Files/SOLIDWORKS/lang", isDirectory: true)
+            .appendingPathComponent(config["program"] as? String ?? ProgramConfig.defaultProgram)
+            .deletingLastPathComponent().appendingPathComponent("lang", isDirectory: true)
         Task.detached {
             let ready = await Engine.finderIntegrationReady()
             await MainActor.run { self.finderReady = ready }
@@ -113,14 +168,20 @@ final class Engine: ObservableObject {
     }
 
     func saveSetup(runtime: URL, prefix: URL) throws {
-        try files.createDirectory(at: support, withIntermediateDirectories: true)
-        var config = loadConfig() ?? [:]
-        config["runtime_app"] = runtime.resolvingSymlinksInPath().path
-        config["prefix"] = prefix.path
-        let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: userConfig, options: .atomic)
+        let runtime = runtime.resolvingSymlinksInPath().path, prefix = prefix.resolvingSymlinksInPath().path
+        try updateConfig { config in
+            if config["prefix"] as? String != prefix {
+                // What was recorded about another installation does not hold for this one.
+                for key in ProgramConfig.own { config[key] = nil }
+            }
+            config["runtime_app"] = runtime
+            config["prefix"] = prefix
+            config["active_program"] = nil
+        }
         installedSWLanguages = []
         refresh()
+        manager.refresh(sizes: true)
+        Task { await manager.scan() }
         if !setupDocuments.isEmpty {
             let urls = setupDocuments
             setupDocuments.removeAll()
@@ -139,7 +200,7 @@ final class Engine: ObservableObject {
         config["shutdown_helper"] = compat.appendingPathComponent("WpfShutdownProfiler.dll").path
         config["shutdown_helper_sha256"] = sums["WpfShutdownProfiler.dll"]
         config["cadnativeui_release"] = engineDir.appendingPathComponent("cadnativeui").path
-        config["runtime_cache"] = support.appendingPathComponent("runtime").path
+        config["runtime_cache"] = runtimeCache.path
         config["usage_file"] = usageFile.path
         if config["home_drive"] == nil { config["home_drive"] = "H" }
         try files.createDirectory(at: support, withIntermediateDirectories: true)
@@ -148,7 +209,78 @@ final class Engine: ObservableObject {
         return config
     }
 
+    /// A private log file in the folder the Logs button shows.
+    func newLog(_ kind: String) throws -> (url: URL, handle: FileHandle) {
+        try files.createDirectory(at: logs, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let log = logs.appendingPathComponent("\(kind)-\(stamp).log")
+        files.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        return (log, try FileHandle(forWritingTo: log))
+    }
+
+    // MARK: Recent documents and design tables
+
+    /// The drives of a session, as windowsPath uses them.
+    private var drives: [String: URL] {
+        var drives: [String: URL] = [:]
+        let config = readConfig()
+        let home = config["home_drive"] as? String ?? "H"
+        if home.count == 1 { drives[home.uppercased()] = files.homeDirectoryForCurrentUser }
+        if let workspace = config["local_workspace"] as? String {
+            drives["W"] = URL(fileURLWithPath: (workspace as NSString).expandingTildeInPath)
+        }
+        return drives
+    }
+
+    /// Off the main thread: a prefix in Documents waits for the macOS privacy prompt.
+    func refreshLists() {
+        let config = loadConfig(), drives = drives, file = recentsFile, tables = tablesFolder
+        let prefix = config?["prefix"] as? String, year = config?["year"] as? Int ?? ProgramConfig.tested
+        Task.detached {
+            let found = RecentFiles.read(file).files(prefix: prefix, year: year, drives: drives)
+            let linked = DesignTable.read(tables, prefix: prefix, drives: drives)
+            await MainActor.run {
+                if self.recents != found { self.recents = found }
+                if self.designTables != linked { self.designTables = linked }
+            }
+        }
+    }
+
+    private func recordRecents(_ change: (inout RecentFiles) -> Void) {
+        var recent = RecentFiles.read(recentsFile)
+        change(&recent)
+        recent.write(recentsFile)
+        refreshLists()
+    }
+
+    func hideRecent(_ file: RecentFile) { recordRecents { $0.hide(file.url) } }
+
+    /// The running session reads session.json again when it changes.
+    private func saveTableSettings() {
+        let value = ["enabled": tablesOn, "update_table": tablesUpdate]
+        do {
+            try updateConfig { $0["design_tables"] = value }
+            if isBusy { try writeSessionConfig() }
+        } catch { alert = error.localizedDescription }
+    }
+
+    /// Asks the running session for the design table of the document in front, like the SOLIDWORKS command.
+    func editDesignTable() {
+        let requests = tablesFolder.appendingPathComponent("requests", isDirectory: true)
+        do {
+            try files.createDirectory(at: requests, withIntermediateDirectories: true)
+            let name = UUID().uuidString
+            let draft = requests.appendingPathComponent(name)
+            try Data("table\n".utf8).write(to: draft)
+            try files.moveItem(at: draft, to: requests.appendingPathComponent(name + ".request"))
+            showSolidworks()
+        } catch { alert = error.localizedDescription }
+    }
+
     // MARK: Session
+
+    /// Nothing runs, so that files of the installation can be changed.
+    var readyToManage: Bool { !isBusy && !installingUpdate && liveSession == nil }
 
     var isBusy: Bool {
         switch state { case .starting, .running: true; default: false }
@@ -156,21 +288,28 @@ final class Engine: ObservableObject {
 
     func launch(models: [String] = []) {
         guard !isBusy, !installingUpdate else { return }
+        guard manager.work == nil else {
+            alert = t(.problemWorking)
+            return
+        }
         if resumeSession() {
             queued += models
             forwardQueued()
             return
         }
         do {
-            try writeSessionConfig()
+            let config = try writeSessionConfig()
+            for key in ["prefix", "runtime_app"] {
+                if let path = config[key] as? String, !files.fileExists(atPath: path) {
+                    throw LaunchError(t(.problemMissing) + "\n" + path)  // such as a disk that is not connected
+                }
+            }
             guard let python = Engine.python() else { throw LaunchError(t(.errorNoPython)) }
-            try files.createDirectory(at: logs, withIntermediateDirectories: true)
-            let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-            let log = logs.appendingPathComponent("session-\(stamp).log")
-            files.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-            let handle = try FileHandle(forWritingTo: log)
+            let (log, handle) = try newLog("session")
             var arguments = Engine.engineArguments(engineDir.appendingPathComponent("launch.py").path,
                                                    ["--config", sessionConfig.path, "--graphics", graphics.rawValue])
+            if smoothView && graphics != .compatible { arguments.append("--smooth-view") }
+            arguments += newUnits.arguments
             let requestedLanguage = swLanguage
             if requestedLanguage == "auto" {
                 arguments += ["--preferred-languages", Locale.preferredLanguages.joined(separator: ",")]
@@ -206,6 +345,7 @@ final class Engine: ObservableObject {
         process = nil
         queued.removeAll()
         lastExitStatus = status == 0 ? nil : status
+        lastLog = log
         if status == 0 {
             state = .ready
             onEnded?(true)
@@ -292,6 +432,9 @@ final class Engine: ObservableObject {
         let paths = urls.compactMap(windowsPath).filter { !$0.contains("\n") && !$0.contains("\r") }
         if paths.count < urls.count { alert = t(.errorOutsideHome) }
         guard !paths.isEmpty else { return }
+        let known = urls.filter { windowsPath($0) != nil }
+        recordRecents { $0.record(known) }
+        known.forEach(NSDocumentController.shared.noteNewRecentDocumentURL)  // the Dock and the Apple menu
         if !isBusy { resumeSession() }
         switch state {
         case .running, .starting:

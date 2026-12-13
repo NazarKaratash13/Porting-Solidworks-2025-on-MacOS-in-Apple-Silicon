@@ -27,6 +27,8 @@ MODULES = Path("lib/wine/aarch64-unix")
 WINE_LIB = Path("lib/wine")
 SERVER = Path("MacOS/wineserver")
 SIGNED = "signed/MetalSharp-Wine.app/Contents"
+# As the signed runtime and the other rebuilt modules: without it the module asks for the macOS of the build machine.
+MIN_MACOS = "-mmacosx-version-min=15.0"
 STOCK_DRIVER = "f085e8238eeaa2d4d90c18621aaef013e890e06c7c585f2e65b2c4dcff681e87"
 
 
@@ -84,6 +86,10 @@ def compile_driver(source, tools, stock, output, provenance=False):
         menu_patch = patch.with_name("winemac-native-menu.patch")
         sp.run(["git", "apply", "--check", menu_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", menu_patch], cwd=source, check=True)
+        # The documents as windows of macOS: the Dock menu, Show All Windows, Command-`.
+        documents_patch = patch.with_name("winemac-documents.patch")
+        sp.run(["git", "apply", "--check", documents_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", documents_patch], cwd=source, check=True)
     if provenance:
         trace_patch = patch.with_name("surface-provenance.patch")
         sp.run(["git", "apply", "--check", trace_patch], cwd=source, check=True)
@@ -107,7 +113,7 @@ def compile_driver(source, tools, stock, output, provenance=False):
             else:
                 argv.append(arg.replace(old_root, str(vendor)))
         obj = output.parent / (name + ".o")
-        sp.run(["/usr/bin/clang", "-arch", "arm64", "-I" + str(source / DRIVER),
+        sp.run(["/usr/bin/clang", "-arch", "arm64", MIN_MACOS, "-I" + str(source / DRIVER),
                 *argv, "-I" + str(headers), "-o", str(obj)], cwd=configured, check=True)
         return obj
 
@@ -115,14 +121,15 @@ def compile_driver(source, tools, stock, output, provenance=False):
         objects = list(pool.map(build_object, names))
     frameworks = ("Accelerate", "AppKit", "Carbon", "Foundation", "IOKit", "IOSurface",
                   "Metal", "OpenGL", "QuartzCore", "Security")
-    sp.run(["/usr/bin/clang", "-arch", "arm64", "-dynamiclib", "-install_name", "@rpath/winemac.so",
+    sp.run(["/usr/bin/clang", "-arch", "arm64", MIN_MACOS, "-dynamiclib", "-install_name", "@rpath/winemac.so",
             "-Wl,-rpath,@loader_path/", "-o", output, *objects,
             stock / MODULES / "ntdll.so", stock / MODULES / "win32u.so",
             *(arg for framework in frameworks for arg in ("-framework", framework)),
             "-weak_framework", "GameController"], check=True)
     symbols = sp.check_output(["/usr/bin/nm", output], text=True)
     expected = ("_macdrv_place_client_view", "_macdrv_exchange_client_views",
-                *(() if provenance else ("_macdrv_partial_flush_enabled", "_macdrv_set_native_menu_bar")))
+                *(() if provenance else ("_macdrv_partial_flush_enabled", "_macdrv_set_native_menu_bar",
+                                         "_macdrv_show_native_panel", "_macdrv_name_app", "_macdrv_set_documents")))
     for symbol in expected:
         if not any(row.endswith(" " + symbol) for row in symbols.splitlines()):
             raise RuntimeError(f"The linked WineMac lacks the transaction implementation: {symbol}")

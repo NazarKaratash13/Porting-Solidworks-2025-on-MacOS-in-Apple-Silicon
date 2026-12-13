@@ -28,17 +28,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 540),
-                          styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: LauncherView.size),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
         window.title = "SOLIDWORKS 2025"
         window.delegate = self
-        window.contentView = NSHostingView(rootView: LauncherView(engine: engine))
+        window.contentView = NSHostingView(rootView: LauncherView(engine: engine) { [weak self] in self?.openDocument(nil) })
+        window.contentMinSize = LauncherView.smallest
         window.center()
-        window.setFrameAutosaveName("Launcher")
+        window.setFrameAutosaveName("Launcher pages")  // the earlier launcher's window had one size
 
         engine.onRunning = { [weak self] in
             self?.window.orderOut(nil)
@@ -57,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         // A session left by an earlier launcher keeps running: show it rather than start another.
         engine.resumeSession()
+        Task { await engine.manager.recover() }
         if !CommandLine.arguments.contains("--no-finder-registration") {
             engine.configureFinderOnFirstRun()
         }
@@ -88,11 +90,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !engine.isBusy && !engine.installingUpdate
+        !engine.isBusy && !engine.blocked
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard engine.manager.work != nil else { return .terminateNow }
+        NSApp.setActivationPolicy(.regular)
+        window.makeKeyAndOrderFront(nil)
+        engine.alert = engine.t(.problemWorking)
+        return .terminateCancel
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        engine.refreshLists()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if engine.isBusy || engine.installingUpdate {
+        if engine.isBusy || engine.blocked {
             // The session continues; the launcher stays for documents opened in Finder.
             window.orderOut(nil)
             if engine.isBusy { NSApp.setActivationPolicy(.accessory) }

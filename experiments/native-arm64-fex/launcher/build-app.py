@@ -5,8 +5,8 @@
 
 - Contents/MacOS/SOLIDWORKS: the SwiftUI launcher (Sources/), arm64, macOS 14+.
 - Contents/PlugIns: Quick Look thumbnail and preview extensions (tools/solidworks-quicklook).
-- Contents/Resources/engine: launch.py, the CADMetalGL overlay, the Wine compatibility DLLs and the
-  CADNativeUI modules with the guest bridge. No SOLIDWORKS, Wine runtime or Windows files.
+- Contents/Resources/engine: launch.py and its modules, the CADMetalGL overlay, the Wine compatibility DLLs
+  and the CADNativeUI modules with the two guest bridges. No SOLIDWORKS, Wine runtime or Windows files.
 - Info.plist: SOLIDWORKS document types (imported com.solidworks.* declarations) with this app as
   their owner, and exchange formats it can import as an alternate.
 
@@ -38,6 +38,8 @@ DOCUMENTS = {
 EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com.solidworks.parasolid": ["x_t", "x_b"],
             "public.standard-tesselated-geometry-format": ["stl"], "com.autodesk.dxf": ["dxf"],
             "com.autodesk.dwg": ["dwg"]}
+ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
+          "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
 
 
@@ -76,6 +78,9 @@ def info_plist(version):
         "LSMinimumSystemVersion": "14.0",
         "LSArchitecturePriority": ["arm64"],
         "NSHighResolutionCapable": True,
+        "NSAppleEventsUsageDescription": "A design table that is open in Microsoft Excel is updated when the model changes "
+                                         "in SOLIDWORKS.",
+        "NSRemovableVolumesUsageDescription": "SOLIDWORKS and its files can be on an external disk.",
         "NSSupportsAutomaticTermination": False,
         "NSHumanReadableCopyright": "Independent compatibility launcher, MIT licensed. SOLIDWORKS is a trademark of Dassault Systèmes.",
         "CFBundleDocumentTypes": [
@@ -94,7 +99,7 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.6.4")
+    parser.add_argument("--version", default="0.7.0")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     args = parser.parse_args()
     output = args.output.absolute()
@@ -111,18 +116,27 @@ def main():
         (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(args.version)))
         (contents / "PkgInfo").write_text("APPL????")
 
+        # The 3D view is the one of the Quick Look preview.
+        quicklook = REPO / "tools/solidworks-quicklook"
+        objects = []
+        for name in ("StoredPreview", "StoredModel", "ModelScene", "ModelView"):
+            objects.append(Path(temp) / f"{name}.o")
+            sp.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=14.0", "-fobjc-arc", "-O2",
+                    "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-c", quicklook / f"{name}.m",
+                    "-o", objects[-1]], check=True)
         sp.run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-swift-version", "5",
-                "-target", "arm64-apple-macos14.0", *sorted((HERE / "Sources").glob("*.swift")),
+                "-target", "arm64-apple-macos14.0", *sorted((HERE / "Sources").glob("*.swift")), *objects,
+                "-import-objc-header", HERE / "Sources/Bridging.h", "-Xcc", f"-I{quicklook}", "-lz",
                 "-o", contents / "MacOS/SOLIDWORKS"], check=True)
         sp.run(["bash", REPO / "tools/solidworks-macos/build-icon.sh", resources / "SOLIDWORKS.icns"], check=True)
 
         plugins = Path(temp) / "plugins"
-        sp.run(["bash", REPO / "tools/solidworks-quicklook/build.sh", plugins, BUNDLE_ID], check=True)
+        sp.run(["bash", REPO / "tools/solidworks-quicklook/build.sh", plugins, BUNDLE_ID, args.version], check=True)
         (contents / "PlugIns").mkdir()
         for name in ("SOLIDWORKSThumbnail.appex", "SOLIDWORKSPreview.appex"):
             shutil.copytree(plugins / name, contents / "PlugIns" / name, symlinks=True)
 
-        for name in ("launch.py", "launcher_runtime.py"):
+        for name in ENGINE:
             shutil.copy2(FEX / name, engine / name)
         overlay = json.loads((args.overlay / "manifest.json").read_text())
         for name, expected in overlay.items():
@@ -147,7 +161,7 @@ def main():
         native.mkdir()
         for relative, key in (("aarch64-unix/winemac.so", "winemac"), ("aarch64-unix/win32u.so", "win32u"),
                               ("aarch64-unix/ntdll.so", "ntdll"), ("../../MacOS/wineserver", "wineserver"),
-                              ("aarch64-windows/mshtml.dll", "mshtml")):
+                              ("aarch64-windows/mshtml.dll", "mshtml"), ("aarch64-windows/user32.dll", "user32")):
             # A published compatibility payload has the same verified modules, laid out flat.
             module = tree / relative if tree.is_dir() else source / Path(relative).name
             if digest(module) != manifest[f"{key}_sha256"]:
@@ -158,7 +172,12 @@ def main():
                 FEX / "ui-lab/CADNativeUI/cadnativeui_bridge.c", "-o", bridge,
                 "-lole32", "-loleaut32", "-luser32", "-lshell32", "-luuid"], check=True)
         manifest["bridge_sha256"] = digest(bridge)
-        manifest["layout"] = ("rebuilt winemac.so, win32u.so, ntdll.so, wineserver and mshtml.dll of the pinned MetalSharp Wine; "
+        com_bridge = native / "SwBridge.exe"
+        sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-s",
+                "-Wl,--no-insert-timestamp", FEX / "com-bridge/sw_bridge.c", "-o", com_bridge,
+                "-lole32", "-loleaut32", "-luuid", "-luser32"], check=True)
+        manifest["com_bridge_sha256"] = digest(com_bridge)
+        manifest["layout"] = ("rebuilt winemac.so, win32u.so, ntdll.so, wineserver, mshtml.dll and user32.dll of the pinned MetalSharp Wine; "
                               "launch.py makes the runtime tree from the user's signed runtime")
         manifest.pop("entry", None)
         (native / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

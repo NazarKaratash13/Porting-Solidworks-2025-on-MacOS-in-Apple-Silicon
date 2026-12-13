@@ -13,13 +13,16 @@ import shutil
 import signal
 import subprocess as sp
 import tempfile
+import threading
+import time
+
+from product import Product, RENDERER
 
 
 ROOT_KEY = r"HKCU\Software\SolidWorks\AllowList"
 CURRENT = ROOT_KEY + r"\Current"
 VENDOR = ROOT_KEY + r"\WineMetalGL"
-VENDOR_NAME, RENDERER_NAME = "WineMetalGL", "M4 (WineMetalGL)"
-PROGRAM = "drive_c/Program Files/SOLIDWORKS/SLDWORKS.exe"
+VENDOR_NAME = "WineMetalGL"
 OVERLAY = {
     "aarch64-unix/libcadmetalgl.dylib", "aarch64-unix/cadmetalgl.so",
     *(f"{arch}-windows/{dll}.dll" for arch in ("aarch64", "i386")
@@ -67,10 +70,19 @@ def verify_overlay(path):
 
 
 @contextmanager
-def lock(path):
+def lock(path, patience=45, pause=0.5):
+    """One session at a time for a prefix. The last one needs some seconds after SOLIDWORKS has gone."""
     fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as file:
-        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        until = time.monotonic() + patience
+        while True:
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise RuntimeError("Another SOLIDWORKS session is using this installation. Quit it and try again.") from None
+                time.sleep(pause)
         yield
 
 
@@ -124,13 +136,18 @@ class Registry:
         self.wine, self.env = wine, env
 
     def run(self, *args, missing=False):
-        done = sp.run([self.wine, "reg", *args], env=self.env, stdout=sp.PIPE,
-                      stderr=sp.PIPE, text=True, errors="replace", timeout=30)
-        if done.returncode == 1 and missing:
+        # The first command starts Wine's services, which inherit its output. A pipe would stay open until
+        # they end, 4.5 s after every single command; a file can be read as soon as the command is done.
+        with tempfile.TemporaryFile() as output:
+            status = sp.run([self.wine, "reg", *args], env=self.env, stdout=output,
+                            stderr=sp.DEVNULL, timeout=30).returncode
+            output.seek(0)
+            text = output.read().decode(errors="replace").replace("\r\n", "\n")
+        if status == 1 and missing:
             return None
-        if done.returncode:
-            raise RuntimeError(f"Wine registry command failed: {args[0]} ({done.returncode})")
-        return done.stdout
+        if status:
+            raise RuntimeError(f"Wine registry command failed: {args[0]} ({status})")
+        return text
 
     def import_lines(self, lines, drive):
         """reg import of REGEDIT4 lines, through a temporary file on C:."""
@@ -157,10 +174,18 @@ class Registry:
 
 
 @contextmanager
-def graphics_profile(reg, drive):
-    if (reg.value(CURRENT, "Vendor", missing=True),
-            reg.value(CURRENT, "Renderer", missing=True)) != (VENDOR_NAME, RENDERER_NAME):
-        raise RuntimeError("The prefix has not observed the tested WineMetalGL M4 adapter; no profile changed")
+def graphics_profile(reg, drive, optional=False):
+    """Workarounds=0 for the WineMetalGL adapter SOLIDWORKS recorded in this prefix.
+
+    SOLIDWORKS records the adapter when it first draws. Until then, and for an adapter that is not an
+    Apple chip through WineMetalGL, an `optional` profile is left out: the session starts without it."""
+    vendor, renderer = (reg.value(CURRENT, name, missing=True) for name in ("Vendor", "Renderer"))
+    if vendor != VENDOR_NAME or not RENDERER.fullmatch(renderer or ""):
+        if not optional:
+            raise RuntimeError("The prefix has not observed a WineMetalGL adapter of an Apple chip; no profile changed")
+        print(f"No graphics profile: SOLIDWORKS recorded the adapter {renderer or 'nowhere yet'}", flush=True)
+        yield
+        return
     vendor_exists = reg.run("query", VENDOR, missing=True) is not None
     original = reg.value(VENDOR, "Workarounds", missing=True) if vendor_exists else None
     if original is not None and int(original, 0) != 0:
@@ -238,6 +263,12 @@ def module_path(name):
     return WINE_MODULES.parent / name if "/" in name else WINE_MODULES / name
 
 
+def design_tables_enabled(cfg):
+    """Excel design tables (design_tables.py); "design_tables": {"enabled": false} turns them off."""
+    options = cfg.get("design_tables")
+    return not isinstance(options, dict) or options.get("enabled", True) is not False
+
+
 def tree_wine(app, stock, replaced):
     """Entry of a symlink tree of the signed Wine in which only `replaced` was rebuilt.
 
@@ -282,7 +313,8 @@ def tree_wine(app, stock, replaced):
 
 
 RELEASE_MODULES = {"winemac.so": "winemac", "win32u.so": "win32u", "ntdll.so": "ntdll",
-                   "wineserver": "wineserver", "aarch64-windows/mshtml.dll": "mshtml"}
+                   "wineserver": "wineserver", "aarch64-windows/mshtml.dll": "mshtml",
+                   "aarch64-windows/user32.dll": "user32"}
 # Copied, not linked, in a tree (ui-lab/CADNativeUI/build.py): Wine finds its modules next to
 # the real path of ntdll.so, and the loader and the bundle seal belong together.
 TREE_COPIES = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionprofile"),
@@ -293,7 +325,7 @@ def release_tree(version, manifest, stock, cache):
     """The tree of the user's signed runtime with the release's rebuilt modules, made once in `cache`.
 
     The release package holds only the rebuilt modules (version/winemac.so, win32u.so, ntdll.so, wineserver,
-    mshtml.dll), built against the pinned runtime: every module they replace must match the manifest."""
+    mshtml.dll, user32.dll), built against the pinned runtime: every module they replace must match the manifest."""
     replaced = {}
     for name, key in RELEASE_MODULES.items():
         path = module_path(name)
@@ -334,12 +366,16 @@ def release_tree(version, manifest, stock, cache):
             shutil.copy2(rebuilt, output / path)
         tree.parent.mkdir(parents=True, exist_ok=True)
         (Path(temp) / "MetalSharp-Wine.app").rename(tree)
+    for other in cache.glob("wine-*/MetalSharp-Wine.app/Contents"):
+        # A tree of a runtime that was moved or deleted only has broken links.
+        if any(item.is_symlink() and not item.exists() for item in other.iterdir()):
+            shutil.rmtree(other.parent.parent, ignore_errors=True)
     return tree
 
 
 def release_runtime(version, stock, cache=None):
     """CADNativeUI release (ui-lab/CADNativeUI/build_release.py): one tree with winemac.so,
-    win32u.so, ntdll.so, wineserver and mshtml.dll rebuilt, and the guest bridge for the macOS menu bar and
+    win32u.so, ntdll.so, wineserver, mshtml.dll and user32.dll rebuilt, and the guest bridge for the macOS menu bar and
     Finder panels.
 
     A laboratory version directory holds the tree; a release package holds the modules, and the
@@ -358,10 +394,14 @@ def release_runtime(version, stock, cache=None):
         if (digest(stock / path) != manifest[f"stock_{key}_sha256"]
                 or digest(app / path) != manifest[f"{key}_sha256"]):
             raise RuntimeError(f"{name} differs from the CADNativeUI release build")
-    bridge = version / "cadnativeui_bridge.exe"
+    bridge, com_bridge = version / "cadnativeui_bridge.exe", version / "SwBridge.exe"
     if digest(bridge) != manifest["bridge_sha256"]:
         raise RuntimeError("The CADNativeUI bridge differs from its release checksum")
-    return tree_wine(app, stock, tuple(modules)), bridge
+    if "com_bridge_sha256" not in manifest:
+        com_bridge = None  # a release without design tables
+    elif digest(com_bridge) != manifest["com_bridge_sha256"]:
+        raise RuntimeError("SwBridge.exe differs from its release checksum")
+    return tree_wine(app, stock, tuple(modules)), bridge, com_bridge
 
 
 # Documents SOLIDWORKS hands to the shell (BOM and table exports, PDFs, reports) open in
@@ -387,19 +427,21 @@ def registry_defaults(path):
     return keys
 
 
-GRAPHICS_OPTIONS = r"HKCU\Software\SolidWorks\SOLIDWORKS 2025\graphics\options"
+# Windows resizes child windows while they are dragged; Wine's prefixes come with that off. SOLIDWORKS's Task Pane
+# then kept its width until the mouse button went up, and the frame drawn meanwhile was under the model view.
+LIVE_RESIZING = [r"[HKEY_CURRENT_USER\Control Panel\Desktop]", '"DragFullWindows"="1"', ""]
 FORCE_RENDER_SYSTEM = "Force RenderSystem"
-SW_KEY = "HKEY_CURRENT_USER\\Software\\SolidWorks\\SOLIDWORKS 2025\\"
 # Graphics presets of the Mac launcher: SOLIDWORKS's own options (Tools > Options > Display),
 # written before the session; the user can still change them in SOLIDWORKS.
 #   maximum: GL4 render system, RealView for every opened document (the bridge turns it on, a view
-#            setting that does not modify the document), shadows, ambient occlusion, anti-aliased
-#            edges.  Measured on MyCNC (733 parts, M4, 1800x943 view): 26.4 FPS mouse rotation.
-#   balanced: GL4 render system, shadows, anti-aliased edges; RealView as each document has it.
+#            setting that does not modify the document), shadows, ambient occlusion.
+#            Measured on MyCNC (733 parts, M4, 1800x943 view): 26.4 FPS mouse rotation.
+#   balanced: GL4 render system, shadows; RealView as each document has it.
 #   compatible: SOLIDWORKS's legacy OpenGL path, options unchanged.
-# Every preset turns full-scene anti-aliasing off: with it on, SOLIDWORKS asks WGL for an 8x multisample
-# visual for each new document view; Apple GPUs have 4x, no visual matches and that view stays black.
-# Anti-aliased edges give the smooth silhouettes instead.
+# Full-scene anti-aliasing (--smooth-view) is a switch of its own: SOLIDWORKS asks for 8 samples, Apple GPUs have 4,
+# which the CADMetalGL bridge gives it instead (patches/cadmetalgl-four-samples.patch). It is what smooths the edges,
+# "anti-aliased edges" alone is GL_LINE_SMOOTH, which CADMetalGL does not draw. On a Retina display a picture of an
+# engine assembly takes 35 ms with it and 20 without.
 GRAPHICS_PRESETS = {
     "maximum": {"General": {"Display Shadows In Shaded Mode": 1, "Display Ambient Occlusion Shadows": 1},
                 "Edges": {"Show Fullscene Anti Alias": 0, "Show Anti Alias Shaded Edges": 1}},
@@ -407,6 +449,9 @@ GRAPHICS_PRESETS = {
                  "Edges": {"Show Fullscene Anti Alias": 0, "Show Anti Alias Shaded Edges": 1}},
     "compatible": {"Edges": {"Show Fullscene Anti Alias": 0}},
 }
+# Units of new documents (--new-units), as swUnitSystem_e. The bridge sets them in every document made from a
+# template; templates and documents that are opened keep their own.
+NEW_UNITS = {"mmgs": 5, "mks": 2, "cgs": 1, "ips": 3}
 # SOLIDWORKS picks its interface language from the Windows display language among the installed
 # lang folders, and Wine takes that from the locale.
 SW_LOCALES = {
@@ -429,15 +474,17 @@ def select_language(preferred, installed):
     return "english" if "english" in installed else None
 
 
-def graphics_lines(preset):
+def graphics_lines(preset, product, smooth=False):
     lines = []
     for key, values in GRAPHICS_PRESETS[preset].items():
-        lines += [f"[{SW_KEY}{key}]", *(f'"{name}"=dword:{value:08x}' for name, value in values.items()), ""]
+        if key == "Edges" and preset != "compatible":
+            values = values | {"Show Fullscene Anti Alias": int(smooth)}
+        lines += [f"[{product.file_key}\\{key}]", *(f'"{name}"=dword:{value:08x}' for name, value in values.items()), ""]
     return lines
 
 
 @contextmanager
-def render_system(reg):
+def render_system(reg, product):
     r"""SOLIDWORKS's own "Force RenderSystem" option for the session.
 
     With Enhanced Graphics Performance on, SOLIDWORKS 2025 draws with its OpenGL 4.5 render system
@@ -446,15 +493,16 @@ def render_system(reg):
     module, where RealView never drew. sldappu.dll reads graphics\options "Force RenderSystem" and,
     when it is "true", takes the render system whatever the vendor. A value the user set is kept.
     """
-    original = reg.value(GRAPHICS_OPTIONS, FORCE_RENDER_SYSTEM, missing=True)
+    options = product.key + r"\graphics\options"
+    original = reg.value(options, FORCE_RENDER_SYSTEM, missing=True)
     if original is not None:
         yield
         return
-    reg.run("add", GRAPHICS_OPTIONS, "/v", FORCE_RENDER_SYSTEM, "/t", "REG_SZ", "/d", "true", "/f")
+    reg.run("add", options, "/v", FORCE_RENDER_SYSTEM, "/t", "REG_SZ", "/d", "true", "/f")
     try:
         yield
     finally:
-        reg.run("delete", GRAPHICS_OPTIONS, "/v", FORCE_RENDER_SYSTEM, "/f", missing=True)
+        reg.run("delete", options, "/v", FORCE_RENDER_SYSTEM, "/f", missing=True)
 
 
 @contextmanager
@@ -566,9 +614,53 @@ def temporary_bundled_gecko(reg, runtime, drive):
                 raise RuntimeError("Could not verify temporary Gecko registration rollback")
 
 
+SESSION_OVER = 10  # cadnativeui_bridge.c: the user has quit and the main window is gone
+LAST_STEPS = 30.0  # seconds SOLIDWORKS may stand still after that
+
+
+def cpu_seconds(pid):
+    clock = sp.run(["/bin/ps", "-o", "time=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return sum(float(part) * 60 ** place for place, part in enumerate(reversed(clock.split(":")))) if clock else None
+
+
+def wait_for_exit(program, bridge, patience=LAST_STEPS, pause=2.0):
+    """Wait for SOLIDWORKS. A process that does nothing any more after its window has gone is ended:
+    quitting while a file is being opened makes SOLIDWORKS lose its own order to quit, and it would
+    stay behind unseen and take every later file. The bridge posts the order again (finish_quit in
+    cadnativeui_bridge.c); this is for when that does not help either."""
+    ended = threading.Event()
+
+    def watch():
+        code = bridge.wait()
+        if code != SESSION_OVER:
+            if program.returncode is None:
+                print(f"The CADNativeUI bridge ended with {code}; SOLIDWORKS is not watched any more.", flush=True)
+            return
+        worked, since = cpu_seconds(program.pid), time.monotonic()
+        while program.returncode is None:
+            time.sleep(pause)
+            seconds = cpu_seconds(program.pid)
+            if seconds is None or worked is None:
+                return
+            if seconds - worked > 0.5:
+                worked, since = seconds, time.monotonic()
+            elif time.monotonic() - since >= patience and program.returncode is None:
+                print("SOLIDWORKS closed its window but did not quit; its process is ended now.", flush=True)
+                ended.set()
+                program.terminate()
+                return
+
+    if bridge:
+        threading.Thread(target=watch, daemon=True).start()
+    result = program.wait()
+    return 0 if ended.is_set() else result
+
+
 def main():
-    from launcher_runtime import (apply_locale, DESKTOP_KEY, ENGLISH_MENUS, LANGUAGE_KEY, publish_session,
+    from launcher_runtime import (apply_locale, DESKTOP_KEY, ENGLISH_MENUS, publish_session,
                                   record_usage, session_bridge, temporary_registry_value, UI_LANGUAGES)
+    from menu_icons import menu_icons
+    import design_tables
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="Local JSON; do not commit it")
@@ -604,6 +696,10 @@ def main():
                           help="SOLIDWORKS interface language: an installed lang folder such as english or russian")
     language.add_argument("--preferred-languages", metavar="TAGS",
                           help="Ordered macOS language tags, separated by commas")
+    parser.add_argument("--smooth-view", action="store_true",
+                        help="Full-scene anti-aliasing with the 4 samples Apple GPUs have (not with --graphics compatible)")
+    parser.add_argument("--new-units", choices=sorted(NEW_UNITS),
+                        help="Unit system of new documents: millimetres, metres (SI), centimetres or inches")
     parser.add_argument("--open-in-running", action="store_true",
                         help="Hand the models to the SOLIDWORKS session already running in this prefix")
     parser.add_argument("models", nargs="*")
@@ -635,7 +731,8 @@ def main():
     else:
         overlay = Path(cfg["overlay"]).expanduser().resolve(strict=True)
     wine, server = (runtime / "MacOS" / name for name in ("wine", "wineserver"))
-    exe = prefix / PROGRAM
+    product = Product(cfg)
+    exe = product.executable(prefix)
     if (prefix.is_relative_to(Path("/Applications")) or prefix != prefix_path
             or not exe.is_file() or exe.resolve() != exe or not (prefix / "system.reg").is_file()):
         raise RuntimeError("Use a separate, real ARM64/FEX prefix holding a licensed installation")
@@ -661,7 +758,7 @@ def main():
             wine = sw_compat_runtime(args.config, runtime)
             mode += ", SOLIDWORKS compatibility win32u"
         print(f"CADNativeUI launcher: {mode}", flush=True)
-    bridge = None
+    bridge = com_bridge = None
     if args.preferred_languages:
         installed = {name for name in SW_LOCALES if (exe.parent / "lang" / name).is_dir()}
         args.sw_language = select_language(args.preferred_languages.split(","), installed)
@@ -672,7 +769,7 @@ def main():
         parser.error("--open-in-running takes the models of a CADNativeUI release session")
     if release:
         cache = Path(cfg["runtime_cache"]).expanduser() if cfg.get("runtime_cache") else None
-        wine, bridge = release_runtime(Path(release).expanduser(), runtime, cache)
+        wine, bridge, com_bridge = release_runtime(Path(release).expanduser(), runtime, cache)
         server = wine.with_name(WINE_SERVER.name)
         print("CADNativeUI release: macOS menu bar, Finder panels, partial flush, PropertyManager fixes",
               flush=True)
@@ -707,6 +804,9 @@ def main():
         env["CADMETALGL_STL_WORKERS"] = "1"
     env.update(WINEPREFIX=str(prefix), WINESERVER=str(server), WINEDLLPATH=str(overlay),
                WINEDLLOVERRIDES=overrides, WINEDEBUG="-all,err+all")
+    if release:
+        # What macOS calls the processes (menu bar, Dock, Activity Monitor) instead of the Wine bundle's name.
+        env.update(CADNATIVEUI_APP_NAME=product.name, CADNATIVEUI_APP_EXE=exe.name)
     def drain(timeout):
         sp.run([server, "-w"], env=env, check=True, timeout=timeout)
     if args.models:
@@ -714,7 +814,7 @@ def main():
         if any(not re.match(r"^[A-Za-z]:\\", item) for item in args.models):
             raise RuntimeError("Supply Windows drive paths already mapped in your FEX prefix")
     if args.open_in_running:
-        running = session_bridge(prefix, lock_path, bridge.name)
+        running = session_bridge(prefix, lock_path, bridge.name, product.guest)
         if running is None or not running.is_file() or digest(running) != digest(bridge):
             return 5
         guest = fr"C:\{running.parent.name}\{bridge.name}"
@@ -723,7 +823,7 @@ def main():
     with ExitStack() as stack:
         stack.enter_context(lock(lock_path))
         require_no_interrupted_profile(prefix / "drive_c")
-        drain(6)
+        drain(30)  # services of a program that just ended here leave after a few seconds
         for name, target in sidecars:
             stack.enter_context(staged_dll(overlay / "aarch64-windows" / name, target,
                                          cfg.get("original_sidecars", {}).get(name)))
@@ -749,19 +849,21 @@ def main():
             stack.enter_context(temporary_registry_value(reg, DESKTOP_KEY, UI_LANGUAGES,
                                                          "REG_MULTI_SZ", locale))
             english = "0x1" if args.sw_language == "english" else "0x0"
-            stack.enter_context(temporary_registry_value(reg, LANGUAGE_KEY, ENGLISH_MENUS,
+            stack.enter_context(temporary_registry_value(reg, product.key + r"\General", ENGLISH_MENUS,
                                                          "REG_DWORD", english))
         if release and not args.check_profile:
             stack.enter_context(mac_document_associations(reg, prefix))
         if args.render_system and not args.check_profile:
-            stack.enter_context(render_system(reg))
-        preferences = graphics_lines(args.graphics) if args.graphics else []
+            stack.enter_context(render_system(reg, product))
+        preferences = graphics_lines(args.graphics, product, args.smooth_view) if args.graphics else []
+        if release:
+            preferences += LIVE_RESIZING
         if preferences and not args.check_profile:
             reg.import_lines(preferences, prefix / "drive_c")
         if args.taskpane_candidate or args.taskpane_gecko:
             stack.enter_context(temporary_bundled_gecko(reg, runtime, prefix / "drive_c"))
         if not (args.initialize_adapter or native_ui):
-            stack.enter_context(graphics_profile(reg, prefix / "drive_c"))
+            stack.enter_context(graphics_profile(reg, prefix / "drive_c", optional=bool(release)))
         try:
             if args.check_profile:
                 result = 0
@@ -783,10 +885,19 @@ def main():
                     # "window_tree_cache": false in the config asks the server every time again.
                     if cfg.get("window_tree_cache", True):
                         process_env["CADNATIVEUI_WINDOW_TREE_CACHE"] = "1"
+                    if com_bridge and cache and design_tables_enabled(cfg):
+                        process_env["CADNATIVEUI_DESIGN_TABLES"] = "1"
+                    if cfg.get("menu_icons", True) and cache:
+                        icons = menu_icons(exe.parent, cache.parent / "menu-icons")
+                        if icons:
+                            process_env["CADNATIVEUI_MENU_ICONS"] = str(icons)
                 if args.graphics == "maximum":
                     process_env["CADNATIVEUI_REALVIEW"] = "1"
+                if args.new_units:
+                    process_env["CADNATIVEUI_NEW_UNITS"] = str(NEW_UNITS[args.new_units])
                 if args.sw_language:
                     apply_locale(process_env, SW_LOCALES[args.sw_language])
+                    process_env["CADNATIVEUI_LANGUAGE"] = SW_LOCALES[args.sw_language]
                 if cfg.get("shutdown_helper"):
                     helper = Path(cfg["shutdown_helper"]).expanduser().resolve(strict=True)
                     if digest(helper) != cfg["shutdown_helper_sha256"]:
@@ -798,7 +909,7 @@ def main():
                     process_env.update(COR_ENABLE_PROFILING="1",
                                        COR_PROFILER="{86A1CA73-3E58-4AB7-B760-E6B0799152C1}",
                                        COR_PROFILER_PATH=guest_profiler, COR_PROFILER_PATH_64=guest_profiler)
-                cad = sp.Popen([wine, r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe", *args.models],
+                cad = sp.Popen([wine, product.guest, *args.models],
                                env=process_env, cwd=exe.parent)
                 helper = None
                 with ExitStack() as session:
@@ -807,13 +918,22 @@ def main():
                             bridge_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(
                                               prefix="CADNativeUI-", dir=prefix / "drive_c")))
                             shutil.copyfile(bridge, bridge_dir / bridge.name)
+                            (bridge_dir / "requests").mkdir()
                             session.enter_context(publish_session(prefix, lock_path, cad, bridge_dir))
                             bridge_env = {k: v for k, v in process_env.items()
                                           if not k.startswith(("COR_", "CADNATIVEUI_NATIVE_MENU"))}
                             helper = sp.Popen([wine, fr"C:\{bridge_dir.name}\{bridge.name}"], env=bridge_env,
                                               cwd=prefix / "drive_c", stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                            if "CADNATIVEUI_DESIGN_TABLES" in process_env:
+                                shutil.copyfile(com_bridge, bridge_dir / com_bridge.name)
+                                state = cache.parent / "design-tables"
+                                session.callback(design_tables.serve(
+                                    wine, fr"C:\{bridge_dir.name}\{com_bridge.name}", bridge_env, prefix,
+                                    design_tables.Words(exe.parent, args.sw_language), state,
+                                    (bridge_dir / "requests", state / "requests"), design_tables.settings(args.config),
+                                    lambda: helper.poll() is None))
                         with record_usage(cfg.get("usage_file")):
-                            result = cad.wait()
+                            result = wait_for_exit(cad, helper)
                     finally:
                         if helper:
                             # The bridge leaves within a poll interval once the frame is gone.

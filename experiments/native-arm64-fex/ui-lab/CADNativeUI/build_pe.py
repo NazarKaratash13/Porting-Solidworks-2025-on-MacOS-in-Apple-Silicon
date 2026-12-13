@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Build Wine's mshtml.dll (ARM64X) with mshtml-document-open-null.patch.
+"""Build a Windows module of Wine (ARM64X) with its patch:
 
-SOLIDWORKS Simulation calls IHTMLDocument2::open with a NULL result pointer when it
-creates a study; Internet Explorer accepts that and Wine crashed writing through it.
+- mshtml.dll, mshtml-document-open-null.patch: SOLIDWORKS Simulation calls IHTMLDocument2::open with a
+  NULL result pointer when it creates a study; Internet Explorer accepts that and Wine crashed writing
+  through it;
+- user32.dll, user32-mdi-children.patch: Window > Tile and Cascade arranged the SOLIDWORKS Task Pane like
+  a document, and closing a document could activate it.
 
-  build_mshtml.py LAB OUTPUT
+  build_pe.py LAB MODULE OUTPUT        (MODULE is mshtml or user32)
 
 LAB is experiments/native-arm64-fex holding .local.  The pinned MetalSharp Wine source
 and its configured ARM64X tree come from .local/tools/wmi-build (the tree that built the
 release's wbemprox.dll), the compilers from .local/tools/wmi-toolchain.  Only a private
-copy of dlls/mshtml is patched; Homebrew bison is needed for wrc.
+copy of the module's folder is patched; Homebrew bison is needed for wrc.
 """
 import argparse
 import os
@@ -21,11 +24,13 @@ import tempfile
 from build import REV
 
 HERE = Path(__file__).resolve().parent
+PATCHES = {"mshtml": "mshtml-document-open-null.patch", "user32": "user32-mdi-children.patch"}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("lab", type=Path)
+    parser.add_argument("module", choices=sorted(PATCHES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--bison", type=Path, default=Path("/opt/homebrew/opt/bison/bin"))
     args = parser.parse_args()
@@ -37,7 +42,7 @@ def main():
     old_source = next(line.split("=", 1)[1].strip() for line in makefile.splitlines()
                       if line.startswith("srcdir ="))
     # make cannot take the lab path (spaces), so the work happens in a temporary folder.
-    with tempfile.TemporaryDirectory(prefix="cadnativeui-mshtml-") as temp:
+    with tempfile.TemporaryDirectory(prefix=f"cadnativeui-{args.module}-") as temp:
         work = Path(temp)
         overlay = work / "source"
         (overlay / "dlls").mkdir(parents=True)
@@ -45,17 +50,17 @@ def main():
             if item.name != "dlls":
                 (overlay / item.name).symlink_to(item)
         for item in (source / "dlls").iterdir():
-            if item.name != "mshtml":
+            if item.name != args.module:
                 (overlay / "dlls" / item.name).symlink_to(item)
-        shutil.copytree(source / "dlls/mshtml", overlay / "dlls/mshtml")
-        sp.run(["patch", "-p1", "--forward", "-i", HERE / "mshtml-document-open-null.patch"],
+        shutil.copytree(source / "dlls" / args.module, overlay / "dlls" / args.module)
+        sp.run(["patch", "-p1", "--forward", "-i", HERE / PATCHES[args.module]],
                cwd=overlay, check=True)
         build = work / "build"
         sp.run(["/bin/cp", "-R", "-p", configured, build], check=True)
-        (build / "Makefile.mshtml").write_text(makefile.replace(old_source, str(overlay)))
+        (build / "Makefile.patched").write_text(makefile.replace(old_source, str(overlay)))
         env = dict(os.environ, PATH=f"{args.bison}:{compilers}:{os.environ['PATH']}")
-        target = "dlls/mshtml/aarch64-windows/mshtml.dll"
-        sp.run(["make", "-f", "Makefile.mshtml", f"-j{os.cpu_count()}", target], cwd=build, env=env, check=True)
+        target = f"dlls/{args.module}/aarch64-windows/{args.module}.dll"
+        sp.run(["make", "-f", "Makefile.patched", f"-j{os.cpu_count()}", target], cwd=build, env=env, check=True)
         shutil.copy2(build / target, args.output)
     print(args.output)
 

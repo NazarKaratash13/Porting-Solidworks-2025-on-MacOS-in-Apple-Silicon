@@ -3,7 +3,7 @@ import Foundation
 enum SupportKey: CaseIterable {
     case keepLauncher, launcherTools, activity, totalTime
     case activityNote, lessTime, moreTime, reportIssue
-    case openGitHub, reportNote, checkUpdates, upToDate
+    case openGitHub, checkUpdates, upToDate
     case updateCheckFailed, installUpdate, installNote, preparingUpdate
     case updateBusy, updateInstallFailed, finderOpenFailed, languageUsage
 }
@@ -19,7 +19,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .moreTime: "More",
         .reportIssue: "Report an issue",
         .openGitHub: "Open GitHub",
-        .reportNote: "Review the GitHub draft before posting publicly. It contains app and macOS versions and any recorded exit code. Files and logs stay on this Mac.",
         .checkUpdates: "Check for updates",
         .upToDate: "Your launcher is up to date.",
         .updateCheckFailed: "Could not check for updates. Try again later.",
@@ -41,7 +40,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .moreTime: "Больше",
         .reportIssue: "Сообщить об ошибке",
         .openGitHub: "Открыть GitHub",
-        .reportNote: "Проверьте черновик на GitHub перед публикацией. В нём версии лаунчера и macOS, а также код выхода, если он записан. Файлы и журналы остаются на Mac.",
         .checkUpdates: "Проверить обновления",
         .upToDate: "У вас последняя версия лаунчера.",
         .updateCheckFailed: "Не удалось проверить обновления. Попробуйте позже.",
@@ -63,7 +61,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .moreTime: "Більше",
         .reportIssue: "Повідомити про помилку",
         .openGitHub: "Відкрити GitHub",
-        .reportNote: "Перегляньте чернетку на GitHub перед публікацією. Вона містить версії лаунчера й macOS та записаний код завершення. Файли й журнали залишаються на Mac.",
         .checkUpdates: "Перевірити оновлення",
         .upToDate: "У вас остання версія лаунчера.",
         .updateCheckFailed: "Не вдалося перевірити оновлення. Спробуйте пізніше.",
@@ -85,7 +82,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .moreTime: "较多",
         .reportIssue: "报告问题",
         .openGitHub: "打开 GitHub",
-        .reportNote: "请在 GitHub 上检查草稿后再公开发布。草稿包含启动器和 macOS 版本，以及已记录的退出代码。文件和日志保留在此 Mac 上。",
         .checkUpdates: "检查更新",
         .upToDate: "启动器已是最新版本。",
         .updateCheckFailed: "无法检查更新。请稍后重试。",
@@ -107,7 +103,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .moreTime: "Mehr",
         .reportIssue: "Problem melden",
         .openGitHub: "GitHub öffnen",
-        .reportNote: "Prüfen Sie den GitHub-Entwurf vor der Veröffentlichung. Er enthält die Launcher- und macOS-Version sowie einen erfassten Beendigungscode. Dateien und Protokolle bleiben auf diesem Mac.",
         .checkUpdates: "Nach Updates suchen",
         .upToDate: "Der Launcher ist auf dem neuesten Stand.",
         .updateCheckFailed: "Die Updatesuche ist fehlgeschlagen. Versuchen Sie es später erneut.",
@@ -129,7 +124,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .moreTime: "Plus",
         .reportIssue: "Signaler un problème",
         .openGitHub: "Ouvrir GitHub",
-        .reportNote: "Relisez le brouillon sur GitHub avant de le publier. Il contient les versions du lanceur et de macOS et, si disponible, le code de sortie. Les fichiers et journaux restent sur ce Mac.",
         .checkUpdates: "Rechercher des mises à jour",
         .upToDate: "Le lanceur est à jour.",
         .updateCheckFailed: "Impossible de rechercher les mises à jour. Réessayez plus tard.",
@@ -151,7 +145,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .moreTime: "Más",
         .reportIssue: "Informar de un problema",
         .openGitHub: "Abrir GitHub",
-        .reportNote: "Revisa el borrador en GitHub antes de publicarlo. Incluye las versiones del lanzador y de macOS, y el código de salida si está disponible. Los archivos y registros se quedan en el Mac.",
         .checkUpdates: "Buscar actualizaciones",
         .upToDate: "El lanzador está actualizado.",
         .updateCheckFailed: "No se pudieron buscar actualizaciones. Inténtalo más tarde.",
@@ -173,7 +166,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .moreTime: "多い",
         .reportIssue: "問題を報告",
         .openGitHub: "GitHub を開く",
-        .reportNote: "公開前に GitHub で下書きを確認してください。ランチャーと macOS のバージョン、および記録された終了コードが含まれます。ファイルやログはこの Mac に残ります。",
         .checkUpdates: "アップデートを確認",
         .upToDate: "ランチャーは最新です。",
         .updateCheckFailed: "アップデートを確認できませんでした。後でもう一度お試しください。",
@@ -195,7 +187,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .moreTime: "Mais",
         .reportIssue: "Relatar um problema",
         .openGitHub: "Abrir GitHub",
-        .reportNote: "Revise o rascunho no GitHub antes de publicar. Ele inclui as versões do inicializador e do macOS e, se disponível, o código de saída. Arquivos e logs ficam no Mac.",
         .checkUpdates: "Verificar atualizações",
         .upToDate: "O inicializador está atualizado.",
         .updateCheckFailed: "Não foi possível verificar atualizações. Tente novamente mais tarde.",

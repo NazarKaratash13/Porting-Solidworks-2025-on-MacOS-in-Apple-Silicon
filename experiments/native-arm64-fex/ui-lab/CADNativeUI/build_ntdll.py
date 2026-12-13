@@ -12,6 +12,10 @@ so on a busy 16 GB Mac the SOLIDWORKS resource monitor (sldProcMon.exe) saw the
 commit charge nearly full and warned "critically low on memory" on opening an
 assembly and on exit, a modal box that also stalls automation.
 
+ntdll-no-stack.patch ends a process whose thread faulted with a null stack pointer.
+Stock Wine then loops for good in its SIGSEGV handler on macOS: SOLIDWORKS stayed
+at 100 % CPU without a window when an object failed while it was closing.
+
 The configured wmi-build tree differs from the signed build in its install
 directories and version string; both are taken from the strings of the signed
 ntdll.so, and the rebuild must keep its exports, messages and paths.
@@ -44,8 +48,8 @@ DIRECTORIES = {"-DBINDIR=": f'-DBINDIR="{INSTALL}/bin"', "-DLIBDIR=": f'-DLIBDIR
 WINE_BUILD = "wine-11.22-150-g4baf68bd767 (MetalSharp Wine 11.0)"
 MIN_MACOS = "-mmacosx-version-min=15.0"
 OBJECTS = 29
-PATCHES = tuple(Path(__file__).with_name(name) for name in ("ntdll-macos-commit.patch",))
-VERSION = "cadnativeui-ntdll-commit-v0.1"
+PATCHES = tuple(Path(__file__).with_name(name) for name in ("ntdll-macos-commit.patch", "ntdll-no-stack.patch"))
+VERSION = "cadnativeui-ntdll-v0.2"
 
 
 def digest(path):

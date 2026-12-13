@@ -1,0 +1,14 @@
+diff --git a/src/wine/unix/unix_wgl.c b/src/wine/unix/unix_wgl.c
+--- a/src/wine/unix/unix_wgl.c
++++ b/src/wine/unix/unix_wgl.c
+@@ -674,6 +674,10 @@
+                     params->window.hole_count );
+         to_placement( &params->window, &where );
+         wmgl_window_place( window->host, &where );
++        /* The window may have another size now. SOLIDWORKS shows what it draws after its document windows were
++         * tiled by way of the front buffer: no wglMakeCurrent or SwapBuffers would resize the surface, which
++         * stayed at the old size and was stretched over the window. */
++        if (current_context && current_draw_hwnd == params->window.hwnd) window_resize( &params->window );
+     }
+     pthread_mutex_unlock( &wgl_lock );
+     return STATUS_SUCCESS;

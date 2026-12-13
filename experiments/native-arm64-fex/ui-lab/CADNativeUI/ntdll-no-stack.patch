@@ -1,0 +1,19 @@
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -5066,6 +5066,15 @@
+             ERR( "nested exception on signal stack addr %p stack %p\n", rec->ExceptionAddress, stack );
+             abort_thread(1);
+         }
++        if ((ULONG_PTR)stack < 0x10000)
++        {
++            /* CADNativeUI: no stack at all, the thread jumped into nothing.  The caller writes the exception
++             * below it, inside the SIGSEGV handler; with the signal blocked there, macOS repeats the faulting
++             * store for good, at 100% CPU, instead of ending the process. */
++            ERR( "exception %x without a stack addr %p stack %p, terminating the process\n",
++                 (unsigned int)rec->ExceptionCode, rec->ExceptionAddress, stack );
++            abort_process( rec->ExceptionCode );
++        }
+         WARN( "exception outside of stack limits addr %p stack %p (%p-%p-%p)\n",
+               rec->ExceptionAddress, stack, data->teb->DeallocationStack,
+               data->teb->Tib.StackLimit, data->teb->Tib.StackBase );

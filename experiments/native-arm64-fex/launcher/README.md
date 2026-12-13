@@ -10,27 +10,37 @@ SOLIDWORKS 2025.app/Contents
 └── Resources/engine
     ├── launch.py                    the engine: prefix checks, graphics presets, Wine and FEX start
     ├── launcher_runtime.py         prefix session handoff and local activity
+    ├── product.py, programs.py      SOLIDWORKS versions; installing, moving and finding them
+    ├── design_tables.py, workbook.py, embedded_table.py, solidworks_com.py   Excel design tables
+    ├── menu_icons.py, windows_image.py   icons of the SOLIDWORKS menus for the macOS menu bar
     ├── overlay/                     CADMetalGL: core dylib, Wine bridge, opengl32 forwarders, manifest
     ├── compat/                      wbemprox, msvcp140_atomic_wait, WPF shutdown helper (Wine builds)
-    └── cadnativeui/                 winemac.so, win32u.so, mshtml.dll, cadnativeui_bridge.exe
+    └── cadnativeui/                 rebuilt Wine modules, cadnativeui_bridge.exe, SwBridge.exe
 ```
 
 The app holds no SOLIDWORKS files, license, Wine runtime or Windows components. Users choose their own MetalSharp Wine runtime and their own prefix with a licensed SOLIDWORKS 2025 SP5. The launcher saves both paths in `~/Library/Application Support/SOLIDWORKS ARM64/config.json`.
 
+In `config.json` the main installation stays at the top level, where earlier launchers read it. Other versions are entries of `programs`, each with its own `prefix`, `program` (path of `SLDWORKS.exe` in the prefix), `year` and `version`; `active_program` names the one in use. `design_tables` holds `enabled` and `update_table`. `moving` is there only while `programs.py` moves a folder, and the next start uses it to finish or undo an interrupted move.
+
 ## What the launcher does
 
 - **Launch.** It writes a session config that points `launch.py` at the engine inside the bundle, then starts it. Files opened from Finder while SOLIDWORKS starts are queued. Once it runs, they go to the running copy through the guest bridge (`cadnativeui_bridge.exe --open`).
-- **Graphics presets.** *Maximum*, the default, starts SOLIDWORKS' OpenGL 4 render system and turns on RealView in each document through the bridge, plus shadows, ambient occlusion and anti-aliased edges. *Balanced* also uses the OpenGL 4 render system, with shadows and anti-aliased edges, and leaves RealView as each document saved it. *Compatible* keeps SOLIDWORKS' standard render system and changes only full-scene anti-aliasing. Every preset turns full-scene anti-aliasing off. With it on, SOLIDWORKS asks WGL for an 8× multisample format for each new view, and Apple GPUs stop at 4×, so that view would stay black.
+- **Graphics presets.** *Maximum*, the default, starts SOLIDWORKS' OpenGL 4 render system and turns on RealView in each document through the bridge, plus shadows and ambient occlusion. *Balanced* also uses the OpenGL 4 render system, with shadows, and leaves RealView as each document saved it. *Compatible* keeps SOLIDWORKS' standard render system and changes only full-scene anti-aliasing. Full-scene anti-aliasing is off unless the user turns on *Smooth edges in the 3D view* (`--smooth-view`). SOLIDWORKS then asks WGL for an 8× multisample format for each new view, and the bridge gives it the 4× that Apple GPUs have.
+- **Units of new documents.** `--new-units` gives the guest bridge the unit system, and the bridge sets it when SOLIDWORKS announces a new document.
+- **Toolbox.** `programs.py toolbox` takes the models from the installation files, unpacks the missing ones into the Toolbox folder of the prefix, replaces the Toolbox index and lets the add-in start with SOLIDWORKS.
 - **Updates.** The launcher checks GitHub Releases in the background. Installation requires confirmation and an idle CAD session. The launcher checks the official asset’s SHA-256, app version, bundle ID and code signature before replacement. If Applications requires administrator access, it opens the verified disk image for the standard drag-to-install flow.
-- **Activity and reports.** The supervisor records time with SOLIDWORKS running in local `usage.json`, excluding system sleep. The launcher shows totals and 53 weeks of daily activity. Reporting opens a public GitHub issue draft for review. It includes versions and an available exit code. Documents and logs stay on the Mac.
-- **Languages.** The interface comes in English, Russian, Ukrainian, Simplified Chinese, German, French, Spanish, Japanese and Brazilian Portuguese (`Strings.swift`). Separately, the launcher lists the SOLIDWORKS languages installed in the prefix (`Program Files/SOLIDWORKS/lang`) and sets the one you choose for the next launch. Automatic mode selects the first installed macOS preference, then English if it is installed. The engine applies Wine’s UI locale and SOLIDWORKS’s English-menu setting for the session.
+- **Activity and reports.** The supervisor records time with SOLIDWORKS running in local `usage.json`, excluding system sleep. The launcher shows totals and 53 weeks of daily activity. A report is a ZIP file in `~/Library/Logs/SOLIDWORKS-ARM64/reports` with the description, versions, a screenshot the user picks and the end of the last session log (`Reports.swift` replaces names, paths, addresses and serial numbers). The launcher can open a public GitHub issue draft, but it uploads nothing.
+- **Recent files.** `recents.json` keeps what Finder and the launcher opened. `RecentFiles.swift` merges it with the *Recent File List* in the registry of the prefix. The 3D view is `SWModelView` of `tools/solidworks-quicklook`, imported through `Bridging.h`.
+- **Programs.** `programs.py install` runs an installer the user downloaded, in a new prefix or in an APFS clone of an existing one, which already has the Windows components. `programs.py move` holds the launch locks of all prefixes, renames or copies, compares every file and rewrites the paths in `config.json`. Nothing is downloaded.
+- **Design tables.** `launch.py` starts `design_tables.py` with the session. The guest bridge and the launcher leave request files for it, and `SwBridge.exe` makes its SOLIDWORKS API calls.
+- **Languages.** The interface comes in English, Russian, Ukrainian, Simplified Chinese, German, French, Spanish, Japanese and Brazilian Portuguese (`Strings.swift`, `SupportStrings.swift`, `PanelStrings.swift`). Separately, the launcher lists the SOLIDWORKS languages installed in the prefix (`Program Files/SOLIDWORKS/lang`) and sets the one you choose for the next launch. Automatic mode selects the first installed macOS preference, then English if it is installed. The engine applies Wine’s UI locale and SOLIDWORKS’s English-menu setting for the session.
 - **Finder.** On the first run of each version, and from the **Repair** button, it registers the app and both extensions. It also makes the app the default for each SOLIDWORKS extension's declared type (`com.solidworks.*`) and for the type Finder resolves the extension to, which another installed app may own. macOS asks the user to confirm the default app.
 
 ## Build
 
 You need Xcode command-line tools and Python 3.11 or later, plus three prepared inputs:
 
-1. **The CADMetalGL overlay.** Check out [WineMetalGL `72df1b5`](https://github.com/MetalSharp/WineMetalGL/tree/72df1b5d59ec6d7e4e8eb0514c2f3779a8170321) and apply `../patches/winemetalgl-4.1.0-cadmetalgl.patch`, then `../patches/cadmetalgl-gl4-realview-core.patch`. Build the core with CMake (target `winemetalgl_core`). Concatenate the bridge patches in order: `cadmetalgl-window-shape-holes.patch`, `cadmetalgl-swap-copy.patch`, `cadmetalgl-choose-swap-copy.patch`. Then run:
+1. **The CADMetalGL overlay.** Check out [WineMetalGL `72df1b5`](https://github.com/MetalSharp/WineMetalGL/tree/72df1b5d59ec6d7e4e8eb0514c2f3779a8170321) and apply `../patches/winemetalgl-4.1.0-cadmetalgl.patch`, then `../patches/cadmetalgl-gl4-realview-core.patch`. Build the core with CMake (target `winemetalgl_core`). Concatenate the bridge patches in order: `cadmetalgl-window-shape-holes.patch`, `cadmetalgl-swap-copy.patch`, `cadmetalgl-choose-swap-copy.patch`, `cadmetalgl-moving-holes.patch`, `cadmetalgl-four-samples.patch`, `cadmetalgl-sharp-reflections.patch`, `cadmetalgl-window-size.patch`. Then run:
    ```sh
    python3 ../build-overlay.py /path/to/wine-headers/ --llvm-bin /path/to/llvm-mingw/bin \
      --core build/libwinemetalgl.dylib --source /path/to/patched/WineMetalGL \
@@ -38,24 +48,24 @@ You need Xcode command-line tools and Python 3.11 or later, plus three prepared 
    ```
    Keep the original `opengl32.dll` forwarders from the v0.4.0 overlay, and regenerate `manifest.json`.
 2. **Compatibility DLLs.** `wbemprox.dll`, `msvcp140_atomic_wait.dll` and `WpfShutdownProfiler.dll`, with `checksums.json`. [The engine README](../README.md#rebuild-auxiliary-modules) shows how to build them.
-3. **CADNativeUI modules.** Build them with `../ui-lab/CADNativeUI/build_release.py` from the patches in that folder.
+3. **CADNativeUI modules.** Build them with `../ui-lab/CADNativeUI/build_release.py` from the patches in that folder. `build_pe.py` there makes `mshtml.dll` and `user32.dll`.
 
 Then build the app:
 
 ```sh
 python3 build-app.py "SOLIDWORKS 2025.app" --overlay overlay-dir --compat compat-dir \
-  --cadnativeui cadnativeui-dir --version 0.6.4
+  --cadnativeui cadnativeui-dir --version 0.7.0
 ```
 
-The script compiles the launcher, the guest bridge (`x86_64-w64-mingw32-gcc`) and the Quick Look extensions. It writes the document types into `Info.plist`, copies the license notices and signs the bundle ad hoc.
+The script compiles the launcher, the two guest bridges (`x86_64-w64-mingw32-gcc`) and the Quick Look extensions. It writes the document types into `Info.plist`, copies the license notices and signs the bundle ad hoc.
 
-For an isolated launcher trial, pass `--no-finder-registration` to skip automatic changes to the default Finder associations. Finder's **Open With** still works.
+For an isolated launcher trial, pass `--no-finder-registration` to skip automatic changes to the default Finder associations. Finder's **Open With** still works. With `SOLIDWORKS_LAUNCHER_TEST=/some/folder` in the environment the launcher keeps its settings and logs in that folder instead of your library.
 
 Run the launcher tests with `bash test-launcher.sh`. GitHub Actions builds this app, verifies its code signature and creates the DMG and ZIP. CI recompiles the Swift launcher, the Quick Look extensions and the guest bridge. It uses the checksummed overlay and Wine modules of the pinned release as inputs. Update the release pin and SHA-256 in `.github/workflows/macos-package.yml` when shipping rebuilt compatibility modules.
 
 ## Quick Look
 
-The extensions read the preview SOLIDWORKS stores in each file, without starting SOLIDWORKS:
+`StoredModel.m` reads the display geometry that SOLIDWORKS saves with parts and assemblies, `ModelScene.m` turns it into a SceneKit scene and `ModelView.m` shows it. For drawings and files without that geometry, the extensions use the picture stored in the file, without starting SOLIDWORKS:
 
 - **SOLIDWORKS 2015 and later.** The preview is a deflated stream in the document container: a PNG, or in files saved by some older releases a DIB.
 - **SOLIDWORKS 2014 and earlier.** The file is a Compound File Binary container. The extension follows the sector chains of its `PreviewPNG` stream, or the `Preview` DIB of very old files. ImageIO can't decode 8-bit run-length DIBs, so the extension decodes those itself.

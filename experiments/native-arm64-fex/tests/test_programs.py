@@ -1,0 +1,262 @@
+import contextlib
+import fcntl
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess as sp
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import programs
+from product import Product, RENDERER
+
+
+def module(version):
+    """A 64-bit Windows module with nothing but a version resource."""
+    fixed = struct.pack("<13I", 0xFEEF04BD, 0x10000, version[0] << 16 | version[1], version[2] << 16, *[0] * 9)
+    block = b"\0" * 40 + fixed
+    directory = lambda name, target: struct.pack("<IIHHHHII", 0, 0, 0, 0, 0, 1, name, target)
+    resources = (directory(16, 0x80000000 | 24) + directory(1, 0x80000000 | 48) + directory(1033, 72)
+                 + struct.pack("<IIII", 0x1000 + 88, len(block), 0, 0) + block)
+    optional = struct.pack("<H", 0x20B) + b"\0" * 110 + b"\0" * 16 + struct.pack("<II", 0x1000, len(resources))
+    header = b"MZ" + b"\0" * 58 + struct.pack("<I", 64)
+    header += b"PE\0\0" + struct.pack("<HHIIIHH", 0x8664, 1, 0, 0, 0, len(optional), 0) + optional
+    start = len(header) + 40
+    header += struct.pack("<8sIIIIIIHHI", b".rsrc", len(resources), 0x1000, len(resources), start, 0, 0, 0, 0, 0)
+    return header + resources
+
+
+class ProductTests(unittest.TestCase):
+    def test_the_tested_release_is_the_default(self):
+        product = Product({})
+        self.assertEqual((product.name, product.tested), ("SOLIDWORKS 2025", True))
+        self.assertEqual(product.guest, r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe")
+        self.assertEqual(product.key, r"HKCU\Software\SolidWorks\SOLIDWORKS 2025")
+
+    def test_another_release_has_its_own_names(self):
+        product = Product({"year": 2019, "program": "drive_c/Program Files/SOLIDWORKS Corp/SOLIDWORKS/SLDWORKS.exe"})
+        self.assertEqual((product.name, product.tested), ("SOLIDWORKS 2019", False))
+        self.assertEqual(product.guest, r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe")
+        self.assertEqual(product.file_key, r"HKEY_CURRENT_USER\Software\SolidWorks\SOLIDWORKS 2019")
+
+    def test_refuses_what_is_not_solidworks(self):
+        for cfg in ({"year": 2018}, {"year": "2025"}, {"year": True}, {"program": "drive_c/../../bin/SLDWORKS.exe"},
+                    {"program": "drive_c/windows/notepad.exe"}, {"program": "/Applications/SLDWORKS.exe"}):
+            with self.subTest(cfg=cfg), self.assertRaises(RuntimeError):
+                Product(cfg)
+
+    def test_every_apple_chip_is_a_known_adapter(self):
+        for name in ("M1", "M2 Pro", "M3 Max", "M4", "M5 Ultra"):
+            self.assertTrue(RENDERER.fullmatch(f"{name} (WineMetalGL)"))
+        for name in ("", "Intel", "M4", "AMD Radeon (WineMetalGL)"):
+            self.assertIsNone(RENDERER.fullmatch(name))
+
+
+class ProgramTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.config = self.root / "config.json"
+        self.prefix = self.root / "old" / "prefix"
+        folder = self.prefix / "drive_c/Program Files/SOLIDWORKS"
+        (folder / "lang").mkdir(parents=True)
+        (folder / "SLDWORKS.exe").write_bytes(module((33, 5, 0)))
+        (folder / "lang/й.txt").write_text("text")
+        (folder / "tool").write_text("#!/bin/sh\n")
+        (folder / "tool").chmod(0o755)
+        (self.prefix / "inside").symlink_to(folder / "lang")
+        (self.prefix / "relative").symlink_to("drive_c")
+        (self.prefix / "outside").symlink_to("/usr/bin/true")
+        self.other = self.root / "new"
+        self.other.mkdir()
+        self.lock = self.root / "main.lock"
+        self.save({"prefix": str(self.prefix), "runtime_app": str(self.root / "Wine.app"), "lock": str(self.lock),
+                   "programs": [{"id": "solidworks-2024", "year": 2024, "prefix": str(self.prefix / "nested")}]})
+
+    def save(self, config):
+        self.config.write_text(json.dumps(config))
+
+    def read(self):
+        return json.loads(self.config.read_text())
+
+    def call(self, function, *arguments):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            function(*arguments)
+        return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def check_moved(self, target):
+        self.assertFalse(self.prefix.exists())
+        config = self.read()
+        self.assertEqual(config["prefix"], str(target))
+        self.assertEqual(config["programs"][0]["prefix"], str(target / "nested"))
+        self.assertEqual(config["runtime_app"], str(self.root / "Wine.app"))
+        self.assertNotIn(programs.MOVING, config)
+        self.assertEqual((target / "inside").resolve(), (target / "drive_c/Program Files/SOLIDWORKS/lang").resolve())
+        self.assertEqual(os.readlink(target / "relative"), "drive_c")
+        self.assertEqual(os.readlink(target / "outside"), "/usr/bin/true")
+        self.assertEqual((target / "inside/й.txt").read_text(), "text")
+        self.assertTrue(os.access(target / "drive_c/Program Files/SOLIDWORKS/tool", os.X_OK))
+
+    def test_finds_the_installed_versions(self):
+        newer = self.prefix / "drive_c/Program Files/SOLIDWORKS Corp/SOLIDWORKS"
+        newer.mkdir(parents=True)
+        (newer / "SLDWORKS.exe").write_bytes(module((35, 0, 0)))
+        (self.prefix / "drive_c/Program Files/Old").mkdir()
+        (self.prefix / "drive_c/Program Files/Old/SLDWORKS.exe").write_bytes(module((20, 0, 0)))
+        (self.prefix / "drive_c/Program Files/Bad").mkdir()
+        (self.prefix / "drive_c/Program Files/Bad/SLDWORKS.exe").write_bytes(b"not a module")
+        self.assertEqual(programs.installed(self.prefix), [
+            {"year": 2027, "version": "35.0", "program": "drive_c/Program Files/SOLIDWORKS Corp/SOLIDWORKS/SLDWORKS.exe"},
+            {"year": 2025, "version": "33.5", "program": "drive_c/Program Files/SOLIDWORKS/SLDWORKS.exe"}])
+
+    def test_moves_on_the_same_disk(self):
+        messages = self.call(programs.move, self.config, self.prefix, self.other, "SOLIDWORKS 2025")
+        self.assertEqual(messages[-1], {"finished": True, "path": str(self.other / "SOLIDWORKS 2025"), "left": None})
+        self.check_moved(self.other / "SOLIDWORKS 2025")
+
+    def disk(self, system):
+        image, mount = self.root / "disk.dmg", self.root / "disk"
+        mount.mkdir()
+        sp.run(["hdiutil", "create", "-quiet", "-size", "1200m", "-type", "SPARSE", "-fs", system, "-volname", "SWTEST",
+                image], check=True)
+        sp.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", mount, f"{image}.sparseimage"], check=True)
+        self.addCleanup(sp.run, ["hdiutil", "detach", "-quiet", "-force", mount])
+        return mount.resolve()
+
+    def test_moves_to_another_disk(self):
+        mount = self.disk("APFS")
+        messages = self.call(programs.move, self.config, self.prefix, mount, "SOLIDWORKS 2025")
+        self.assertEqual(messages[-1]["path"], str(mount / "SOLIDWORKS 2025"))
+        self.check_moved(mount / "SOLIDWORKS 2025")
+
+    def test_a_damaged_copy_changes_nothing(self):
+        mount, before = self.disk("APFS"), self.read()
+        copy = programs.copy
+
+        def damaged(source, target):
+            copy(source, target)
+            (target / "drive_c/Program Files/SOLIDWORKS/lang/й.txt").write_text("tExt")
+
+        with patch("programs.copy", damaged), self.assertRaises(programs.Problem) as caught:
+            self.call(programs.move, self.config, self.prefix, mount)
+        self.assertEqual(caught.exception.code, "verify")
+        self.assertEqual(self.read(), before)
+        self.assertTrue((self.prefix / "inside/й.txt").is_file())
+        self.assertEqual([item.name for item in mount.iterdir() if not item.name.startswith(".fsev")], [])
+
+    def test_refuses_a_disk_without_links(self):
+        mount = self.disk("ExFAT")
+        with self.assertRaises(programs.Problem) as caught:
+            self.call(programs.move, self.config, self.prefix, mount)
+        self.assertEqual(caught.exception.code, "disk")
+        self.assertTrue(self.prefix.is_dir())
+
+    def test_a_failed_configuration_brings_the_folder_back(self):
+        before, write, calls = self.read(), programs.write_json, []
+
+        def failing(path, value):
+            calls.append(value)
+            if len(calls) == 2:
+                raise OSError("disk full")
+            write(path, value)
+
+        with patch("programs.write_json", failing), self.assertRaises(OSError):
+            self.call(programs.move, self.config, self.prefix, self.other)
+        self.assertEqual(self.read(), before)
+        self.assertEqual((self.prefix / "inside/й.txt").read_text(), "text")
+
+    def test_refusals(self):
+        (self.other / "prefix").mkdir()
+        for folder, code in ((self.other, "exists"), (self.prefix / "drive_c", "inside"), (Path("/Applications"), "place")):
+            with self.subTest(code=code), self.assertRaises(programs.Problem) as caught:
+                self.call(programs.move, self.config, self.prefix, folder)
+            self.assertEqual(caught.exception.code, code)
+        with self.lock.open("w") as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            with self.assertRaises(programs.Problem) as caught:
+                self.call(programs.move, self.config, self.prefix, self.root)
+            self.assertEqual(caught.exception.code, "busy")
+        self.assertTrue(self.prefix.is_dir())
+
+    def toolbox(self, kit, setting=r"C:\\SOLIDWORKS Data", year=2025):
+        """Runs `toolbox` on a prefix with the given setting; returns its messages and the registry lines."""
+        prefix = self.root / "toolbox"
+        data = prefix / "drive_c/SOLIDWORKS Data"
+        (data / "lang/english").mkdir(parents=True, exist_ok=True)
+        (data / "lang/english/swbrowser.sldedb").touch()
+        (prefix / "dosdevices").mkdir(exist_ok=True)
+        if not (prefix / "dosdevices/c:").is_symlink():
+            (prefix / "dosdevices/c:").symlink_to("../drive_c")
+        (prefix / "user.reg").write_text(
+            "[Software\\\\SolidWorks\\\\SOLIDWORKS 2025\\\\General] 179\n#time=1\n"
+            f'"Other"=dword:00000001\n"Toolbox Data Location"="{setting}"\n\n[Software\\\\Wine] 1\n')
+        lines, output = [], io.StringIO()
+        with patch.object(programs, "Wine") as wine, contextlib.redirect_stdout(output):
+            wine.return_value.import_registry = lines.extend
+            programs.toolbox({"prefix": str(prefix), "year": year, "runtime_app": "/"}, None, None, prefix, kit)
+        return data / "browser", [json.loads(line) for line in output.getvalue().splitlines()], lines
+
+    def kit(self, release="20250-40500-110"):
+        folder = self.root / f"SW {release[:4]}"
+        (folder / "Toolbox").mkdir(parents=True)
+        with zipfile.ZipFile(folder / "Toolbox/iso.zip", "w") as archive:
+            archive.writestr("ISO/bolts/bolt.sldprt", b"model")
+            archive.writestr("../../outside.sldprt", b"bad")
+            archive.writestr("ISO\\nuts\\nut.sldprt", b"nut")
+        (folder / "CheckFile_Toolbox_iso.exe.dat").write_bytes(f"Release = {release}\r\n".encode("utf-16"))
+        return folder
+
+    def test_toolbox_models(self):
+        kit, program = self.kit(), {"year": 2025, "program": "drive_c/Program Files/SOLIDWORKS/SLDWORKS.exe"}
+        self.assertFalse(programs.toolbox_ready(self.prefix, program))
+        browser, messages, lines = self.toolbox(kit)
+        self.assertTrue(programs.toolbox_ready(self.root / "toolbox", program))
+        self.assertEqual((browser / "ISO/bolts/bolt.sldprt").read_bytes(), b"model")
+        self.assertEqual((browser / "ISO/nuts/nut.sldprt").read_bytes(), b"nut")
+        self.assertFalse(list(self.root.rglob("outside.sldprt")))
+        self.assertEqual((messages[-1]["finished"], messages[-1]["count"]), (True, 2))
+        self.assertIn("Toolbox Browser", lines[0])
+        self.assertFalse([line for line in lines if "Data Location" in line])
+        # A model with the user's sizes stays, the list of an empty folder goes.
+        (browser / "ISO/bolts/bolt.sldprt").write_bytes(b"with sizes")
+        (browser / "ISO/nuts/nut.sldprt").unlink()
+        (browser / "ToolboxFiles.index").write_text("empty")
+        _, messages, _ = self.toolbox(kit.parent)
+        self.assertEqual(messages[-1]["count"], 1)
+        self.assertEqual((browser / "ISO/bolts/bolt.sldprt").read_bytes(), b"with sizes")
+        self.assertFalse((browser / "ToolboxFiles.index").exists())
+
+    def test_toolbox_repairs_a_relative_folder(self):
+        browser, _, lines = self.toolbox(self.kit() / "Toolbox", setting="SOLIDWORKS Data")
+        self.assertTrue((browser / "ISO/bolts/bolt.sldprt").exists())
+        self.assertIn('"Toolbox Data Location"="C:\\\\SOLIDWORKS Data"', lines)
+
+    def test_toolbox_refusals(self):
+        for kit, code in ((self.kit("20240-40500-100"), "toolboxYear"), (self.root, "toolboxYear")):
+            with self.subTest(kit=kit), self.assertRaises(programs.Problem) as problem:
+                self.toolbox(kit)
+            self.assertEqual((problem.exception.code, problem.exception.detail), (code, "SOLIDWORKS 2024"))
+        empty = self.root / "empty"
+        empty.mkdir()
+        with self.assertRaises(programs.Problem) as problem:
+            self.toolbox(empty)
+        self.assertEqual(problem.exception.code, "toolboxKit")
+
+    def test_recovers_an_interrupted_move(self):
+        target = self.other / "SOLIDWORKS 2025"
+        before = self.read()
+        self.save(before | {programs.MOVING: {"from": str(self.prefix), "to": str(target)}})
+        self.call(programs.recover, self.config)  # cut off before the folder moved
+        self.assertEqual(self.read(), before)
+        self.save(before | {programs.MOVING: {"from": str(self.prefix), "to": str(target)}})
+        self.prefix.rename(target)  # cut off after it
+        self.call(programs.recover, self.config)
+        self.check_moved(target)
+
+
+if __name__ == "__main__":
+    unittest.main()

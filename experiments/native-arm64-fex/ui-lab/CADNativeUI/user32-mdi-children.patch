@@ -1,0 +1,74 @@
+diff --git a/dlls/user32/mdi.c b/dlls/user32/mdi.c
+--- a/dlls/user32/mdi.c
++++ b/dlls/user32/mdi.c
+@@ -170,6 +170,20 @@
+ static MDICLIENTINFO *get_client_info( HWND client )
+ {
+     return NtUserGetMDIClientInfo( client );
++}
++
++/* Only the windows of documents are tiled, cascaded and switched. A program may keep others in the client
++ * window (SOLIDWORKS: the Task Pane), which stay where they are. */
++static BOOL is_mdi_child( HWND hwnd )
++{
++    return (GetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_MDICHILD) != 0;
++}
++
++/* The captions again, once the windows know their new sizes: SOLIDWORKS draws buttons of its own in them,
++ * which stayed at the places of the old size. */
++static void redraw_captions( const HWND *windows, int count )
++{
++    while (count--) NtUserRedrawWindow( windows[count], NULL, 0, RDW_INVALIDATE | RDW_FRAME | RDW_NOCHILDREN );
+ }
+ 
+ static BOOL is_close_enabled(HWND hwnd, HMENU hSysMenu)
+@@ -209,7 +223,7 @@
+ 
+     for ( ; list[i]; i++)
+     {
+-        if (GetWindow( list[i], GW_OWNER )) continue;
++        if (GetWindow( list[i], GW_OWNER ) || !is_mdi_child( list[i] )) continue;
+         if ((GetWindowLongW( list[i], GWL_STYLE ) & dwStyleMask) != WS_VISIBLE) continue;
+         last = list[i];
+         if (bNext) goto found;
+@@ -217,7 +231,7 @@
+     /* now restart from the beginning */
+     for (i = 0; list[i] && list[i] != hWnd; i++)
+     {
+-        if (GetWindow( list[i], GW_OWNER )) continue;
++        if (GetWindow( list[i], GW_OWNER ) || !is_mdi_child( list[i] )) continue;
+         if ((GetWindowLongW( list[i], GWL_STYLE ) & dwStyleMask) != WS_VISIBLE) continue;
+         last = list[i];
+         if (bNext) goto found;
+@@ -653,6 +667,7 @@
+     for (i = total = 0; win_array[i]; i++)
+     {
+         if (!IsWindowVisible( win_array[i] )) continue;
++        if (!is_mdi_child( win_array[i] )) continue;
+         if (GetWindow( win_array[i], GW_OWNER )) continue; /* skip owned windows */
+         if (IsIconic( win_array[i] ))
+         {
+@@ -683,6 +698,7 @@
+             if (!(style & WS_SIZEBOX)) posOptions |= SWP_NOSIZE;
+             NtUserSetWindowPos( win_array[i], 0, pos[0].x, pos[0].y, pos[1].x, pos[1].y, posOptions );
+         }
++        redraw_captions( win_array, total );
+     }
+     HeapFree( GetProcessHeap(), 0, win_array );
+ 
+@@ -710,6 +726,7 @@
+     for (i = total = 0; win_array[i]; i++)
+     {
+         if (!IsWindowVisible( win_array[i] )) continue;
++        if (!is_mdi_child( win_array[i] )) continue;
+         if (GetWindow( win_array[i], GW_OWNER )) continue; /* skip owned windows (icon titles) */
+         if (IsIconic( win_array[i] ))
+         {
+@@ -771,6 +788,7 @@
+             }
+             x += xsize;
+         }
++        redraw_captions( win_array, total );
+     }
+     HeapFree( GetProcessHeap(), 0, win_array );
+     if (has_icons) NtUserArrangeIconicWindows( client );

@@ -77,7 +77,7 @@ The launcher requires an Apple Silicon Mac and macOS 14 or later. The download i
 
 ## Known limitations
 
-- **Full-scene anti-aliasing** stays off. SOLIDWORKS requests 8× multisampling per view, and Apple GPUs support up to 4×. Anti-aliased edges give smooth silhouettes instead.
+- **Full-scene anti-aliasing** stays off. SOLIDWORKS requests 8× multisampling per view, and Apple GPUs support up to 4×. We wrote here that anti-aliased edges give smooth silhouettes instead. They don't: CADMetalGL doesn't draw that option. v0.7.0 has a switch for 4× anti-aliasing.
 - **Features that drive Windows Excel through automation** need Microsoft Excel for Windows: *Save as Excel* for a BOM, Excel-based BOMs and design tables. *Save as Excel* reports success but writes nothing. Use the CSV export.
 - The tested machine is an M4 with 16 GB. Other Apple GPUs should work, but frame rates will differ.
 - The build isn't notarized yet.

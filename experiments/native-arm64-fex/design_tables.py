@@ -1,0 +1,1127 @@
+"""Excel design tables: one parametric model, its configurations driven from a workbook.
+
+Windows SOLIDWORKS keeps a design table inside the model and edits it with Windows Excel, which this
+port does not have. Here the table is a workbook next to the model, in the same layout and with the same
+keywords, edited in Excel for Mac:
+
+       A               B               C                   D                  E
+  1    Design Table for: plate
+  2                    D1@Sketch1      $STATE@Fillet1      $PRP@Number        $LIBRARY:MATERIAL@plate
+  3    Small           80              S                   P-001              solidworks materials:AISI 304
+  4    Large           120             U                   P-002              ...
+
+- Insert or Edit Design Table in SOLIDWORKS makes or opens the workbook. A table already kept inside the
+  model becomes the workbook, with its formatting and formulas.
+- Saving the workbook applies what changed in it to the model: dimensions, suppressed features and
+  components, component configurations, materials, colours, custom properties, and new configurations for
+  new rows. One Undo in SOLIDWORKS takes it all back.
+- With "update_table" on, a change made in SOLIDWORKS goes into the workbook: into the open window when
+  Excel has it open (macOS asks once for permission), otherwise into the file.
+
+The last state in which table and model agreed is remembered for every cell, so that each side only sends
+what changed on it. A formula is never overwritten.
+"""
+import json
+import math
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess as sp
+from threading import Event, Thread
+import time
+from typing import NamedTuple
+from xml.parsers.expat import ExpatError
+import zipfile
+
+from design_table_texts import TEXTS, texts_for
+from embedded_table import embedded_workbook
+from launcher_runtime import write_json
+from solidworks_com import Bridge, ComError, Typed, texts
+from windows_image import open_image
+import workbook as xlsx
+
+# sldresu.dll holds the keywords as one text of 31 lines and the values as one of nine, in this order.
+KEYWORDS = ("PARTNUMBER", "COMMENT", "NEVER_EXPAND_IN_BOM", "STATE", "CONFIGURATION", "SHOW", "PRP", "USER_NOTES",
+            "COLOR", "PARENT", "TOLERANCE", "SW-MASS", "SW-COG", "DISPLAYSTATE", "DESCRIPTION", "HW-SIZE", "FIXED",
+            "X_AXIS", "Y_AXIS", "Z_AXIS", "THREAD_CALLOUT", "VALUE", "UPPERLIMIT_DISTANCE", "LOWERLIMIT_DISTANCE",
+            "UPPERLIMIT_ANGLE", "LOWERLIMIT_ANGLE", "ENVELOPE", "LIBRARY:MATERIAL", "ENABLE", "SKIP", "PROFILE_SIZE")
+VALUES = ("YES", "NO", "SUPPRESSED", "UNSUPPRESSED", "LIGHTWEIGHT", "RESOLVED", "$CONFIGURATION", "$DOCUMENT", "$PARENT")
+DIMENSION = "DIMENSION"
+SUPPORTED = {DIMENSION, "STATE", "CONFIGURATION", "PRP", "LIBRARY:MATERIAL", "COLOR", "DESCRIPTION", "COMMENT",
+             "PARTNUMBER", "PARENT", "NEVER_EXPAND_IN_BOM"}
+IGNORED = {"USER_NOTES"}
+FAMILY, LIST = "Family", "CADParameters"  # defined names: the table's corner and the list of parameters
+
+# SOLIDWORKS API constants.
+PART, ASSEMBLY = 1, 2
+SPECIFIED = 3  # swSpecifyConfiguration, swSetValue_InSpecificConfigurations
+DO_NOT_ACTIVATE = 128
+TEXT_PROPERTY, REPLACE_VALUE = 30, 2
+RESOLVED, SUPPRESSED = 2, 0
+DRIVEN = 1
+WARNING, INFORMATION, QUESTION = 1, 2, 3
+OK, YES_NO, HIT_YES = 2, 5, 6
+SAVE_COMMAND = 2
+USER_PART_NUMBER = 8
+MATERIALS = "SOLIDWORKS Materials"
+PART_NUMBER = {2: "$CONFIGURATION", 1: "$DOCUMENT", 4: "$PARENT"}
+
+EVERYTHING = 24  # a new table lists all dimensions of a model that has no more than this
+MOST_PARAMETERS, SECONDS_TO_LIST = 3000, 25
+NOT_FEATURES = re.compile(r"Folder$|Light$|Cabinet$|^(OriginProfileFeature|RefPlane|RefAxis|RefPoint|CoordSys|MateGroup|"
+                          r"Reference|ReferencePattern|ProfileFeature|3DProfileFeature|Attribute|AnnotationViewFeat|"
+                          r"NativeConfigurationTableFeature|DesignTableFeature)$")
+
+
+class Words:
+    """The keywords of every language SOLIDWORKS has installed, and the texts of the interface language."""
+
+    def __init__(self, program=None, language="english"):
+        self.texts = texts_for(language)
+        self.keywords = {f"${word}".casefold(): word for word in KEYWORDS}
+        self.values = {word.casefold(): word for word in VALUES}
+        self.local = {word: f"${word}" for word in KEYWORDS}
+        self.title = "Design Table for: "
+        tables = {}
+        for folder in sorted((program / "lang").iterdir()) if program else ():
+            try:
+                with open_image(folder / "sldresu.dll") as image:
+                    tables[folder.name] = image.strings()
+            except (OSError, ValueError, struct.error):
+                pass
+        # The numbers of the texts differ between releases; English shows where they are.
+        english = tables.get("english", {})
+        places = [next((number for number, text in english.items() if text.startswith(start)), None)
+                  for start in ("$PARTNUMBER\n", "YES\nNO\nSUPPRESSED\n", "Design Table for: ")]
+        for name, strings in tables.items():
+            keywords, values = (strings.get(place, "").strip().split("\n") for place in places[:2])
+            if len(keywords) == len(KEYWORDS) and all(word.startswith("$") for word in keywords):
+                self.keywords.update(zip((word.casefold() for word in keywords), KEYWORDS))
+                if name == language:
+                    self.local = dict(zip(KEYWORDS, keywords))
+                    self.title = strings.get(places[2], self.title)
+            if len(values) == len(VALUES):
+                self.values.update(zip((word.casefold() for word in values), VALUES))
+
+
+class Column(NamedTuple):
+    kind: str
+    target: str
+    header: str
+
+    @property
+    def key(self):
+        return f"{self.kind}@{self.target}".casefold()
+
+
+def parse_header(text, words):
+    """The parameter a header names; None for a comment column."""
+    text = str(text).strip()
+    if text.startswith("$"):
+        keyword, _, target = text.partition("@")
+        kind = words.keywords.get(keyword.strip().casefold())
+        target = target.strip().strip('"')
+        return Column(kind or "?", target, text) if kind not in IGNORED else None
+    return Column(DIMENSION, text, text) if "@" in text[1:] else None
+
+
+def same_number(one, other):
+    return math.isclose(one, other, rel_tol=1e-9, abs_tol=1e-9)
+
+
+def as_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    return xlsx.plain_number(value) if isinstance(value, (int, float)) else str(value).strip()
+
+
+def interpret(column, value, words):
+    """A cell as the value it stands for; None for a cell that leaves the parameter as it is."""
+    text = as_text(value)
+    if column.kind in (DIMENSION, "COLOR"):
+        if not text:
+            return None
+        if isinstance(value, bool):
+            raise ValueError("number")
+        try:
+            number = float(text.replace(",", ".").lstrip("*"))
+        except ValueError:
+            raise ValueError("number") from None
+        if not math.isfinite(number):
+            raise ValueError("number")
+        return number
+    if column.kind == "STATE":
+        word = words.values.get(text.casefold(), text.upper())
+        if word in ("", "0", "U", "UNSUPPRESSED", "FALSE", "R", "RESOLVED", "L", "LIGHTWEIGHT"):
+            return "U"
+        if word in ("1", "S", "SUPPRESSED", "TRUE"):
+            return "S"
+        raise ValueError("state")
+    if column.kind == "NEVER_EXPAND_IN_BOM":
+        return "Y" if words.values.get(text.casefold(), text.upper()) in ("Y", "YES", "1", "TRUE") else "N"
+    if column.kind == "PARTNUMBER":
+        word = words.values.get(text.casefold(), text)
+        return {"$C": "$CONFIGURATION", "$D": "$DOCUMENT", "$P": "$PARENT", "": "$CONFIGURATION"}.get(word.upper(), word)
+    if column.kind in ("CONFIGURATION", "LIBRARY:MATERIAL") and not text:
+        return None
+    return text
+
+
+def same(column, one, other):
+    if one is None or other is None:
+        return one is other
+    if isinstance(one, float) and isinstance(other, float):
+        return same_number(one, other)
+    one, other = str(one), str(other)
+    if column.kind == "LIBRARY:MATERIAL":
+        (left, *_), (right, *_) = one.split(":")[::-1], other.split(":")[::-1]
+        return left.casefold() == right.casefold() and (
+            ":" not in one or ":" not in other or one.casefold() == other.casefold())
+    if column.kind == "CONFIGURATION":
+        return one.casefold() == other.casefold()
+    # Windows marks a text of a configuration it has not rebuilt with an asterisk.
+    return one == other or one.removeprefix("*") == other.removeprefix("*")
+
+
+class Change(NamedTuple):
+    """A cell to set in the workbook."""
+    sheet: str
+    row: int
+    column: int
+    value: object
+
+
+class Table:
+    """The design table of a workbook."""
+
+    def __init__(self, data, words):
+        self.book, self.words = xlsx.Workbook(data), words
+        name, self.header_row, self.first = self.book.names.get(FAMILY, (None, 2, 1))
+        self.sheet = self.book.sheet(name) or self.book.sheets[0]
+        self.columns, self.rows, self.duplicates = {}, {}, []
+        for (row, column), value in sorted(self.sheet.cells.items()):
+            if row == self.header_row and column > self.first:
+                parsed = parse_header(value, words)
+                if parsed and parsed.key not in {other.key for other in self.columns.values()}:
+                    self.columns[column] = parsed
+            elif column == self.first and row > self.header_row:
+                name = as_text(value)
+                if name in self.rows:
+                    self.duplicates.append(name)
+                elif name:
+                    self.rows[name] = row
+
+    def raw(self, configuration, column):
+        return self.sheet.cells.get((self.rows[configuration], column))
+
+    def fixed(self, configuration, column):
+        return (self.rows[configuration], column) in self.sheet.formulas
+
+    def wanted(self):
+        """Headers the user marked in the list of parameters: [(header, its mark)]."""
+        name, row, column = self.book.names.get(LIST, (None, 0, 0))
+        sheet = self.book.sheet(name)
+        if sheet is None:
+            return []
+        return [(str(sheet.cells[number, column + 1]), Change(sheet.name, number, column, None))
+                for number, at in sorted(sheet.cells) if at == column and number > row
+                and (number, column + 1) in sheet.cells]
+
+    def next_row(self):
+        return max([self.header_row, *self.rows.values(),
+                    *(row for row, column in self.sheet.cells if column == self.first)]) + 1
+
+    def next_column(self):
+        return max([self.first, *(column for row, column in self.sheet.cells if row == self.header_row)]) + 1
+
+
+def merge(table, model, base, configurations, reverse):
+    """Who changed what since `base`: ({cell: value for the model}, {cell: value for the table}).
+
+    `table` and `model` are {(configuration, column key): (column, value)}; cells equal on both sides need
+    nothing. Where both changed, the table wins: it drives the model. Without `reverse` it always does.
+    """
+    to_model, to_table = {}, {}
+    for cell, (column, wanted) in table.items():
+        if cell[0] not in configurations or cell not in model:
+            continue
+        present = model[cell][1]
+        if same(column, wanted, present):
+            continue
+        if wanted is None:
+            to_table[cell] = present  # a blank cell shows the model's value
+        elif not reverse or cell not in base or not same(column, wanted, base[cell]):
+            to_model[cell] = wanted
+        else:
+            to_table[cell] = present
+    return to_model, to_table
+
+
+class Model:
+    """The open document of a table, through the SOLIDWORKS API."""
+
+    def __init__(self, document, words):
+        self.document, self.words = document, words
+        self.kind = document.call("GetType")
+        self.extension = document.get("Extension")
+        self.configurations = document.call("GetConfigurationNames") or []
+        self.trouble = {}  # column key: why it cannot be read
+        self.expressions = {}  # (configuration, column key): "SW-Mass@..." behind a property's value
+
+    @property
+    def title(self):
+        return re.sub(r"\.sld(prt|asm)$", "", self.document.call("GetTitle"), flags=re.I)
+
+    def configuration(self, name):
+        return self.document.call("GetConfigurationByName", name)
+
+    def each(self, read):
+        return {name: read(self.configuration(name)) for name in self.configurations}
+
+    def components(self, name):
+        """{component name<instance>: (configuration, suppressed)} of one configuration."""
+        root = self.configuration(name).call("GetRootComponent3", False)
+        found = {}
+        for child in (root.call("GetChildren") if root else None) or []:
+            plain, _, instance = child.get("Name2").rpartition("-")
+            found[f"{plain}<{instance}>".casefold()] = (
+                f"{plain}<{instance}>", child.get("ReferencedConfiguration"),
+                "S" if child.call("GetSuppression2") == SUPPRESSED else "U")
+        return found
+
+    def read(self, columns):
+        """{(configuration, column key): (column, value)}; what cannot be read goes to `trouble`."""
+        found, components, colours = {}, None, None
+        self.trouble, self.expressions = {}, {}
+        names, managers = texts(self.configurations), {}
+        for column in columns:
+            values = None
+            if column.kind == DIMENSION:
+                dimension = self.document.call("Parameter", column.target)
+                if dimension:
+                    values = dict(zip(self.configurations, map(float, dimension.call("GetValue3", SPECIFIED, names))))
+            elif column.kind in ("STATE", "CONFIGURATION") and re.search(r"<\d+>$", column.target):
+                if components is None:
+                    components = {name: self.components(name) for name in self.configurations}
+                place = 2 if column.kind == "STATE" else 1
+                target = column.target.casefold()
+                if any(target in parts for parts in components.values()):
+                    values = {name: parts[target][place] if target in parts else None
+                              for name, parts in components.items()}
+            elif column.kind == "STATE":
+                feature = self.document.call("FeatureByName", column.target)
+                if feature:
+                    values = {name: "S" if state else "U" for name, state in
+                              zip(self.configurations, feature.call("IsSuppressed2", SPECIFIED, names))}
+            elif column.kind == "PRP":
+                values = {}
+                for name in self.configurations:
+                    if name not in managers:
+                        managers[name] = self.properties(name)
+                    raw, shown = managers[name].get(column.target.casefold(), ("", ""))
+                    values[name] = as_text(shown)
+                    self.expressions[name, column.key] = as_text(raw)
+            elif column.kind == "LIBRARY:MATERIAL" and self.kind == PART:
+                values = {}
+                for name in self.configurations:
+                    material, library = self.document.call("GetMaterialPropertyName2", name)
+                    if (library or "").casefold() == MATERIALS.casefold():
+                        library = MATERIALS
+                    values[name] = f"{library}:{material}" if material and library else material or None
+            elif column.kind == "COLOR":
+                if colours is None:
+                    colours = self.colours()
+                values = colours
+            elif column.kind == "DESCRIPTION":
+                values = self.each(lambda item: as_text(item.get("Description")))
+            elif column.kind == "COMMENT":
+                values = self.each(lambda item: as_text(item.get("Comment")))
+            elif column.kind == "PARTNUMBER":
+                values = self.each(lambda item: PART_NUMBER.get(item.get("BOMPartNoSource"))
+                                   or as_text(item.get("AlternateName")))
+            elif column.kind == "PARENT":
+                values = self.each(lambda item: (lambda parent: parent.get("Name") if parent else "")(
+                    item.call("GetParent")))
+            elif column.kind == "NEVER_EXPAND_IN_BOM":
+                values = self.each(lambda item: "Y" if item.get("ChildComponentDisplayInBOM") == 1 else "N")
+            else:
+                self.trouble[column.key] = "unsupported"
+                continue
+            if values is None:
+                self.trouble[column.key] = "missing"
+                continue
+            found.update({(name, column.key): (column, value) for name, value in values.items()})
+        return found
+
+    def properties(self, configuration):
+        """{lower-case name: (text, what it shows)}; "cached" leaves other configurations as they are."""
+        manager = self.extension.get("CustomPropertyManager", configuration)
+        found = {}
+        for name in manager.call("GetNames") or []:
+            _, raw, shown, *_ = manager.call("Get6", name, True)
+            found[name.casefold()] = (raw, shown)
+        return found
+
+    def colours(self):
+        found = {}
+        for name in self.configurations:
+            values = self.extension.call("GetMaterialPropertyValues", SPECIFIED, texts([name]))
+            found[name] = float(sum(round(part * 255) << shift for part, shift in zip(values, (0, 8, 16)))) if values else None
+        return found
+
+    def add(self, name, parent, description):
+        manager = self.document.get("ConfigurationManager")
+        made = manager.call("AddConfiguration2", name, "", "", DO_NOT_ACTIVATE, parent, description, False)
+        if made:
+            self.configurations.append(name)
+        return bool(made)
+
+    def write(self, changes):
+        """Set {(configuration, key): (column, value)}; returns [(configuration, column, reason)]."""
+        refused, dimensions, states, components = [], {}, {}, {}
+        for (name, _), (column, value) in changes.items():
+            part_of_assembly = re.search(r"<\d+>$", column.target)
+            if column.kind == DIMENSION:
+                dimensions.setdefault((column, value), []).append(name)
+            elif column.kind in ("STATE", "CONFIGURATION") and part_of_assembly:
+                components.setdefault(name, []).append((column, value))
+            elif column.kind == "STATE":
+                states.setdefault((column, value), []).append(name)
+            elif not self.attempt(self.write_one, name, column, value):
+                refused.append((name, column, "rejected"))
+        for (column, value), names in dimensions.items():
+            if not self.attempt(self.write_dimension, names, column, value):
+                refused += [(name, column, "rejected") for name in names]
+        for (column, value), names in states.items():
+            if not self.attempt(self.write_state, names, column, value):
+                refused += [(name, column, "rejected") for name in names]
+        if components:
+            refused += self.write_components(components)
+        return refused
+
+    @staticmethod
+    def attempt(write, *arguments):
+        try:
+            return write(*arguments)
+        except ComError as error:
+            if error.gone or error.code == "timeout":
+                raise
+            return False
+
+    def write_dimension(self, names, column, value):
+        dimension = self.document.call("Parameter", column.target)
+        return bool(dimension) and dimension.call("SetValue3", value, SPECIFIED, texts(names)) == 0
+
+    def write_state(self, names, column, value):
+        feature = self.document.call("FeatureByName", column.target)
+        return bool(feature and feature.call("SetSuppression2", 0 if value == "S" else 1, SPECIFIED, texts(names)))
+
+    def write_one(self, name, column, value):
+        if column.kind == "PRP":
+            manager = self.extension.get("CustomPropertyManager", name)
+            return manager.call("Add3", column.target, TEXT_PROPERTY, value, REPLACE_VALUE) == 0
+        if column.kind == "LIBRARY:MATERIAL":
+            library, _, material = value.rpartition(":")
+            self.document.call("SetMaterialPropertyName2", name, library.strip() or MATERIALS, material.strip())
+            return (self.document.call("GetMaterialPropertyName2", name)[0] or "").casefold() == material.strip().casefold()
+        if column.kind == "COLOR":
+            if not 0 <= value < 1 << 24:
+                return False
+            values = self.extension.call("GetMaterialPropertyValues", SPECIFIED, texts([name]))
+            values[:3] = [(int(value) >> shift & 255) / 255 for shift in (0, 8, 16)]
+            self.extension.call("SetMaterialPropertyValues", Typed("r8[]", values), SPECIFIED, texts([name]))
+            return True
+        item = self.configuration(name)
+        if column.kind == "DESCRIPTION":
+            item.put("Description", value)
+        elif column.kind == "COMMENT":
+            item.put("Comment", value)
+        elif column.kind == "NEVER_EXPAND_IN_BOM":
+            item.put("ChildComponentDisplayInBOM", 1 if value == "Y" else 2)
+        elif column.kind == "PARTNUMBER":
+            source = next((number for number, word in PART_NUMBER.items() if word == value), None)
+            if source is None:
+                item.put("AlternateName", value)
+            item.put("UseAlternateNameInBOM", source is None)
+            item.put("BOMPartNoSource", source or USER_PART_NUMBER)
+        else:
+            return False
+        return True
+
+    def write_components(self, wanted):
+        """A component's state belongs to the configuration shown, so each one is shown in turn."""
+        refused = []
+        before = self.document.get("ConfigurationManager").get("ActiveConfiguration").get("Name")
+        for name, cells in wanted.items():
+            if not self.document.call("ShowConfiguration2", name) and name != before:
+                refused += [(name, column, "rejected") for column, _ in cells]
+                continue
+            present = {}
+            for component in self.document.call("GetComponents", True) or []:
+                plain, _, instance = component.get("Name2").rpartition("-")
+                present[f"{plain}<{instance}>".casefold()] = component
+            for column, value in sorted(cells, key=lambda cell: cell[0].kind == "STATE" and cell[1] == "S"):
+                component = present.get(column.target.casefold())
+
+                def put(component=component, column=column, value=value):
+                    if component is None:
+                        return False
+                    if column.kind == "STATE":
+                        component.call("SetSuppression2", SUPPRESSED if value == "S" else RESOLVED)
+                        return (component.call("GetSuppression2") == SUPPRESSED) == (value == "S")
+                    component.put("ReferencedConfiguration", value)
+                    return component.get("ReferencedConfiguration").casefold() == value.casefold()
+
+                if not self.attempt(put):
+                    refused.append((name, column, "rejected"))
+        self.document.call("ShowConfiguration2", before)
+        return refused
+
+    def parameters(self):
+        """Every parameter a table could hold: [Column], in the order of the model."""
+        local, columns, seen = self.words.local, [], set()
+        until = time.monotonic() + SECONDS_TO_LIST
+
+        def add(kind, target, header=None):
+            column = Column(kind, target, header or (f"{local[kind]}@{target}" if target else local[kind]))
+            if column.key not in seen:
+                seen.add(column.key)
+                columns.append(column)
+
+        manager = self.document.get("FeatureManager")
+        for feature in manager.call("GetFeatures", False) or []:
+            if time.monotonic() > until or len(columns) > MOST_PARAMETERS:
+                break
+            shown = feature.call("GetFirstDisplayDimension")
+            while shown:
+                dimension = shown.call("GetDimension2", 0)
+                if dimension and dimension.get("DrivenState") != DRIVEN:
+                    name = "@".join(dimension.get("FullName").split("@")[:2])
+                    add(DIMENSION, name, name)
+                shown = feature.call("GetNextDisplayDimension", shown)
+            if not NOT_FEATURES.search(feature.call("GetTypeName2")):
+                add("STATE", feature.get("Name"))
+        if self.kind == ASSEMBLY:
+            for name in self.configurations:
+                for label, _, _ in self.components(name).values():
+                    add("CONFIGURATION", label)
+                    add("STATE", label)
+        else:
+            add("LIBRARY:MATERIAL", self.title)
+            add("COLOR", "")
+        for kind in ("DESCRIPTION", "COMMENT", "PARTNUMBER", "NEVER_EXPAND_IN_BOM"):
+            add(kind, "")
+        names = {}
+        for name in self.configurations:
+            for other in self.extension.get("CustomPropertyManager", name).call("GetNames") or []:
+                names.setdefault(other.casefold(), other)
+        for name in names.values():
+            add("PRP", name)
+        return columns
+
+
+def first_columns(columns, values, configurations, kind):
+    """What a new table starts with: whatever differs between configurations, the dimensions of a small
+    model, and the material of a part."""
+
+    def differs(column):
+        cells = {name: values[name, column.key][1] for name in configurations if (name, column.key) in values}
+        if column.kind == "DESCRIPTION" and all(name == cell for name, cell in cells.items()):
+            return False  # SOLIDWORKS describes a configuration by its name until the user does
+        first = next(iter(cells.values()), None)
+        return any(not same(column, first, cell) for cell in cells.values())
+
+    few = sum(column.kind == DIMENSION for column in columns) <= EVERYTHING
+    chosen = [column for column in columns if differs(column) and column.kind not in ("COLOR", "COMMENT")
+              or column.kind == DIMENSION and few or column.kind == "LIBRARY:MATERIAL" and kind == PART]
+    if not any(column.kind == DIMENSION for column in chosen):
+        chosen = [column for column in columns if column.kind == DIMENSION][:EVERYTHING] + chosen
+    return chosen
+
+
+def cell_value(value):
+    """A model's value as it goes into a cell."""
+    return float(format(value, ".12g")) if isinstance(value, float) else value
+
+
+def list_sheet(columns, values, active, words, plain=False):
+    """The sheet that lists the parameters a table can take; `plain` without the formats of a new workbook."""
+    rows = [(1, [(1, words.texts["hint"], xlsx.NOTE)]),
+            (2, [(index, words.texts[name], xlsx.CONFIGURATION) for index, name in enumerate(("add", "parameter", "value"), 1)])]
+    for number, column in enumerate(columns, 3):
+        value = cell_value(values.get((active, column.key), (column, None))[1])
+        rows.append((number, [(1, None, xlsx.MARK), (2, column.header, xlsx.TEXT),
+                              (3, value, xlsx.NUMBER if isinstance(value, float) else xlsx.TEXT)]))
+    if plain:
+        rows = [(number, [(column, value, 0) for column, value, _ in cells]) for number, cells in rows]
+    return xlsx.new_sheet(rows, (12, 46, 30), frozen=(3, 1))
+
+
+def converted_table(data, model, words):
+    """The workbook of a table that was inside the model, with the list of the parameters it could take."""
+    data = xlsx.shown(data)
+    present = {column.key for column in Table(data, words).columns.values()}
+    columns = [column for column in model.parameters() if column.key not in present]
+    values = model.read(columns)
+    active = model.document.get("ConfigurationManager").get("ActiveConfiguration").get("Name")
+    rest = [column for column in columns if column.key not in model.trouble]
+    return xlsx.add_sheet(data, words.texts["parameters"][:31], list_sheet(rest, values, active, words, plain=True), {LIST: (2, 1)})
+
+
+def new_table(model, words):
+    """A workbook for a model that has no table yet."""
+    columns = model.parameters()
+    values = model.read(columns)
+    columns = [column for column in columns if column.key not in model.trouble]
+    chosen = first_columns(columns, values, model.configurations, model.kind)
+    keys = {column.key for column in chosen}
+    active = model.document.get("ConfigurationManager").get("ActiveConfiguration").get("Name")
+    title = xlsx.TITLE
+    rows = [(1, [(1, f"{words.title}{model.title}", title)]),
+            (2, [(1, None, xlsx.HEADER), *((index, column.header, xlsx.HEADER) for index, column in enumerate(chosen, 2))])]
+    for number, name in enumerate(model.configurations, 3):
+        cells = [(1, name, xlsx.CONFIGURATION)]
+        for index, column in enumerate(chosen, 2):
+            value = cell_value(values.get((name, column.key), (column, None))[1])
+            cells.append((index, value, xlsx.NUMBER if column.kind in (DIMENSION, "COLOR") else xlsx.TEXT))
+        rows.append((number, cells))
+    longest = max([len(column.header) for column in chosen], default=8)
+    widths = [max(18, *(min(40, len(name) + 3) for name in model.configurations)),
+              *(30 if column.kind == "LIBRARY:MATERIAL" else 14 if column.kind == "PRP" else 11 for column in chosen)]
+    choices = [(f"{xlsx.reference(3, index)}:{xlsx.reference(500, index)}", ("U", "S"))
+               for index, column in enumerate(chosen, 2) if column.kind == "STATE"]
+    main, others = words.texts["table"][:31], words.texts["parameters"][:31]
+    rest = [column for column in columns if column.key not in keys]
+    sheets = [(main, xlsx.new_sheet(rows, widths, frozen=(3, 2), choices=choices,
+                                    heights={1: 22, 2: min(260, 30 + 6 * longest)})),
+              (others, list_sheet(rest, values, active, words))]
+    return xlsx.new_workbook(sheets, {FAMILY: (main, 2, 1), LIST: (others, 2, 1)})
+
+
+class Excel:
+    """Microsoft Excel for Mac."""
+
+    bundle = "com.microsoft.Excel"
+
+    @classmethod
+    def open(cls, path):
+        if sp.run(["/usr/bin/open", "-b", cls.bundle, path], stderr=sp.DEVNULL).returncode:
+            sp.run(["/usr/bin/open", path], stderr=sp.DEVNULL)
+
+    @staticmethod
+    def running():
+        return not sp.run(["/usr/bin/pgrep", "-x", "Microsoft Excel"], stdout=sp.DEVNULL).returncode
+
+    @staticmethod
+    def has_open(path):
+        """Excel keeps an owner file next to a workbook it has open."""
+        return path.with_name(f"~${path.name}").exists()
+
+    @staticmethod
+    def literal(value):
+        if value is None:
+            return '""'
+        if isinstance(value, (int, float)):
+            return xlsx.plain_number(value)
+        return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    @classmethod
+    def script(cls, name, changes):
+        """Set the cells in the open window; save only when the user had nothing unsaved in it."""
+        book = f"workbook {cls.literal(name)}"
+        lines = ['tell application id "com.microsoft.Excel"', "with timeout of 110 seconds",
+                 f"set wasSaved to saved of {book}"]
+        for change in changes:
+            cell = f"range {cls.literal(xlsx.reference(change.row, change.column))} of worksheet " \
+                   f"{cls.literal(change.sheet)} of {book}"
+            lines.append(f"if not (has formula of {cell}) then set value of {cell} to {cls.literal(change.value)}")
+        return "\n".join([*lines, f"if wasSaved then save {book}", "end timeout", "end tell", ""])
+
+    @classmethod
+    def write(cls, path, changes):
+        """Change the open workbook; False when macOS or Excel does not let us."""
+        try:
+            return sp.run(["/usr/bin/osascript", "-"], input=cls.script(path.name, changes), text=True,
+                          stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=150).returncode == 0
+        except sp.TimeoutExpired:
+            return False
+
+
+class Link:
+    """A model and its workbook."""
+
+    def __init__(self, model, workbook, base=None, left_out=()):
+        self.model, self.workbook = model, Path(workbook)  # Windows path, Mac path
+        self.base = base  # {(configuration, column key): value} when they last agreed; None before that
+        self.left_out = set(left_out)  # configurations whose rows the user removed
+        self.seen = None  # state of the workbook file when last read
+        self.active = False
+        self.sent, self.reported = {}, None
+        self.due, self.pause = 0, 3
+
+    def stamp(self):
+        try:
+            state = self.workbook.stat()
+            return state.st_mtime_ns, state.st_size
+        except OSError:
+            return None
+
+    def stored(self):
+        base = None if self.base is None else [[*cell, value] for cell, value in self.base.items()]
+        return {"model": self.model, "workbook": str(self.workbook), "base": base, "left_out": sorted(self.left_out)}
+
+    @classmethod
+    def restored(cls, item):
+        base = item.get("base")
+        return cls(item["model"], item["workbook"],
+                   None if base is None else {(name, key): value for name, key, value in base}, item.get("left_out", ()))
+
+
+class DesignTables:
+    """The design tables of one SOLIDWORKS session.
+
+    `start_bridge` starts SwBridge; it only runs once a table is wanted. `mac_path` turns a Windows path into
+    a Mac one. `state` is a private folder with the known tables, `requests` the folders where the guest
+    bridge and the launcher leave what the user asked for, `options` returns the user's settings."""
+
+    def __init__(self, start_bridge, mac_path, words, state, requests, options, excel=Excel, session=lambda: True):
+        self.start_bridge, self.mac_path, self.words = start_bridge, mac_path, words
+        self.state, self.requests, self.options, self.excel = state, requests, options, excel
+        self.session = session
+        self.bridge, self.links, self.open_documents = None, {}, None
+        self.unsaved, self.messages = None, []
+        self.documents_due = time.monotonic() + 20  # SOLIDWORKS is still starting
+        for folder in requests:  # of an earlier session
+            for path in folder.glob("*.request") if folder.is_dir() else ():
+                path.unlink(missing_ok=True)
+        try:
+            for item in json.loads((state / "links.json").read_text()):
+                link = Link.restored(item)
+                if link.workbook.is_file():
+                    self.links[link.model.casefold()] = link
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    # ------------------------------------------------------------------ the loop
+
+    def run(self, stopped):
+        try:
+            # SOLIDWORKS does not exit while a reference to it is held: stop once its window has closed.
+            while not stopped.wait(0.5) and self.session():
+                try:
+                    self.step()
+                except ComError as error:
+                    if error.gone:
+                        self.disconnect()
+                        stopped.wait(3)
+                    else:
+                        print(f"Design table: {error}", flush=True)
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, ExpatError, zipfile.BadZipFile) as error:
+                    print(f"Design table: {type(error).__name__}: {error}", flush=True)
+        finally:
+            self.disconnect()
+
+    def disconnect(self):
+        if self.bridge:
+            self.bridge.close()
+        self.bridge, self.open_documents = None, None
+        for link in self.links.values():
+            link.active = False
+
+    @property
+    def application(self):
+        return self.bridge.application
+
+    def step(self):
+        starting = time.monotonic() < self.documents_due and self.open_documents is None
+        if not (self.requested() or self.unsaved or self.links and not starting):
+            return
+        if self.bridge is None:
+            self.bridge = self.start_bridge()
+        if not self.bridge.ready():
+            return
+        wanted = self.take_requests()
+        try:
+            if wanted:
+                self.open_active(wanted)
+            if self.unsaved:
+                self.wait_for_save()
+            if self.links:
+                self.find_documents()
+                for link in list(self.links.values()):
+                    if link.active:
+                        self.follow(link)
+        finally:
+            self.bridge.release()
+
+    def requested(self):
+        return [path for folder in self.requests if folder.is_dir() for path in sorted(folder.glob("*.request"))]
+
+    def take_requests(self):
+        found = []
+        for path in self.requested():
+            try:
+                kind = path.read_text().split()[:1]
+            finally:
+                path.unlink(missing_ok=True)
+            found += kind
+        return found
+
+    def save(self):
+        self.state.mkdir(parents=True, exist_ok=True)
+        write_json(self.state / "links.json", [link.stored() for link in self.links.values()])
+
+    def status(self, link, text):
+        """In the status bar of SOLIDWORKS, and for the launcher's list of tables."""
+        print(f"Design table: {text.splitlines()[0]}", flush=True)
+        self.messages = [item for item in self.messages if item["workbook"] != str(link.workbook)][-40:]
+        self.messages.append({"model": self.mac_path(link.model) and str(self.mac_path(link.model)),
+                              "workbook": str(link.workbook), "text": text, "time": time.time()})
+        self.state.mkdir(parents=True, exist_ok=True)
+        write_json(self.state / "status.json", self.messages)
+        try:
+            self.application.call("Frame").call("SetStatusBarText", text.splitlines()[0])
+        except (ComError, AttributeError):
+            pass
+
+    def ask(self, text, icon=WARNING, buttons=OK):
+        return self.application.call("SendMsgToUser2", text, icon, buttons, timeout=24 * 3600)
+
+    # ------------------------------------------------------------------ Insert and Edit Design Table
+
+    def open_active(self, _):
+        document = self.application.get("ActiveDoc")
+        if not document or document.call("GetType") not in (PART, ASSEMBLY):
+            self.ask(self.words.texts["drawing"], INFORMATION)
+            return
+        path = document.call("GetPathName")
+        if not path:
+            self.ask(self.words.texts["save_first"], INFORMATION)
+            self.unsaved = (document.call("GetTitle"), time.monotonic() + 180)
+            self.application.call("RunCommand", SAVE_COMMAND, "")
+            return
+        self.open_table(document, path)
+
+    def wait_for_save(self):
+        title, until = self.unsaved
+        document = self.application.get("ActiveDoc")
+        path = document.call("GetPathName") if document else ""
+        if path:
+            self.unsaved = None
+            self.open_table(document, path)
+        elif time.monotonic() > until or not document or document.call("GetTitle") != title:
+            self.unsaved = None
+
+    def workbook_path(self, model):
+        """The workbook of this model, whatever language it was made in; otherwise where to make it."""
+        link = self.links.get(model.casefold())
+        if link and link.workbook.is_file():
+            return link.workbook
+        document = self.mac_path(model)
+        if document is None or not document.is_file():
+            raise ValueError(f"no Mac path for {model}")
+        names = [self.words.texts["table"], *(texts_for(language)["table"] for language in TEXTS)]
+        for name in names:
+            path = document.with_name(f"{document.stem} - {name}.xlsx")
+            if path.is_file():
+                return path
+        return document.with_name(f"{document.stem} - {names[0]}.xlsx")
+
+    def open_table(self, document, path):
+        workbook = self.workbook_path(path)
+        link = self.links.get(path.casefold())
+        if link is None or link.workbook != workbook:
+            link = self.links[path.casefold()] = Link(path, workbook)
+        model = Model(document, self.words)
+        if not workbook.is_file():
+            embedded = embedded_workbook(self.mac_path(path))
+            xlsx.write_file(workbook, converted_table(embedded, model, self.words) if embedded
+                            else new_table(model, self.words))
+            link.base = None
+            # A table the model itself holds never knows better than the model.
+            self.reconcile(link, model, prefer="model")
+        else:
+            self.reconcile(link, model, prefer=None)
+        link.active = True
+        self.save()
+        self.excel.open(link.workbook)
+
+    # ------------------------------------------------------------------ following a table
+
+    def find_documents(self):
+        if time.monotonic() < self.documents_due:
+            return
+        self.documents_due = time.monotonic() + 2
+        application = self.application
+        active = application.get("ActiveDoc")
+        now = (application.call("GetDocumentCount"), active.call("GetPathName") if active else "")
+        if now == self.open_documents:
+            return
+        self.open_documents = now
+        for link in self.links.values():
+            document = application.call("GetOpenDocumentByName", link.model)
+            if document and not link.active and link.workbook.is_file():
+                self.reconcile(link, Model(document, self.words), prefer=None)
+                link.active = True
+                self.save()
+            elif not document:
+                link.active = False
+
+    def follow(self, link):
+        stamp = link.stamp()
+        if stamp is None:
+            return  # Excel replaces the file when it saves; a deleted one is simply no longer followed
+        changed = stamp != link.seen
+        if changed:
+            time.sleep(0.3)
+            if link.stamp() != stamp:
+                return  # still being written
+        elif not self.reverse or time.monotonic() < link.due:
+            return
+        document = self.application.call("GetOpenDocumentByName", link.model)
+        if not document:
+            link.active = False
+            return
+        started = time.monotonic()
+        model = Model(document, self.words)
+        if changed:
+            link.sent.clear()
+        self.exchange(link, model, apply=changed)
+        # Reading costs SOLIDWORKS time: a large table is read less often.
+        link.pause = min(30, max(2, 12 * (time.monotonic() - started)))
+        link.due = time.monotonic() + link.pause
+
+    @property
+    def reverse(self):
+        return self.options().get("update_table", True) is not False
+
+    def reconcile(self, link, model, prefer):
+        """Bring both sides together when a table is opened."""
+        link.sent.clear()
+        table, cells, _ = self.compare(link, model)
+        values = model.read(table.columns.values())
+        to_model, _ = merge(cells, values, link.base or {}, model.configurations, True)
+        missing = [name for name in table.rows if name not in model.configurations]
+        if prefer is None and link.base is None and (to_model or missing):
+            count = len(to_model) + len(missing)
+            answer = self.ask(self.words.texts["choose"].format(count=count), QUESTION, YES_NO)
+            prefer = "table" if answer == HIT_YES else "model"
+        elif prefer is None and to_model:
+            answer = self.ask(self.words.texts["choose"].format(count=len(to_model)), QUESTION, YES_NO)
+            prefer = "table" if answer == HIT_YES else "model"
+        if prefer == "model":
+            # As if the table had never been touched: everything that differs now comes from the model.
+            link.base = {cell: value for cell, (_, value) in cells.items()}
+        elif link.base is None:
+            link.base = {}
+        self.exchange(link, model, apply=prefer != "model", fill=True)
+
+    def compare(self, link, model):
+        """(table, {cell: (column, value)}, [(configuration, column, reason)] for cells that make no sense)."""
+        link.seen = link.stamp()
+        table = Table(link.workbook.read_bytes(), self.words)
+        cells, problems = {}, []
+        for name in table.rows:
+            for number, column in table.columns.items():
+                try:
+                    cells[name, column.key] = (column, interpret(column, table.raw(name, number), self.words))
+                except ValueError as error:
+                    problems.append((name, column, str(error)))
+        return table, cells, problems
+
+    def exchange(self, link, model, apply, fill=False):
+        """One round in both directions; `apply` sends the table to the model, `fill` forces the way back."""
+        table, cells, problems = self.compare(link, model)
+        known = {cell[0] for cell in link.base or {}}
+        columns = list(table.columns.values())
+        values = model.read(columns)
+        reverse = self.reverse or fill
+        count = 0
+        if apply:
+            count = self.apply(link, model, table, cells, values, known, problems, reverse)
+            if count:
+                values = model.read(columns)
+                model.configurations = model.document.call("GetConfigurationNames") or []
+            problems += [("", column, model.trouble[column.key]) for column in columns if column.key in model.trouble]
+        _, to_table = merge(cells, values, link.base or {}, model.configurations, reverse)
+        outgoing = self.outgoing(link, model, table, values, to_table, known, reverse)
+        agreed = {cell: value for cell, (column, value) in cells.items()
+                  if cell in values and same(column, value, values[cell][1])}
+        before = dict(link.base or {})
+        link.base = {cell: value for cell, value in before.items()
+                     if cell[0] in table.rows or cell[0] in model.configurations} | agreed
+        if count:
+            self.status(link, self.words.texts["applied"].format(count=count))
+        if outgoing:
+            self.send(link, table, outgoing)
+        if apply:
+            self.report(link, problems)
+        if link.base != before:
+            self.save()
+
+    def apply(self, link, model, table, cells, values, known, problems, reverse):
+        """The table's changes, as one step of Undo. Returns how many there were."""
+        fresh = [name for name in table.rows if name not in model.configurations and not (reverse and name in known)]
+        to_model, _ = merge(cells, values, link.base or {}, model.configurations, reverse)
+        # A property written as an expression, such as "SW-Mass@...", already is what the cell says.
+        changes = {cell: (cells[cell][0], value) for cell, value in to_model.items()
+                   if model.expressions.get(cell) != value}
+        if not (fresh or changes):
+            return 0
+        kinds = {column.kind: number for number, column in table.columns.items()}
+        try:
+            model.extension.call("StartRecordingUndoObject")
+            recording = True
+        except ComError:
+            recording = False
+        try:
+            for name in fresh:
+                parent, description = (as_text(table.raw(name, kinds[kind])) if kind in kinds else ""
+                                       for kind in ("PARENT", "DESCRIPTION"))
+                if not model.attempt(model.add, name, parent, description or name):
+                    problems.append((name, Column("", "", ""), "rejected"))
+                    continue
+                for number, column in table.columns.items():
+                    cell = (name, column.key)
+                    if cell not in cells or column.kind == "PARENT" or column.key in model.trouble:
+                        continue
+                    if column.kind == "STATE" or as_text(table.raw(name, number)):
+                        changes[cell] = cells[cell]
+                    else:  # left blank: the new configuration fills it in
+                        link.base = (link.base or {}) | {cell: cells[cell][1]}
+            problems += model.write(changes)
+            model.document.call("EditRebuild3")
+        finally:
+            if recording:
+                try:
+                    model.extension.call("FinishRecordingUndoObject2", self.words.texts["undo"], False)
+                except ComError as error:
+                    if error.gone:
+                        raise
+        return len(fresh) + len(changes)
+
+    def outgoing(self, link, model, table, values, to_table, known, reverse):
+        """The cells to set in the workbook."""
+        numbers = {column.key: number for number, column in table.columns.items()}
+        sheet, changes = table.sheet.name, []
+
+        def put(row, number, value):
+            changes.append(Change(sheet, row, number, cell_value(value)))
+
+        for (name, key), value in to_table.items():
+            if reverse and not table.fixed(name, numbers[key]):
+                put(table.rows[name], numbers[key], value)
+        rows = dict(table.rows)
+        if reverse and link.base is not None:
+            gone = [name for name in table.rows if name in known and name not in model.configurations]
+            new = [name for name in model.configurations if name not in table.rows and name not in link.left_out]
+            removed = {name for name in new if name in known}
+            link.left_out = (link.left_out | removed) & set(model.configurations) - set(table.rows)
+            new = [name for name in new if name not in removed]
+            if len(gone) == len(new) == 1:  # renamed
+                rows[new[0]] = table.rows[gone[0]]
+                put(rows[new[0]], table.first, new[0])
+                gone = new = []
+            for name in gone:
+                for row, column in sorted(table.sheet.cells):
+                    if row == table.rows[name] and (row, column) not in table.sheet.formulas:
+                        put(row, column, None)
+            for offset, name in enumerate(new):
+                rows[name] = table.next_row() + offset
+                put(rows[name], table.first, name)
+                for key, number in numbers.items():
+                    if (name, key) in values:
+                        put(rows[name], number, values[name, key][1])
+        number = table.next_column()
+        present = set(numbers)
+        for header, mark in table.wanted():
+            column = parse_header(header, self.words)
+            if column and column.key not in present:
+                found = model.read([column])
+                if column.key not in model.trouble:
+                    present.add(column.key)
+                    put(table.header_row, number, header)
+                    for name, row in rows.items():
+                        if (name, column.key) in found:
+                            put(row, number, found[name, column.key][1])
+                    number += 1
+            changes.append(mark)
+        return [change for change in changes if link.sent.get(change[:3], self) != change.value]
+
+    def send(self, link, table, changes):
+        if self.excel.has_open(link.workbook) and self.excel.running():
+            done = self.excel.write(link.workbook, changes)
+        else:
+            new_column = table.next_column()
+            for change in changes:
+                table.book.sheet(change.sheet).set(change.row, change.column, change.value, beside=change.column >= new_column)
+            xlsx.write_file(link.workbook, table.book.data())
+            done = True
+        # What was sent and not yet saved in Excel must not be sent again, refused or not.
+        link.sent.update({change[:3]: change.value for change in changes})
+        self.status(link, self.words.texts["updated"].format(count=len(changes)) if done else self.words.texts["locked"])
+
+    def report(self, link, problems):
+        """Tell the user which cells did not reach the model, once for the same cells."""
+        key = sorted({(name, column.header, reason) for name, column, reason in problems})
+        if key and key != link.reported:
+            lines = [" · ".join(part for part in (name, header, self.words.texts[reason]) if part) for name, header, reason in key]
+            text = "\n".join([self.words.texts["problems"], "", *lines[:15], *(["…"] if len(lines) > 15 else [])])
+            self.status(link, text)
+            self.ask(text)
+        link.reported = key
+
+
+def mac_path(prefix):
+    """A function that finds the Mac file of a Windows path, through the drives of this prefix."""
+
+    def convert(path):
+        match = re.match(r"([A-Za-z]):[\\/](.*)", path or "")
+        if not match:
+            return None
+        try:
+            base = (prefix / f"dosdevices/{match[1].lower()}:").resolve(strict=True)
+        except OSError:
+            return None
+        return base.joinpath(*(part for part in re.split(r"[\\/]", match[2]) if part))
+
+    return convert
+
+
+def serve(wine, guest, env, prefix, words, state, requests, options, session=lambda: True):
+    """Follow design tables in a thread while `session()` holds; returns the function that ends it."""
+
+    def start_bridge():
+        return Bridge([str(wine), guest], env, prefix / "drive_c")
+
+    tables = DesignTables(start_bridge, mac_path(prefix), words, state, requests, options, session=session)
+    stopped = Event()
+    worker = Thread(target=tables.run, args=(stopped,), daemon=True, name="design tables")
+    worker.start()
+
+    def stop():
+        stopped.set()
+        worker.join(30)
+
+    return stop
+
+
+def settings(path):
+    """Reads "design_tables" of the launcher's configuration again whenever the file changes."""
+    last, value = None, {}
+
+    def read():
+        nonlocal last, value
+        try:
+            stamp = path.stat().st_mtime_ns
+            if stamp != last:
+                found = json.loads(path.read_text()).get("design_tables")
+                last, value = stamp, found if isinstance(found, dict) else {}
+        except (OSError, ValueError, AttributeError):
+            pass
+        return value
+
+    return read

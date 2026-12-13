@@ -1,42 +1,99 @@
 import AppKit
 import SwiftUI
 
-private let accent = Color(red: 0.86, green: 0.11, blue: 0.16)
-private let accentDeep = Color(red: 0.55, green: 0.04, blue: 0.10)
+let accent = Color(red: 0.86, green: 0.11, blue: 0.16)
+let accentDeep = Color(red: 0.55, green: 0.04, blue: 0.10)
+
+struct Tag: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(.white.opacity(0.09)))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
+    }
+}
+
+struct Card<Content: View>: View {
+    let title: String
+    let symbol: String
+    var badge: String?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label(title, systemImage: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                if let badge { Tag(badge) }
+            }
+            content
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.06)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.09)))
+    }
+}
+
+enum Page: String, CaseIterable {
+    case recent, tables, programs, settings
+    var symbol: String {
+        switch self { case .recent: "clock"; case .tables: "tablecells"; case .programs: "shippingbox"; case .settings: "gearshape" }
+    }
+}
 
 struct LauncherView: View {
+    static let size = NSSize(width: 1080, height: 680), smallest = NSSize(width: 940, height: 600)
+
     @ObservedObject var engine: Engine
+    let openDocument: () -> Void
+    @AppStorage("page") private var page = Page.recent
     @State private var showSetup = false
     @State private var showActivity = false
+    @State private var showReport = false
     @State private var confirmUpdate = false
-    @State private var confirmReport = false
+    @State private var dropping = false
     @StateObject private var updates = LauncherUpdates()
-
 
     var body: some View {
         HStack(spacing: 0) {
             hero
-                .frame(width: 340)
-            settings
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(width: 320)
+            VStack(spacing: 14) {
+                tabs
+                switch page {
+                case .recent: RecentView(engine: engine, choose: openDocument)
+                case .tables: TablesView(engine: engine)
+                case .programs: ProgramsView(engine: engine, manager: engine.manager)
+                case .settings: ScrollView { settings.padding(.bottom, 20) }.scrollIndicators(.never)
+                }
+            }
+            .padding(.top, 16)
+            .padding(.bottom, page == .recent ? 18 : 0)
+            .padding(.trailing, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .frame(width: 860, height: 540)
+        .frame(minWidth: Self.smallest.width, maxWidth: .infinity, minHeight: Self.smallest.height, maxHeight: .infinity)
         .background(background)
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(accent, lineWidth: 3).padding(4).allowsHitTesting(false)
+            }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $dropping, perform: drop)
         .preferredColorScheme(.dark)
         .environment(\.locale, Locale(identifier: engine.language.rawValue))
         .sheet(isPresented: $showSetup) { SetupView(engine: engine, isPresented: $showSetup) }
         .sheet(isPresented: $showActivity) { ActivityView(engine: engine) }
+        .sheet(isPresented: $showReport) { ReportView(engine: engine) }
         .onAppear { if engine.state == .setup { showSetup = true } }
         .task { await updates.schedule(engine: engine) }
-        .confirmationDialog(engine.t(.reportIssue), isPresented: $confirmReport) {
-            Button(engine.t(.openGitHub)) {
-                let report = LauncherReport.issue(version: Engine.version,
-                                                  os: ProcessInfo.processInfo.operatingSystemVersion,
-                                                  exitStatus: engine.lastExitStatus)
-                NSWorkspace.shared.open(report)
-            }
-            Button(engine.t(.cancel), role: .cancel) {}
-        } message: { Text(engine.t(.reportNote)) }
         .confirmationDialog(engine.t(.installUpdate), isPresented: $confirmUpdate) {
             Button(engine.t(.installUpdate)) { Task { await updates.install(engine: engine) } }
             Button(engine.t(.cancel), role: .cancel) {}
@@ -48,6 +105,52 @@ struct LauncherView: View {
                                     set: { if !$0 { engine.alert = nil; engine.notice = nil } })) {
             Button(engine.t(.ok)) { engine.alert = nil; engine.notice = nil }
         } message: { Text(engine.alert ?? engine.notice ?? "") }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 4) {
+            ForEach(Page.allCases, id: \.self) { item in
+                Button { page = item } label: {
+                    Label(title(item), systemImage: item.symbol)
+                        .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                        .padding(.horizontal, 14).frame(height: 30)
+                        .foregroundStyle(page == item ? .white : .secondary)
+                        .background(Capsule().fill(page == item ? Color.white.opacity(0.14) : .clear))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(page == item ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(Capsule().fill(.white.opacity(0.06)))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.09)))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func title(_ page: Page) -> String {
+        switch page {
+        case .recent: engine.t(.tabRecent)
+        case .tables: engine.t(.tabTables)
+        case .programs: engine.t(.tabPrograms)
+        case .settings: engine.t(.settings)
+        }
+    }
+
+    private func drop(_ items: [NSItemProvider]) -> Bool {
+        let items = items.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !items.isEmpty else { return false }
+        Task { @MainActor in
+            var urls: [URL] = []
+            for item in items {
+                let url = await withCheckedContinuation { result in
+                    _ = item.loadObject(ofClass: URL.self) { url, _ in result.resume(returning: url) }
+                }
+                if let url, documentExtensions.contains(url.pathExtension.lowercased()) { urls.append(url) }
+            }
+            if !urls.isEmpty { engine.open(urls) }
+        }
+        return true
     }
 
     private var background: some View {
@@ -70,16 +173,16 @@ struct LauncherView: View {
                 .resizable()
                 .frame(width: 112, height: 112)
                 .shadow(color: accent.opacity(0.55), radius: 26, y: 8)
-            Text("SOLIDWORKS 2025")
-                .font(.system(size: 30, weight: .bold, design: .rounded))
+            Text(verbatim: engine.productName)
+                .font(.system(size: 29, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.8)
                 .padding(.top, 18)
             Text(engine.t(.subtitle))
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.secondary)
             HStack(spacing: 6) {
-                chip("v\(Engine.version)")
-                chip("Metal")
-                chip("ARM64 · FEX")
+                Tag("v\(Engine.version)")
+                Tag("Metal")
+                Tag("ARM64 · FEX")
             }
             .padding(.top, 12)
             Spacer()
@@ -102,14 +205,6 @@ struct LauncherView: View {
         .padding(.horizontal, 32)
     }
 
-    private func chip(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(Capsule().fill(.white.opacity(0.09)))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.12)))
-    }
-
     private func footer(labels: Bool) -> some View {
         HStack(spacing: labels ? 14 : 18) {
             footerButton(engine.t(.openLogs), symbol: "doc.text.magnifyingglass", label: labels) {
@@ -126,7 +221,7 @@ struct LauncherView: View {
                 Button(engine.t(.releaseNotes)) { NSWorkspace.shared.open(Engine.releaseURL) }
                 Divider()
                 Button(engine.t(.activity)) { showActivity = true }
-                Button(engine.t(.reportIssue)) { confirmReport = true }
+                Button(engine.t(.reportIssue)) { showReport = true }
             } label: {
                 if labels {
                     Label(engine.t(.launcherTools), systemImage: updates.release == nil ? "sparkles" : "arrow.down.circle.fill")
@@ -141,7 +236,7 @@ struct LauncherView: View {
             .foregroundStyle(.secondary)
             .help(engine.t(.launcherTools))
             if engine.state != .setup && !engine.isBusy {
-                footerButton(engine.t(.settings), symbol: "folder.badge.gearshape", label: labels) { showSetup = true }
+                footerButton(engine.t(.prefix), symbol: "folder.badge.gearshape", label: false) { showSetup = true }
             }
         }
         .fixedSize()
@@ -193,7 +288,10 @@ struct LauncherView: View {
         case .setup:
             statusLine(color: .orange, text: engine.t(.setupNeeded), detail: nil)
         case .failed(let message):
-            statusLine(color: .red, text: engine.t(.errorTitle), detail: message)
+            VStack(alignment: .leading, spacing: 8) {
+                statusLine(color: .red, text: engine.t(.errorTitle), detail: message)
+                Button(engine.t(.reportIssue)) { showReport = true }.controlSize(.small)
+            }
         }
     }
 
@@ -235,7 +333,7 @@ struct LauncherView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(engine.installingUpdate || { if case .starting = engine.state { return true } else { return false } }())
+        .disabled(engine.blocked || { if case .starting = engine.state { return true } else { return false } }())
         .opacity({ if case .starting = engine.state { return 0.55 } else { return 1 } }())
         .keyboardShortcut(.defaultAction)
     }
@@ -244,8 +342,7 @@ struct LauncherView: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Spacer().frame(height: 34)
-            card(title: engine.t(.graphics), symbol: "cube.transparent") {
+            Card(title: engine.t(.graphics), symbol: "cube.transparent") {
                 Picker("", selection: $engine.graphics) {
                     ForEach(GraphicsPreset.allCases) { Text(engine.t($0.title)).tag($0) }
                 }
@@ -254,8 +351,25 @@ struct LauncherView: View {
                 Text(engine.t(engine.graphics.note))
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Toggle(isOn: $engine.smoothView) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(engine.t(.smoothView)).font(.system(size: 13, weight: .medium))
+                        Text(engine.t(.smoothViewNote)).font(.system(size: 12)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .disabled(engine.graphics == .compatible)
             }
-            card(title: engine.t(.swLanguage), symbol: "character.bubble") {
+            Card(title: engine.t(.units), symbol: "ruler") {
+                Picker("", selection: $engine.newUnits) {
+                    ForEach(NewUnits.allCases) { Text(engine.t($0.title)).tag($0) }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 320, alignment: .leading)
+                Text(engine.t(.unitsNote)).font(.system(size: 12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Card(title: engine.t(.swLanguage), symbol: "character.bubble") {
                 Picker("", selection: $engine.swLanguage) {
                     Text(engine.t(.swLanguageAutomatic)).tag("auto")
                     ForEach(engine.swLanguageOptions, id: \.self) { Text(swLanguageNames[$0] ?? $0).tag($0) }
@@ -264,7 +378,7 @@ struct LauncherView: View {
                 .frame(maxWidth: 260, alignment: .leading)
                 Text(engine.t(.languageUsage)).font(.system(size: 12)).foregroundStyle(.secondary)
             }
-            card(title: engine.t(.interfaceLanguage), symbol: "globe") {
+            Card(title: engine.t(.interfaceLanguage), symbol: "globe") {
                 Picker("", selection: $engine.languageChoice) {
                     Text(engine.t(.systemLanguage) + " · " + UILanguage.system.nativeName).tag("system")
                     ForEach(UILanguage.allCases) { Text($0.nativeName).tag($0.rawValue) }
@@ -272,7 +386,7 @@ struct LauncherView: View {
                 .labelsHidden()
                 .frame(maxWidth: 260, alignment: .leading)
             }
-            card(title: engine.t(.finder), symbol: "folder") {
+            Card(title: engine.t(.finder), symbol: "folder") {
                 HStack(spacing: 8) {
                     Image(systemName: engine.finderReady ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(engine.finderReady ? .green : .orange)
@@ -288,24 +402,7 @@ struct LauncherView: View {
                 }
                 .foregroundStyle(.secondary)
             }
-            Spacer()
         }
-        .padding(.trailing, 28)
-        .padding(.leading, 6)
-    }
-
-    private func card<Content: View>(title: String, symbol: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-            content()
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.06)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.09)))
     }
 }
 

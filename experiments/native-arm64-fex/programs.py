@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""The program manager of the Mac launcher: installed versions, new installations, moving files.
+
+    programs.py scan PREFIX...
+    programs.py install --config CONFIG.json --release DIR --cache DIR --prefix NEW --installer SETUP.exe [--from PREFIX]
+    programs.py toolbox --config CONFIG.json --release DIR --cache DIR --prefix PREFIX KIT
+    programs.py move --config CONFIG.json SOURCE FOLDER [--name NAME]
+    programs.py recover --config CONFIG.json
+
+Every command prints one JSON object per line; the last one holds "finished" or "error". Nothing is
+downloaded: `install` runs an installer the user got from SOLIDWORKS, in a prefix of its own, and `toolbox`
+unpacks the Toolbox models of such an installation kit."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import errno
+import fcntl
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import struct
+import subprocess as sp
+import sys
+import tempfile
+import time
+import unicodedata
+import zipfile
+
+from launcher_runtime import write_json
+from product import EXECUTABLE, Product, YEARS
+from windows_image import Image
+
+VERSION_RESOURCE = 16
+MOVING = "moving"
+INSTALL_SPACE = 25 << 30  # the installer's files and the installation
+# Wine's settings in the prefix the port is tested with: sharp text and lines on Retina displays, and no
+# Windows dialog offering Wine's own .NET and browser while the prefix is made.
+NEW_PREFIX = (
+    "[HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver]", '"RetinaMode"="y"', "",
+    "[HKEY_CURRENT_USER\\Control Panel\\Desktop]", '"LogPixels"=dword:000000c0', "",
+    "[HKEY_CURRENT_USER\\Software\\Wine\\Fonts]", '"LogPixels"=dword:000000c0', "",
+)
+TOOLBOX_DATA = r"C:\SOLIDWORKS Data"
+TOOLBOX_INDEX = "ToolboxFiles.index"
+# The add-in of the Toolbox tree in the Design Library, as "Start Up" in Tools > Add-Ins records it.
+TOOLBOX_START = (r"[HKEY_CURRENT_USER\Software\SolidWorks\Startup\Applications\SOLIDWORKS Toolbox Browser]",
+                 '@="{ED783340-D5DB-11d4-BD5A-00C04F019809}"', "")
+
+
+class Problem(Exception):
+    """A refusal the launcher has a translated text for: `code`, with what it is about."""
+
+    def __init__(self, code, detail=""):
+        super().__init__(detail or code)
+        self.code, self.detail = code, detail
+
+
+def tell(**message):
+    print(json.dumps(message), flush=True)
+
+
+# Installed versions
+
+def file_version(path):
+    """(major, minor, build, revision) of a Windows module."""
+    with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+        for _, offset, size in Image(data).resource(VERSION_RESOURCE):
+            block = data[offset:offset + size]
+            fixed = block.find(struct.pack("<I", 0xFEEF04BD))
+            if fixed >= 0:
+                high, low = struct.unpack_from("<II", block, fixed + 8)
+                return high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF
+    return None
+
+
+def release_year(version):
+    """SOLIDWORKS 2025 is version 33 of the program."""
+    return version[0] + 1992 if version and version[0] + 1992 in YEARS else None
+
+
+def installed(prefix):
+    """The SOLIDWORKS versions in a prefix, newest first."""
+    programs = Path(prefix) / "drive_c/Program Files"
+    found = {}
+    for pattern in (EXECUTABLE, "*/" + EXECUTABLE, "*/*/" + EXECUTABLE):
+        for path in programs.glob(pattern):
+            try:
+                version = file_version(path)
+            except (OSError, ValueError, struct.error):
+                continue
+            year = release_year(version)
+            if year:
+                found[path] = {"year": year, "version": ".".join(map(str, version[:2])),
+                               "program": path.relative_to(prefix).as_posix()}
+    return sorted(found.values(), key=lambda item: (-item["year"], item["program"]))
+
+
+# Locks
+
+def entries(config):
+    """The configurations of all installed programs: the main one and `programs`."""
+    return [config, *(item for item in config.get("programs", []) if isinstance(item, dict))]
+
+
+def lock_path(entry):
+    return Path(entry["lock"]).expanduser() if entry.get("lock") else Path(entry["prefix"]) / ".swv3-fex.lock"
+
+
+def idle_lock(path):
+    """Hold a prefix's launch lock (launch.py), so that nothing starts in it."""
+    try:
+        file = os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "w")
+    except FileNotFoundError:
+        return None  # its folder is gone: nothing can run there
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        file.close()
+        raise Problem("busy") from None
+    return file
+
+
+# Moving
+
+def inside(path, folder):
+    return path == folder or folder in path.parents
+
+
+def rewritten(value, source, target):
+    """The configuration with every path in `source` led to `target`."""
+    if isinstance(value, dict):
+        return {key: rewritten(item, source, target) for key, item in value.items()}
+    if isinstance(value, list):
+        return [rewritten(item, source, target) for item in value]
+    if isinstance(value, str) and value.startswith("/"):
+        for path in Path(value), Path(os.path.realpath(value)):
+            if inside(path, source):
+                return str(target / path.relative_to(source))
+    return value
+
+
+def walk(root):
+    """Every item in a folder: (relative path, lstat)."""
+    stack = [root]
+    while stack:
+        with os.scandir(stack.pop()) as items:
+            for item in items:
+                state = item.stat(follow_symlinks=False)
+                yield os.path.relpath(item.path, root), state
+                if stat.S_ISDIR(state.st_mode):
+                    stack.append(item.path)
+
+
+def contents(path):
+    """SHA-256 of a file as it is on the disk, not in the cache the copy has just filled."""
+    with open(path, "rb", buffering=0) as file:
+        fcntl.fcntl(file, fcntl.F_NOCACHE, 1)
+        return hashlib.file_digest(file, "sha256").digest()
+
+
+def described(root):
+    """What has to be the same in a copy. Finder's .DS_Store files may change at any time, and an HFS+
+    disk spells accented names its own way."""
+    items = {}
+    for name, state in walk(root):
+        if os.path.basename(name) == ".DS_Store":
+            continue
+        name = unicodedata.normalize("NFC", name)
+        kind = stat.S_IFMT(state.st_mode)
+        if kind == stat.S_IFLNK:
+            items[name] = (kind, os.readlink(os.path.join(root, name)))
+        elif kind == stat.S_IFREG:
+            items[name] = (kind, stat.S_IMODE(state.st_mode), state.st_size)
+        elif kind == stat.S_IFDIR:
+            items[name] = (kind, stat.S_IMODE(state.st_mode))
+        # A socket or a pipe has no content: ditto leaves it out and Wine makes it again.
+    return items
+
+
+def verify(source, target):
+    """Compare a finished copy with its source, file by file."""
+    items = described(source)
+    if items != described(target):
+        raise Problem("verify")
+    files = [name for name, item in items.items() if item[0] == stat.S_IFREG]
+    total, done, told = sum(items[name][2] for name in files), 0, 0.0
+
+    def equal(name):
+        return name, contents(os.path.join(source, name)) == contents(os.path.join(target, name))
+
+    with ThreadPoolExecutor(4) as pool:
+        for name, same in pool.map(equal, files):
+            if not same:
+                raise Problem("verify", name)
+            done += items[name][2]
+            if time.monotonic() - told > 0.25:
+                told = time.monotonic()
+                tell(stage="verify", bytes=done, total=total)
+
+
+def copy(source, target):
+    """ditto keeps links, permissions, extended attributes and signatures."""
+    total = sum(state.st_size for _, state in walk(source) if stat.S_ISREG(state.st_mode))
+    done, told = 0, 0.0
+    with sp.Popen(["/usr/bin/ditto", "-V", source, target], stdout=sp.DEVNULL, stderr=sp.PIPE,
+                  text=True, errors="replace") as process:
+        try:
+            for line in process.stderr:
+                size = re.search(r"(\d+) bytes", line)
+                done += int(size[1]) if size else 0
+                if time.monotonic() - told > 0.25:
+                    told = time.monotonic()
+                    tell(stage="copy", bytes=min(done, total), total=total)
+        except BaseException:
+            process.kill()
+            raise
+    if process.returncode:
+        raise Problem("copy")
+
+
+def relink(root, source, target):
+    """Lead the absolute links that pointed into the moved folder to its new place."""
+    changed = []
+    for name, state in walk(root):
+        if stat.S_ISLNK(state.st_mode):
+            path = Path(root) / name
+            link = Path(os.readlink(path))
+            if link.is_absolute() and inside(link, source):
+                path.unlink()
+                path.symlink_to(target / link.relative_to(source))
+                changed.append(path)
+    return changed
+
+
+def check_destination(source, folder, target):
+    if not source.exists():
+        raise Problem("missing", str(source))
+    if not folder.is_dir():
+        raise Problem("missing", str(folder))
+    if target.exists() or target.is_symlink():
+        raise Problem("exists", str(target))
+    if inside(folder, source):
+        raise Problem("inside", str(folder))
+    synced = Path.home() / "Library/Mobile Documents", Path.home() / "Library/CloudStorage"
+    if inside(folder, Path("/Applications")) or any(inside(folder, place) for place in synced):
+        raise Problem("place", str(folder))  # launch.py refuses one, iCloud would take files away
+    try:
+        # What a prefix needs of its disk: links, permissions, and names that differ only in their script.
+        with tempfile.TemporaryDirectory(prefix=".solidworks-check-", dir=folder) as temp:
+            probe = Path(temp) / "probe"
+            probe.write_bytes(b"")
+            probe.chmod(0o700)
+            (Path(temp) / "link").symlink_to("probe")
+            (Path(temp) / "hard").hardlink_to(probe)
+            private = stat.S_IMODE(probe.stat().st_mode) == 0o700
+    except OSError as error:
+        raise Problem("disk" if error.errno in (errno.ENOTSUP, errno.EPERM, errno.EINVAL) else "write",
+                      str(folder)) from None
+    if not private:
+        raise Problem("disk", str(folder))
+    if source.stat().st_dev != folder.stat().st_dev:
+        needed = sum(state.st_blocks * 512 for _, state in walk(source))
+        if shutil.disk_usage(folder).free < needed + (1 << 30):
+            raise Problem("space", str(needed + (1 << 30)))
+
+
+def move(config_path, source, folder, name=None):
+    """Move a folder of the installation and lead the launcher's configuration to it.
+
+    On the same disk it is renamed. To another disk it is copied and compared, and the old folder goes
+    only after the configuration names the new one; until then everything works from the old place."""
+    source, folder = Path(source).resolve(strict=True), Path(folder).resolve(strict=True)
+    target = folder / (name or source.name)
+    with ExitStack() as stack:
+        config = json.loads(config_path.read_text())
+        # The lock may lie in the folder that moves, so it is held through its file, not its name.
+        for path in {lock_path(entry) for entry in entries(config) if entry.get("prefix")}:
+            held = idle_lock(path)
+            if held:
+                stack.enter_context(held)
+        check_destination(source, folder, target)
+        changed = rewritten(config, source, target)
+        record = {"from": str(source), "to": str(target)}
+        write_json(config_path, config | {MOVING: record})
+        try:
+            if source.stat().st_dev == folder.stat().st_dev:
+                source.rename(target)
+                relink(target, source, target)
+            else:
+                partial = folder / f".{target.name}.partial"
+                if partial.exists():
+                    shutil.rmtree(partial)  # of a move that was cut off
+                try:
+                    copy(source, partial)
+                    verify(source, partial)
+                    relink(partial, source, target)
+                    partial.rename(target)
+                except BaseException:
+                    shutil.rmtree(partial, ignore_errors=True)
+                    raise
+            write_json(config_path, changed)
+        except BaseException:
+            if source.exists():
+                shutil.rmtree(target, ignore_errors=True)  # the copy: there was nothing at that place
+            elif target.exists():
+                target.rename(source)
+                relink(source, target, source)
+            write_json(config_path, config)
+            raise
+        if source.exists():
+            tell(stage="clean")
+            try:
+                shutil.rmtree(source, ignore_errors=True)
+            except KeyboardInterrupt:
+                pass  # the move is complete; what is left of the old folder is reported
+    left = str(source) if source.exists() else None
+    tell(finished=True, path=str(target), left=left)
+
+
+def recover(config_path):
+    """Finish a move that was interrupted between the folder and the configuration."""
+    config = json.loads(config_path.read_text())
+    record = config.pop(MOVING, None)
+    if record:
+        source, target = Path(record["from"]), Path(record["to"])
+        if target.exists() and not source.exists():
+            relink(target, source, target)
+            config = rewritten(config, source, target)
+        else:
+            shutil.rmtree(target.with_name(f".{target.name}.partial"), ignore_errors=True)
+        write_json(config_path, config)
+    tell(finished=True)
+
+
+# Installing
+
+def copy_setup(source, target):
+    """An installed setup with its Windows components (.NET, Visual C++, fonts) for another version.
+
+    On the same APFS disk the copy shares its blocks with the original and takes no space."""
+    try:
+        if sp.run(["/bin/cp", "-c", "-R", "-p", source, target], stderr=sp.DEVNULL).returncode:
+            shutil.rmtree(target, ignore_errors=True)
+            copy(source, target)
+    except BaseException:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    relink(target, source, target)
+    for drive in (target / "dosdevices").iterdir():
+        if drive.name != "c:":
+            drive.unlink()
+    for name in (".swv3-fex-session.json", ".swv3-fex.lock"):
+        (target / name).unlink(missing_ok=True)
+
+
+class Wine:
+    """The Wine tree of the release, checked as for a session, in a prefix."""
+
+    def __init__(self, cfg, release, cache, prefix):
+        from launch import release_runtime
+
+        runtime = Path(cfg["runtime_app"]).expanduser().resolve(strict=True) / "Contents"
+        self.wine, _, _ = release_runtime(release, runtime, cache)
+        self.server = self.wine.with_name("wineserver")
+        self.env = {key: value for key, value in os.environ.items()
+                    if not key.startswith(("WINE", "FEX", "DYLD_", "CADNATIVEUI_", "CADMETALGL_", "COR_", "CORECLR_"))}
+        self.env.update(WINEPREFIX=str(prefix), WINESERVER=str(self.server), WINEDEBUG="-all,err+all",
+                        CADNATIVEUI_SW_COMPAT="1", CADNATIVEUI_MAC_COMMIT="1")
+
+    def run(self, *command, **options):
+        return sp.run([self.wine, *command], env=self.env, cwd=self.env["WINEPREFIX"], stdout=sys.stderr,
+                      stderr=sys.stderr, **options)
+
+    def wait(self, timeout=None):
+        sp.run([self.server, "-w"], env=self.env, check=True, timeout=timeout)
+
+    def stop(self):
+        sp.run([self.server, "-k"], env=self.env, stderr=sp.DEVNULL)
+
+    def import_registry(self, lines):
+        with tempfile.NamedTemporaryFile("w", suffix=".reg", prefix=".setup-", encoding="ascii", newline="\r\n",
+                                         dir=Path(self.env["WINEPREFIX"]) / "drive_c") as file:
+            file.write("\n".join(("REGEDIT4", "", *lines, "")))
+            file.flush()
+            self.run("reg", "import", "C:\\" + Path(file.name).name, check=True)
+        self.wait(300)
+
+
+def owner(cfg, prefix):
+    """The configuration of the program in a prefix."""
+    place = os.path.realpath(prefix)
+    return next((entry for entry in entries(cfg) if entry.get("prefix") and os.path.realpath(entry["prefix"]) == place),
+                {"prefix": str(prefix)})
+
+
+def install(cfg, release, cache, prefix, installer, source=None):
+    """Run an installer in a new prefix (or again in one that was made earlier)."""
+    from launch import lock
+
+    installer = installer.resolve(strict=True)
+    session = Wine(cfg, release, cache, prefix)
+    run, env = session.run, session.env
+
+    fresh = not prefix.exists()
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    if fresh and shutil.disk_usage(prefix.parent).free < INSTALL_SPACE:
+        raise Problem("space", str(INSTALL_SPACE))
+    with ExitStack() as stack:
+        if fresh and source:
+            source = source.resolve(strict=True)
+            with idle_lock(lock_path(owner(cfg, source))):
+                tell(stage="components")
+                copy_setup(source, prefix)
+        prefix.mkdir(exist_ok=True)
+        prefix = prefix.resolve()
+        env["WINEPREFIX"] = str(prefix)
+        stack.enter_context(lock(prefix / ".swv3-fex.lock"))
+        stack.callback(session.stop)
+        tell(stage="prefix")
+        if not (prefix / "system.reg").is_file():
+            # mscoree and mshtml off: Wine offers to download its own .NET and browser while it makes a prefix.
+            env["WINEDLLOVERRIDES"] = "mscoree=;mshtml="
+            run("wineboot", "--init", check=True)
+            session.wait(300)
+            del env["WINEDLLOVERRIDES"]
+        session.import_registry(NEW_PREFIX)
+        drives = prefix / "dosdevices"
+        for letter, folder in (("z:", None), ("d:", installer.parent), ("h:", Path.home())):
+            (drives / letter).unlink(missing_ok=True)
+            if folder:
+                (drives / letter).symlink_to(folder, target_is_directory=True)
+        before = installed(prefix)
+        tell(stage="installer")
+        guest = "D:\\" + installer.name
+        command = (guest,) if installer.suffix.lower() == ".exe" else ("msiexec", "/i", guest)
+        result = run(*command).returncode
+        session.wait()  # the installer goes on in processes of its own
+        (drives / "d:").unlink(missing_ok=True)
+        (drives / "h:").unlink(missing_ok=True)  # launch.py maps the drives of a session
+    programs = installed(prefix)
+    tell(finished=True, prefix=str(prefix), programs=programs, status=result,
+         new=[item for item in programs if item not in before])
+
+
+# Toolbox
+
+def toolbox_kit(source, year):
+    """The Toolbox archives in an installation kit: the folder of the kit, the Toolbox folder in it, or the
+    folder the kits were downloaded to."""
+    found, other = [], None
+    for folder in (source / "Toolbox", source, *sorted(source.glob("*/Toolbox"))):
+        archives = [path for path in sorted(folder.glob("*.zip")) if zipfile.is_zipfile(path)]
+        if not archives:
+            continue
+        release = None
+        for note in folder.parent.glob("CheckFile_Toolbox_*.dat"):  # UTF-16: Release = 20250-40500-110
+            match = re.search(r"Release\s*=\s*(20\d\d)", note.read_bytes().decode("utf-16", "replace"))
+            release = int(match[1]) if match else None
+            break
+        if release in (year, None):
+            found.append((folder, archives))
+        else:
+            other = release
+    if found:
+        return found[0]
+    raise Problem("toolboxYear", f"SOLIDWORKS {other}") if other else Problem("toolboxKit", str(source))
+
+
+def toolbox_data(prefix, product):
+    """The Toolbox folder SOLIDWORKS is set to, and whether its setting names it. The installer running in Wine
+    may write a relative path, which the Toolbox does not find."""
+    section = re.escape(f"[Software\\\\SolidWorks\\\\SOLIDWORKS {product.year}\\\\General]")
+    registry = prefix / "user.reg"
+    text = registry.read_text("utf-8", "replace") if registry.exists() else ""
+    body = re.search(section + r"[^\n]*\n((?:[^\[\n][^\n]*\n)*)", text, re.IGNORECASE)
+    value = re.search(r'^"Toolbox Data Location"="(.*)"$', body[1], re.MULTILINE | re.IGNORECASE) if body else None
+    guest = value[1].replace("\\\\", "\\") if value else ""
+    named = re.fullmatch(r"[A-Za-z]:\\[^\0]+", guest) is not None
+    guest = guest if named else TOOLBOX_DATA
+    root = prefix / "dosdevices" / guest[:2].lower()
+    return root.resolve().joinpath(*(part for part in guest[2:].split("\\") if part)), named
+
+
+def toolbox_ready(prefix, program):
+    """Whether an installed version has Toolbox models."""
+    browser = toolbox_data(prefix, Product(program))[0] / "browser"
+    return any(next(folder.rglob("*.[sS][lL][dD][pP][rR][tT]"), None) for folder in browser.glob("*/"))
+
+
+def unpack(archives, target):
+    """Unpack the models that are not there yet: SOLIDWORKS saves the sizes the user has made in them."""
+    members = []
+    for path in archives:
+        archive = zipfile.ZipFile(path)
+        for item in archive.infolist():
+            parts = Path(item.filename.replace("\\", "/")).parts
+            if item.is_dir() or not parts or parts[0] == "/" or ".." in parts:
+                continue
+            if not (target / Path(*parts)).exists():
+                members.append((archive, item, target / Path(*parts)))
+    total, done, told = sum(item.file_size for _, item, _ in members), 0, 0.0
+    if shutil.disk_usage(target).free < total + (1 << 30):
+        raise Problem("space", str(total + (1 << 30)))
+    for archive, item, path in members:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(path.name + ".partial")
+        try:
+            with archive.open(item) as source, partial.open("wb") as file:
+                shutil.copyfileobj(source, file, 1 << 20)
+            partial.rename(path)
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
+        done += item.file_size
+        if time.monotonic() - told > 0.25:
+            told = time.monotonic()
+            tell(stage="toolbox", bytes=done, total=total)
+    return len(members)
+
+
+def toolbox(cfg, release, cache, prefix, source):
+    """Give an installed SOLIDWORKS the Toolbox models of its installation kit and start the Toolbox with it."""
+    prefix, source = prefix.resolve(strict=True), source.resolve(strict=True)
+    entry = owner(cfg, prefix)
+    product = Product(entry)
+    with ExitStack() as stack:
+        held = idle_lock(lock_path(entry))
+        if held:
+            stack.enter_context(held)
+        _, archives = toolbox_kit(source, product.year)
+        data, named = toolbox_data(prefix, product)
+        if not any(data.glob("lang/*/swbrowser.sldedb")):
+            raise Problem("toolboxData", str(data))  # the list of sizes, which comes with SOLIDWORKS itself
+        browser = data / "browser"
+        browser.mkdir(exist_ok=True)
+        tell(stage="toolbox", bytes=0, total=1)
+        count = unpack(archives, browser)
+        index = browser / TOOLBOX_INDEX
+        if count and index.exists():
+            index.replace(browser / (TOOLBOX_INDEX + ".old"))  # SOLIDWORKS lists the folders again
+        tell(stage="prefix")
+        session = Wine(cfg, release, cache, prefix)
+        stack.callback(session.stop)
+        lines = list(TOOLBOX_START)
+        if not named:
+            lines += [f"[{product.file_key}\\General]", '"Toolbox Data Location"="' + TOOLBOX_DATA.replace("\\", "\\\\") + '"', ""]
+        session.import_registry(lines)
+    tell(finished=True, path=str(browser), count=count)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("scan").add_argument("prefixes", nargs="+", type=Path)
+    item = commands.add_parser("install")
+    item.add_argument("--config", type=Path, required=True)
+    item.add_argument("--release", type=Path, required=True, help="The CADNativeUI modules of the launcher")
+    item.add_argument("--cache", type=Path, required=True, help="Where launch.py keeps its Wine trees")
+    item.add_argument("--prefix", type=Path, required=True)
+    item.add_argument("--installer", type=Path, required=True)
+    item.add_argument("--from", dest="source", type=Path)
+    item = commands.add_parser("toolbox")
+    item.add_argument("--config", type=Path, required=True)
+    item.add_argument("--release", type=Path, required=True, help="The CADNativeUI modules of the launcher")
+    item.add_argument("--cache", type=Path, required=True, help="Where launch.py keeps its Wine trees")
+    item.add_argument("--prefix", type=Path, required=True)
+    item.add_argument("source", type=Path, help="The folder of the SOLIDWORKS installation kit")
+    item = commands.add_parser("move")
+    item.add_argument("--config", type=Path, required=True)
+    item.add_argument("source", type=Path)
+    item.add_argument("folder", type=Path)
+    item.add_argument("--name")
+    commands.add_parser("recover").add_argument("--config", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "scan":
+            tell(finished=True, prefixes=[{"prefix": str(path), "programs": [
+                program | {"toolbox": toolbox_ready(path, program)} for program in installed(path)]} for path in args.prefixes])
+        elif args.command == "move":
+            move(args.config, args.source, args.folder, args.name)
+        elif args.command == "recover":
+            recover(args.config)
+        elif args.command == "toolbox":
+            toolbox(json.loads(args.config.read_text()), args.release, args.cache, args.prefix, args.source)
+        else:
+            install(json.loads(args.config.read_text()), args.release, args.cache, args.prefix.absolute(),
+                    args.installer, args.source)
+    except KeyboardInterrupt:
+        tell(error="cancelled")
+        return 1
+    except Problem as problem:
+        tell(error=problem.code, detail=problem.detail)
+        return 1
+    except FileNotFoundError as error:
+        tell(error="missing", detail=str(error.filename or error))
+        return 1
+    except PermissionError as error:
+        tell(error="write", detail=str(error.filename or error))
+        return 1
+    except (OSError, ValueError, RuntimeError, sp.SubprocessError) as error:
+        tell(error="failed", detail=str(error))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    raise SystemExit(main())

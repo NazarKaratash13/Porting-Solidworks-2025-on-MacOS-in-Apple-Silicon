@@ -1,0 +1,227 @@
+diff --git a/src/wine/pe/winemetalgl.c b/src/wine/pe/winemetalgl.c
+index ad3313e..633d422 100644
+--- a/src/wine/pe/winemetalgl.c
++++ b/src/wine/pe/winemetalgl.c
+@@ -69,6 +69,7 @@ struct thread_state
+ {
+     HGLRC context;
+     HDC draw, read;
++    BOOL reflection;           /* the framebuffer bound for drawing is a reflection's */
+     HGLRC extensions_context;  /* the context `extensions` lists the GL extensions of */
+     char *extensions;
+     struct batch *batch;
+@@ -961,6 +962,126 @@ void *wmgl_four_samples( GLsizei count, const GLchar *const *string, const GLint
+     return copies;
+ }
+ 
++/* SOLIDWORKS draws the reflection on the floor into a texture of 1024x1024 and stretches it over the view,
++ * which on a Retina display has four times that width: the reflection came out in blocks. The texture and
++ * its depth buffer get their label ("Reflection_shaded_20", "Reflection_depthstencil_21") when they are made
++ * and before they are used; they are made again larger then, and what is drawn into them is scaled. */
++#define REFLECTION_COUNT(a) (sizeof(a) / sizeof((a)[0]))
++#define REFLECTION_SIZE 1024
++#define REFLECTION_X 4
++#define REFLECTION_Y 2
++
++static struct { HGLRC context; GLuint framebuffer, texture; } reflection_targets[64];
++static GLuint reflection_textures[128];  /* also the contexts' that share them */
++static CRITICAL_SECTION reflection_cs = { NULL, -1, 0, 0, 0, 0 };
++
++static GLuint *reflection_texture( GLuint texture )
++{
++    unsigned int i;
++    for (i = 0; i < REFLECTION_COUNT(reflection_textures); i++)
++        if (reflection_textures[i] == texture) return &reflection_textures[i];
++    return NULL;
++}
++
++void wmgl_reflection_texture( GLuint texture, const GLchar *label )
++{
++    static const GLenum parameters[] = { GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER, GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T };
++    GLint width = 0, height = 0, format = 0, samples = 0, bound = 0, values[REFLECTION_COUNT(parameters)];
++    GLuint *slot;
++    unsigned int i;
++
++    if (!texture || strncmp( label, "Reflection_", 11 )) return;
++    glGetTextureLevelParameteriv( texture, 0, GL_TEXTURE_WIDTH, &width );
++    glGetTextureLevelParameteriv( texture, 0, GL_TEXTURE_HEIGHT, &height );
++    glGetTextureLevelParameteriv( texture, 0, GL_TEXTURE_INTERNAL_FORMAT, &format );
++    glGetTextureLevelParameteriv( texture, 0, GL_TEXTURE_SAMPLES, &samples );
++    if (width != REFLECTION_SIZE || height != REFLECTION_SIZE || samples || !format) return;
++
++    EnterCriticalSection( &reflection_cs );
++    if ((slot = reflection_texture( 0 ))) *slot = texture;
++    LeaveCriticalSection( &reflection_cs );
++    if (!slot) return;
++
++    for (i = 0; i < REFLECTION_COUNT(parameters); i++) glGetTextureParameteriv( texture, parameters[i], &values[i] );
++    glGetIntegerv( GL_TEXTURE_BINDING_2D, &bound );
++    /* Storage is for good: a new texture with the name of the old. */
++    glDeleteTextures( 1, &texture );
++    glBindTexture( GL_TEXTURE_2D, texture );
++    glTextureStorage2D( texture, 1, format, REFLECTION_X * REFLECTION_SIZE, REFLECTION_Y * REFLECTION_SIZE );
++    for (i = 0; i < REFLECTION_COUNT(parameters); i++) glTextureParameteri( texture, parameters[i], values[i] );
++    glBindTexture( GL_TEXTURE_2D, bound );
++
++    EnterCriticalSection( &reflection_cs );
++    *slot = texture;  /* glDeleteTextures has just forgotten it */
++    LeaveCriticalSection( &reflection_cs );
++}
++
++void wmgl_reflection_target( GLuint framebuffer, GLuint texture )
++{
++    const HGLRC context = wglGetCurrentContext();
++    unsigned int i, slot = REFLECTION_COUNT(reflection_targets);
++
++    EnterCriticalSection( &reflection_cs );
++    for (i = 0; i < REFLECTION_COUNT(reflection_targets); i++)
++    {
++        if (reflection_targets[i].context == context && reflection_targets[i].framebuffer == framebuffer)
++            reflection_targets[i].texture = 0;
++        if (!reflection_targets[i].texture && slot == REFLECTION_COUNT(reflection_targets)) slot = i;
++    }
++    if (texture && reflection_texture( texture ) && slot < REFLECTION_COUNT(reflection_targets))
++    {
++        reflection_targets[slot].context = context;
++        reflection_targets[slot].framebuffer = framebuffer;
++        reflection_targets[slot].texture = texture;
++    }
++    LeaveCriticalSection( &reflection_cs );
++}
++
++void wmgl_reflection_deleted( GLsizei n, const GLuint *textures )
++{
++    GLuint *slot;
++    unsigned int i;
++
++    if (!textures) return;
++    EnterCriticalSection( &reflection_cs );
++    while (n-- > 0)
++    {
++        if (!textures[n] || !(slot = reflection_texture( textures[n] ))) continue;
++        *slot = 0;
++        for (i = 0; i < REFLECTION_COUNT(reflection_targets); i++)
++            if (reflection_targets[i].texture == textures[n]) reflection_targets[i].texture = 0;
++    }
++    LeaveCriticalSection( &reflection_cs );
++}
++
++void wmgl_draw_framebuffer( GLuint framebuffer )
++{
++    struct thread_state *state = thread_state( FALSE );
++    unsigned int i;
++
++    if (!state) return;
++    state->reflection = FALSE;
++    if (!framebuffer) return;
++    EnterCriticalSection( &reflection_cs );
++    for (i = 0; i < REFLECTION_COUNT(reflection_targets); i++)
++        if (reflection_targets[i].texture && reflection_targets[i].framebuffer == framebuffer &&
++            reflection_targets[i].context == state->context) state->reflection = TRUE;
++    LeaveCriticalSection( &reflection_cs );
++}
++
++void wmgl_reflection_area( GLint *x, GLint *y, GLsizei *width, GLsizei *height )
++{
++    struct thread_state *state = thread_state( FALSE );
++
++    /* After its picture SOLIDWORKS sets the view's own area before it binds the next framebuffer. */
++    if (!state || !state->reflection || *x < 0 || *y < 0 || *width > REFLECTION_SIZE - *x ||
++        *height > REFLECTION_SIZE - *y) return;
++    *x *= REFLECTION_X;
++    *y *= REFLECTION_Y;
++    *width *= REFLECTION_X;
++    *height *= REFLECTION_Y;
++}
++
+ /* ------------------------------------------------------------ contexts */
+ 
+ static HGLRC create_context( HDC hdc, HGLRC share, const int *attribs )
+@@ -1019,6 +1140,7 @@ static BOOL make_current( HDC draw, HDC read, HGLRC context )
+         return FALSE;
+     }
+     state->context = context;
++    state->reflection = FALSE;
+     state->draw = context ? draw : 0;
+     state->read = context ? read : 0;
+     return TRUE;
+diff --git a/src/wine/pe/wmgl_pe.h b/src/wine/pe/wmgl_pe.h
+index f2bd511..1da9571 100644
+--- a/src/wine/pe/wmgl_pe.h
++++ b/src/wine/pe/wmgl_pe.h
+@@ -51,6 +51,19 @@ NTSTATUS NTAPI NtQueryVirtualMemory( HANDLE process, const void *address, ULONG
+ #define GL_UNSIGNED_BYTE 0x1401
+ #define GL_UNPACK_ALIGNMENT 0x0CF5
+ #define GL_UNPACK_ROW_LENGTH 0x0CF2
++#define GL_TEXTURE 0x1702
++#define GL_TEXTURE_2D 0x0DE1
++#define GL_TEXTURE_BINDING_2D 0x8069
++#define GL_TEXTURE_WIDTH 0x1000
++#define GL_TEXTURE_HEIGHT 0x1001
++#define GL_TEXTURE_INTERNAL_FORMAT 0x1003
++#define GL_TEXTURE_SAMPLES 0x9106
++#define GL_TEXTURE_MAG_FILTER 0x2800
++#define GL_TEXTURE_MIN_FILTER 0x2801
++#define GL_TEXTURE_WRAP_S 0x2802
++#define GL_TEXTURE_WRAP_T 0x2803
++#define GL_COLOR_ATTACHMENT0 0x8CE0
++#define GL_READ_FRAMEBUFFER 0x8CA8
+ 
+ typedef UINT64 unixlib_handle_t;
+ 
+@@ -135,6 +148,12 @@ BOOL WINAPI wglGetPixelFormatAttribfvARB( HDC hdc, int index, int plane, UINT co
+ /* GL entry points of this module the WGL code calls. */
+ void WINAPI glGetIntegerv( GLenum pname, GLint *data );
+ const GLubyte *WINAPI glGetString( GLenum name );
++void WINAPI glBindTexture( GLenum target, GLuint texture );
++void WINAPI glDeleteTextures( GLsizei n, const GLuint *textures );
++void WINAPI glGetTextureLevelParameteriv( GLuint texture, GLint level, GLenum pname, GLint *params );
++void WINAPI glGetTextureParameteriv( GLuint texture, GLenum pname, GLint *params );
++void WINAPI glTextureParameteri( GLuint texture, GLenum pname, GLint param );
++void WINAPI glTextureStorage2D( GLuint texture, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height );
+ const GLubyte *WINAPI glGetStringi( GLenum name, GLuint index );
+ GLenum WINAPI glGetError( void );
+ void WINAPI glNewList( GLuint list, GLenum mode );
+@@ -163,4 +182,11 @@ void wmgl_log( int level, const char *format, ... ) __attribute__((format(printf
+ void *wmgl_four_samples( GLsizei count, const GLchar *const *string, const GLint *length );
+ static inline void wmgl_free_copy( void **copy ) { free( *copy ); }
+ 
++/* winemetalgl.c: floor reflections of SOLIDWORKS in the resolution of the view. */
++void wmgl_reflection_texture( GLuint texture, const GLchar *label );
++void wmgl_reflection_target( GLuint framebuffer, GLuint texture );
++void wmgl_reflection_deleted( GLsizei n, const GLuint *textures );
++void wmgl_draw_framebuffer( GLuint framebuffer );
++void wmgl_reflection_area( GLint *x, GLint *y, GLsizei *width, GLsizei *height );
++
+ #endif
+diff --git a/tools/gen/wine_gen.py b/tools/gen/wine_gen.py
+index b861927..8059885 100644
+--- a/tools/gen/wine_gen.py
++++ b/tools/gen/wine_gen.py
+@@ -90,6 +90,17 @@ VALUE_TYPES = {"GLenum", "GLboolean", "GLbitfield", "GLbyte", "GLshort", "GLint"
+                "GLuint64EXT", "GLintptr", "GLsizeiptr", "GLintptrARB", "GLsizeiptrARB", "GLfixed", "GLhalfNV"}
+ 
+ 
++# The finer floor reflections of SOLIDWORKS (src/wine/pe/winemetalgl.c).
++REFLECTION = {
++    "glObjectLabel": "if (identifier == GL_TEXTURE && label) wmgl_reflection_texture( name, label );",
++    "glNamedFramebufferTexture": "if (attachment == GL_COLOR_ATTACHMENT0) wmgl_reflection_target( framebuffer, texture );",
++    "glDeleteTextures": "wmgl_reflection_deleted( n, textures );",
++    "glBindFramebuffer": "if (target != GL_READ_FRAMEBUFFER) wmgl_draw_framebuffer( framebuffer );",
++    "glViewport": "wmgl_reflection_area( &x, &y, &width, &height );",
++    "glScissor": "wmgl_reflection_area( &x, &y, &width, &height );",
++}
++
++
+ def is_pointer(ptype):
+     return "*" in ptype or ptype.replace("const", "").strip() in OPAQUE_POINTERS
+ 
+@@ -248,6 +259,8 @@ def main():
+             if cmd == "glShaderSource":
+                 out.write("    void *copy __attribute__((cleanup(wmgl_free_copy))) = wmgl_four_samples( count, string, length );\n"
+                           "    if (copy) string = copy;\n")
++            if cmd in REFLECTION:
++                out.write("    %s\n" % REFLECTION[cmd])
+             if "Multisample" in cmd and any(n == "samples" for _, n in params_of(cmd)):
+                 # Full-scene anti-aliasing in SOLIDWORKS takes 8 whatever GL_MAX_SAMPLES says.
+                 out.write("    if (samples > 4) samples = 4;\n")
