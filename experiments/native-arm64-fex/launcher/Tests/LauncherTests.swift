@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -20,24 +21,6 @@ struct LauncherTests {
         precondition(Engine.engineArguments("/engine/launch.py", ["--config", "c", "--open-in-running", "a b.sldprt"])
                      == ["-B", "/engine/launch.py", "--config", "c", "--open-in-running", "a b.sldprt"])
 
-        let name = "SOLIDWORKS-2025-AppleSilicon-v0.6.1.dmg"
-        let official = "https://github.com/\(UpdateRelease.repository)/releases/download/v0.6.1/\(name)"
-        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        func fixture(url: String = official, hash: String = hash, preview: Bool = false) throws -> Data {
-            try JSONSerialization.data(withJSONObject: [
-                "tag_name": "v0.6.1", "draft": false, "prerelease": preview, "assets": [
-                    ["name": name, "size": 3, "digest": "sha256:" + hash, "browser_download_url": url]
-                ]
-            ])
-        }
-        let release = try UpdateRelease.candidate(fixture(), current: "0.6.0")
-        precondition(release?.version == "0.6.1")
-        let same = try UpdateRelease.candidate(fixture(), current: "0.6.1")
-        let preview = try UpdateRelease.candidate(fixture(preview: true), current: "0.6.0")
-        precondition(same == nil && preview == nil)
-        precondition((try? UpdateRelease.candidate(fixture(url: "https://example.org/" + name), current: "0.6.0")) == nil)
-        precondition((try? UpdateRelease.candidate(fixture(hash: "invalid"), current: "0.6.0")) == nil)
-
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -55,36 +38,199 @@ struct LauncherTests {
         let idle = try CADSession.whileIdle(config: ["prefix": dir.path]) { true }
         precondition(idle)
 
-        let file = dir.appendingPathComponent("payload")
-        try Data("abc".utf8).write(to: file)
-        try release!.verify(file)
-        try Data("xyz".utf8).write(to: file)
-        do {
-            try release!.verify(file)
-            preconditionFailure("An altered payload was accepted")
-        } catch {}
-
         try reports(dir)
 
-        // Optional integration exercise with the actual public asset and a disposable app copy.
-        if let source = ProcessInfo.processInfo.environment["SW_LAUNCHER_E2E_APP"] {
-            let installed = dir.appendingPathComponent("SOLIDWORKS 2025.app")
-            try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: installed)
-            let current = Bundle(url: installed)!.infoDictionary!["CFBundleShortVersionString"] as! String
-            if let upstream = try await UpdateRelease.latest(current: current) {
-                let staged = try await PreparedUpdate.prepare(upstream, installed: installed, current: current, support: dir)
-                defer { staged.discard() }
-                precondition(staged.app != nil)
-                try staged.install()
-                try PreparedUpdate.verifyApp(installed, version: upstream.version)
-                try staged.swap()
-                try PreparedUpdate.verifyApp(installed, version: current)
-                print("Verified official update \(current) → \(upstream.version) and atomic rollback in a disposable bundle")
-            } else {
-                preconditionFailure("The integration exercise needs a bundle older than the public release")
-            }
-        }
+        try await updates(dir)
         print("PASS: launcher translations, programs, recent files, design tables, updates and reports")
+    }
+
+    static let product = "org.swv3.arm64-fex"
+
+    /// precondition with an argument that is evaluated first, so it may throw.
+    static func expect(_ condition: Bool, _ message: String = "") { precondition(condition, message) }
+
+    static func run(_ tool: String, _ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        precondition(process.terminationStatus == 0, "\(tool) \(arguments)")
+    }
+
+    /// A small signed application bundle: this test program as its arm64 executable.
+    static func fakeApp(_ app: URL, version: String, product: String = product) throws -> URL {
+        let files = FileManager.default
+        let contents = app.appendingPathComponent("Contents")
+        try files.createDirectory(at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
+        try files.createDirectory(at: contents.appendingPathComponent("Resources"), withIntermediateDirectories: true)
+        try files.copyItem(at: URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath(),
+                           to: contents.appendingPathComponent("MacOS/SOLIDWORKS"))
+        try PropertyListSerialization.data(fromPropertyList: [
+            "CFBundleIdentifier": product, "CFBundleExecutable": "SOLIDWORKS", "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": version,
+        ], format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
+        try Data("data".utf8).write(to: contents.appendingPathComponent("Resources/file.txt"))
+        try run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app.path)
+        return app
+    }
+
+    static func updates(_ dir: URL) async throws {
+        let files = FileManager.default
+
+        // The feed: genuine only with a trusted signature, for this product, with a sound archive.
+        let key = Curve25519.Signing.PrivateKey()
+        let source = UpdateSource(feeds: [], keys: [UpdateSource.key(key.publicKey.rawRepresentation.base64EncodedString())!],
+                                  product: product)
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        func payload(_ change: (inout [String: Any]) -> Void = { _ in }) -> Data {
+            var object: [String: Any] = [
+                "product": product, "version": "0.7.1", "minimum_system": "14.0",
+                "archive": ["url": "https://example.org/any/name.zip", "size": 3, "sha256": abc],
+                "notes": ["en": "Fixes", "ru": "Исправления"], "page": "https://example.org/page",
+                "feeds": ["https://example.org/renamed/update.json", "ftp://example.org/update.json"],
+            ]
+            change(&object)
+            return try! JSONSerialization.data(withJSONObject: object)
+        }
+        func feed(_ payload: Data, signer: Curve25519.Signing.PrivateKey = key, alter: Bool = false) -> Data {
+            let signature = try! signer.signature(for: payload)
+            let sent = alter ? payload + Data(" ".utf8) : payload
+            return try! JSONSerialization.data(withJSONObject: ["format": 1, "payload": sent.base64EncodedString(),
+                                                                "signature": signature.base64EncodedString()])
+        }
+        let release = try UpdateRelease.read(feed(payload()), source: source)
+        precondition(release.version == "0.7.1" && release.size == 3 && release.archive.host == "example.org")
+        precondition(release.isNewer(than: "0.7.0") && !release.isNewer(than: "0.7.1") && !release.isNewer(than: "0.10.0"))
+        precondition(release.feeds == [URL(string: "https://example.org/renamed/update.json")!])
+        precondition(release.notes("ru") == "Исправления" && release.notes("ru-RU") == "Исправления" && release.notes("pt-BR") == "Fixes")
+        func refused(_ data: Data, source: UpdateSource = source,
+                     system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
+            (try? UpdateRelease.read(data, source: source, system: system)) == nil
+        }
+        precondition(refused(feed(payload(), alter: true)))
+        precondition(refused(feed(payload(), signer: Curve25519.Signing.PrivateKey())))
+        precondition(refused(feed(payload()), source: UpdateSource(feeds: [], keys: [], product: product)))
+        precondition(refused(feed(payload { $0["product"] = "org.example.other" })))
+        precondition(refused(feed(payload { $0["version"] = "0.7.1-beta" })))
+        precondition(refused(feed(payload { $0["archive"] = ["url": "http://example.org/a.zip", "size": 3, "sha256": abc] })))
+        precondition(refused(feed(payload { $0["archive"] = ["url": "https://example.org/a.zip", "size": 3, "sha256": "ABC"] })))
+        precondition(refused(feed(payload()), system: .init(majorVersion: 13, minorVersion: 6, patchVersion: 0)))
+        precondition(refused(Data("{}".utf8)))
+        precondition(UpdateSource.allowed(URL(string: "http://127.0.0.1:8000/update.json")!))
+        precondition(!UpdateSource.allowed(URL(string: "http://example.org/update.json")!))
+
+        let file = dir.appendingPathComponent("payload")
+        try Data("abc".utf8).write(to: file)
+        try release.verify(file)
+        try Data("xyz".utf8).write(to: file)
+        precondition((try? release.verify(file)) == nil, "An altered payload was accepted")
+
+        // An application in a zip: unpacked beside the installed one, under the installed name, then swapped in.
+        let apps = dir.appendingPathComponent("Applications", isDirectory: true)
+        try files.createDirectory(at: apps, withIntermediateDirectories: false)
+        let installed = try fakeApp(apps.appendingPathComponent("My SOLIDWORKS.app"), version: "0.7.0")
+        let built = try fakeApp(dir.appendingPathComponent("build/SOLIDWORKS 2025.app"), version: "0.7.1")
+        let archive = dir.appendingPathComponent("any-name.zip")
+        try run("/usr/bin/ditto", "-c", "-k", "--keepParent", built.path, archive.path)
+        for (wanted, version) in [(product, "0.7.2"), ("org.example.other", "0.7.1")] {
+            precondition((try? PreparedUpdate.unpack(archive, installed: installed, current: "0.7.0", product: wanted,
+                                                     version: version)) == nil)
+        }
+        try expect(files.contentsOfDirectory(atPath: apps.path) == ["My SOLIDWORKS.app"], "A refused update left files")
+        let update = try PreparedUpdate.unpack(archive, installed: installed, current: "0.7.0", product: product, version: "0.7.1")
+        precondition(update.app.lastPathComponent == "My SOLIDWORKS.app" && update.version == "0.7.1")
+        let stale = try PreparedUpdate.unpack(archive, installed: installed, current: "0.6.9", product: product, version: "0.7.1")
+        do {
+            try stale.install()
+            preconditionFailure("An update for another installed version was installed")
+        } catch UpdateFailure.changedInstallation {}
+        stale.discard()
+        try update.install()
+        try expect(PreparedUpdate.verifyApp(installed, product: product) == "0.7.1")
+
+        // The replaced version is kept as one zip, and going back swaps it in the same way.
+        let support = dir.appendingPathComponent("support", isDirectory: true)
+        try PreviousVersion.keep(update.app, version: "0.7.0", support: support)
+        update.discard()
+        precondition(PreviousVersion.find(support)?.version == "0.7.0")
+        let back = try PreparedUpdate.unpack(PreviousVersion.find(support)!.archive, installed: installed, current: "0.7.1",
+                                             product: product, version: "0.7.0")
+        try back.install()
+        try expect(PreparedUpdate.verifyApp(installed, product: product) == "0.7.0")
+        try PreviousVersion.keep(back.app, version: "0.7.1", support: support)
+        back.discard()
+        precondition(PreviousVersion.find(support)?.version == "0.7.1")
+        try expect(files.contentsOfDirectory(atPath: PreviousVersion.folder(support).path) == ["0.7.1.zip"])
+        try expect(files.contentsOfDirectory(atPath: apps.path) == ["My SOLIDWORKS.app"])
+
+        // A bundle changed after signing is refused.
+        try Data("changed".utf8).write(to: built.appendingPathComponent("Contents/Resources/file.txt"))
+        precondition((try? PreparedUpdate.verifyApp(built, product: product)) == nil, "An altered app was accepted")
+
+        // Settings are copied before each update; the newest five copies stay.
+        try Data(#"{"prefix": "/p"}"#.utf8).write(to: support.appendingPathComponent("config.json"))
+        for index in 0..<7 {
+            try SettingsBackup.save(support: support, version: "0.7.\(index)", preferences: ["graphics": "maximum"],
+                                    now: Date(timeIntervalSince1970: 1_800_000_000 + Double(index)))
+        }
+        let backups = try files.contentsOfDirectory(atPath: support.appendingPathComponent("Backups").path).sorted()
+        precondition(backups.count == 5 && backups.first!.hasSuffix(" v0.7.2") && backups.last!.hasSuffix(" v0.7.6"))
+        let newest = support.appendingPathComponent("Backups/" + backups.last!)
+        try expect(Data(contentsOf: newest.appendingPathComponent("config.json")) == Data(#"{"prefix": "/p"}"#.utf8))
+        let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: newest.appendingPathComponent("preferences.plist")),
+                                                               format: nil) as? [String: Any]
+        precondition(saved?["graphics"] as? String == "maximum")
+
+        // The new version reads what it was updated from once.
+        try UpdateRecord(from: "0.7.0", to: "0.7.1", notes: ["en": "Fixes"]).write(support)
+        precondition(UpdateRecord.take(support, version: "0.7.2") == nil && UpdateRecord.take(support, version: "0.7.1") == nil)
+        try UpdateRecord(from: "0.7.0", to: "0.7.1", notes: ["en": "Fixes"]).write(support)
+        precondition(UpdateRecord.take(support, version: "0.7.1")?.from == "0.7.0" && UpdateRecord.take(support, version: "0.7.1") == nil)
+
+        // Folders of an interrupted update are removed once old, and only when they hold this app alone.
+        let leftover = apps.appendingPathComponent(".solidworks-update-old", isDirectory: true)
+        let foreign = apps.appendingPathComponent(".solidworks-update-foreign", isDirectory: true)
+        _ = try fakeApp(leftover.appendingPathComponent("SOLIDWORKS 2025.app"), version: "0.7.0")
+        _ = try fakeApp(foreign.appendingPathComponent("Other.app"), version: "1.0.0", product: "org.example.other")
+        for folder in [leftover, foreign] {
+            try files.setAttributes([.creationDate: Date().addingTimeInterval(-7200)], ofItemAtPath: folder.path)
+        }
+        PreparedUpdate.removeLeftovers(beside: installed, product: product, now: Date())
+        precondition(!files.fileExists(atPath: leftover.path) && files.fileExists(atPath: foreign.path))
+        let fresh = apps.appendingPathComponent(".solidworks-update-fresh", isDirectory: true)
+        _ = try fakeApp(fresh.appendingPathComponent("SOLIDWORKS 2025.app"), version: "0.7.0")
+        PreparedUpdate.removeLeftovers(beside: installed, product: product)
+        precondition(files.fileExists(atPath: fresh.path), "An update under way lost its folder")
+
+        // Optional end to end: a feed (local server or the published one), a disposable copy of an older app.
+        let environment = ProcessInfo.processInfo.environment
+        if let address = environment["SW_LAUNCHER_UPDATE_FEED"], let trusted = environment["SW_LAUNCHER_UPDATE_KEY"],
+           let source = environment["SW_LAUNCHER_E2E_APP"] {
+            let e2e = dir.appendingPathComponent("e2e", isDirectory: true)
+            try files.createDirectory(at: e2e, withIntermediateDirectories: false)
+            let app = e2e.appendingPathComponent("SOLIDWORKS 2025.app")
+            try run("/usr/bin/ditto", source, app.path)
+            let current = try PreparedUpdate.verifyApp(app, product: product)
+            let feeds = [URL(string: address)!]
+            let release = try await UpdateRelease.latest(UpdateSource(feeds: feeds, keys: [UpdateSource.key(trusted)!],
+                                                                      product: product), feeds: feeds)
+            precondition(release.isNewer(than: current), "The feed offers \(release.version), not newer than \(current)")
+            final class Seen: @unchecked Sendable { var last = 0.0 }
+            let seen = Seen()
+            let downloaded = try await PreparedUpdate.download(release) { seen.last = $0 }
+            defer { try? files.removeItem(at: downloaded) }
+            let staged = try PreparedUpdate.unpack(downloaded, installed: app, current: current, product: product,
+                                                   version: release.version)
+            defer { staged.discard() }
+            try staged.install()
+            try expect(PreparedUpdate.verifyApp(app, product: product) == release.version)
+            try staged.swap()
+            try expect(PreparedUpdate.verifyApp(app, product: product) == current)
+            print("Verified the update \(current) → \(release.version) from \(address) (progress \(Int(seen.last * 100))%) and the swap back")
+        }
     }
 
     static func programs() {
@@ -179,9 +325,10 @@ struct LauncherTests {
     static func reports(_ dir: URL) throws {
         let facts = LauncherReport.facts(version: "0.7.0", os: .init(majorVersion: 15, minorVersion: 1, patchVersion: 2),
                                          product: "SOLIDWORKS 2025", exitStatus: 3)
-        let url = LauncherReport.issue(text: "Cannot save\nmore", facts: facts)
+        let url = LauncherReport.issue(text: "Cannot save\nmore", facts: facts,
+                                       project: URL(string: "https://github.com/owner/renamed-repository")!)
         let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-        precondition(url.host == "github.com" && url.path.hasSuffix("/issues/new"))
+        precondition(url.host == "github.com" && url.path == "/owner/renamed-repository/issues/new")
         precondition(fields?.first(where: { $0.name == "title" })?.value == "Cannot save")
         let body = fields?.first(where: { $0.name == "body" })?.value ?? ""
         precondition(body.contains("Launcher: 0.7.0") && body.contains("exit status: 3"))

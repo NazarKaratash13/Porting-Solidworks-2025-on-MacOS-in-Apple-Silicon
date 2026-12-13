@@ -2,13 +2,18 @@
 """Build "SOLIDWORKS 2025.app": the Mac launcher with its engine and Finder integration.
 
     build-app.py OUTPUT.app --overlay DIR --compat DIR --cadnativeui DIR [--version X.Y.Z]
+                 [--identity NAME --keychain PATH]
 
 - Contents/MacOS/SOLIDWORKS: the SwiftUI launcher (Sources/), arm64, macOS 14+.
 - Contents/PlugIns: Quick Look thumbnail and preview extensions (tools/solidworks-quicklook).
 - Contents/Resources/engine: launch.py and its modules, the CADMetalGL overlay, the Wine compatibility DLLs
   and the CADNativeUI modules with the two guest bridges. No SOLIDWORKS, Wine runtime or Windows files.
 - Info.plist: SOLIDWORKS document types (imported com.solidworks.* declarations) with this app as
-  their owner, and exchange formats it can import as an alternate.
+  their owner, and exchange formats it can import as an alternate. The project page, the update feed and
+  the keys updates must be signed with come from release.json, the one place that names the repository.
+
+Without --identity the app is signed ad hoc (development and CI builds). Releases are signed with the
+self-signed identity of release-keys.sh, so macOS keeps the permissions it gave the app across updates.
 
 --overlay is a CADMetalGL overlay (six files and manifest.json, build-overlay.py); --compat holds
 wbemprox.dll, msvcp140_atomic_wait.dll, WpfShutdownProfiler.dll and checksums.json; --cadnativeui
@@ -41,6 +46,11 @@ EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com
 ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
           "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
+RELEASE = json.loads((HERE / "release.json").read_text())
+PROJECT = f"https://github.com/{RELEASE['repository']}"
+# The newest published release's update.json: GitHub keeps this address when a repository is renamed,
+# and each signed update.json can name the next feed (Sources/Updates.swift).
+FEED = f"{PROJECT}/releases/latest/download/update.json"
 
 
 def digest(path):
@@ -90,6 +100,9 @@ def info_plist(version):
              "LSHandlerRank": "Alternate", "LSItemContentTypes": list(EXCHANGE)},
         ],
         "UTImportedTypeDeclarations": imported,
+        "SWProjectURL": PROJECT,
+        "SWUpdateFeeds": [FEED],
+        "SWUpdateKeys": RELEASE["update_keys"],
     }
 
 
@@ -99,8 +112,10 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.7.0")
+    parser.add_argument("--version", default="0.7.1")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
+    parser.add_argument("--identity", help="code-signing identity; ad hoc without it")
+    parser.add_argument("--keychain", type=Path, help="the keychain that holds --identity")
     args = parser.parse_args()
     output = args.output.absolute()
     if output.suffix != ".app" or output.exists():
@@ -194,9 +209,17 @@ def main():
             "experiments/native-arm64-fex/patches.\n"
             "engine/compat: Wine builds of wbemprox and msvcp140_atomic_wait (LGPL-2.1) and the WPF shutdown "
             "helper (GCC Runtime Library Exception).\n"
-            "Source: https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon\n")
+            f"Source: {PROJECT}\n")
 
-        sp.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+        identity = ["--sign", args.identity] if args.identity else ["--sign", "-"]
+        if args.keychain:
+            identity += ["--keychain", args.keychain.resolve(strict=True)]
+        if args.identity:
+            # The extensions keep their sandbox entitlements and take the app's certificate.
+            for name in ("SOLIDWORKSThumbnail.appex", "SOLIDWORKSPreview.appex"):
+                sp.run(["codesign", "--force", *identity, "--preserve-metadata=entitlements", "--timestamp=none",
+                        contents / "PlugIns" / name], check=True)
+        sp.run(["codesign", "--force", *identity, "--timestamp=none", app], check=True)
         sp.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
         app.rename(output)
     print(output)

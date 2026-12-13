@@ -4,7 +4,7 @@ enum SupportKey: CaseIterable {
     case keepLauncher, launcherTools, activity, totalTime
     case activityNote, lessTime, moreTime, reportIssue
     case openGitHub, checkUpdates, upToDate
-    case updateCheckFailed, installUpdate, installNote, preparingUpdate
+    case updateCheckFailed, installUpdate
     case updateBusy, updateInstallFailed, finderOpenFailed, languageUsage
 }
 
@@ -23,8 +23,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .upToDate: "Your launcher is up to date.",
         .updateCheckFailed: "Could not check for updates. Try again later.",
         .installUpdate: "Install update",
-        .installNote: "The launcher will verify the update and reopen. Close SOLIDWORKS before installing.",
-        .preparingUpdate: "Preparing update…",
         .updateBusy: "Close SOLIDWORKS before updating. If an update is already running, wait for it to finish.",
         .updateInstallFailed: "Could not install the update. Try again or download it from Releases.",
         .finderOpenFailed: "Could not open the files in the running SOLIDWORKS session. Try again when it is ready.",
@@ -44,8 +42,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .upToDate: "У вас последняя версия лаунчера.",
         .updateCheckFailed: "Не удалось проверить обновления. Попробуйте позже.",
         .installUpdate: "Установить обновление",
-        .installNote: "Лаунчер проверит обновление и откроется снова. Перед установкой закройте SOLIDWORKS.",
-        .preparingUpdate: "Подготовка обновления…",
         .updateBusy: "Закройте SOLIDWORKS. Если обновление уже началось, дождитесь его окончания.",
         .updateInstallFailed: "Не удалось установить обновление. Повторите попытку или скачайте его из Releases.",
         .finderOpenFailed: "Не удалось открыть файлы в текущей сессии SOLIDWORKS. Повторите попытку, когда она будет готова.",
@@ -65,8 +61,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .upToDate: "У вас остання версія лаунчера.",
         .updateCheckFailed: "Не вдалося перевірити оновлення. Спробуйте пізніше.",
         .installUpdate: "Встановити оновлення",
-        .installNote: "Лаунчер перевірить оновлення і відкриється знову. Закрийте SOLIDWORKS перед встановленням.",
-        .preparingUpdate: "Підготовка оновлення…",
         .updateBusy: "Закрийте SOLIDWORKS. Якщо оновлення вже триває, зачекайте.",
         .updateInstallFailed: "Не вдалося встановити оновлення. Спробуйте знову або завантажте його з Releases.",
         .finderOpenFailed: "Не вдалося відкрити файли в поточному сеансі SOLIDWORKS. Спробуйте, коли він буде готовий.",
@@ -86,8 +80,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .upToDate: "启动器已是最新版本。",
         .updateCheckFailed: "无法检查更新。请稍后重试。",
         .installUpdate: "安装更新",
-        .installNote: "启动器将验证更新，然后重新打开。安装前请关闭 SOLIDWORKS。",
-        .preparingUpdate: "正在准备更新…",
         .updateBusy: "请关闭 SOLIDWORKS。如果更新正在进行，请等待完成。",
         .updateInstallFailed: "无法安装更新。请重试或从 Releases 下载。",
         .finderOpenFailed: "无法在运行中的 SOLIDWORKS 会话中打开文件。请在会话就绪后重试。",
@@ -107,8 +99,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .upToDate: "Der Launcher ist auf dem neuesten Stand.",
         .updateCheckFailed: "Die Updatesuche ist fehlgeschlagen. Versuchen Sie es später erneut.",
         .installUpdate: "Update installieren",
-        .installNote: "Der Launcher prüft das Update und öffnet sich erneut. Schließen Sie SOLIDWORKS vor der Installation.",
-        .preparingUpdate: "Update wird vorbereitet…",
         .updateBusy: "Schließen Sie SOLIDWORKS. Warten Sie gegebenenfalls auf das laufende Update.",
         .updateInstallFailed: "Das Update konnte nicht installiert werden. Versuchen Sie es erneut oder laden Sie es unter Releases herunter.",
         .finderOpenFailed: "Die Dateien konnten in der laufenden SOLIDWORKS-Sitzung nicht geöffnet werden. Versuchen Sie es erneut, sobald sie bereit ist.",
@@ -128,8 +118,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .upToDate: "Le lanceur est à jour.",
         .updateCheckFailed: "Impossible de rechercher les mises à jour. Réessayez plus tard.",
         .installUpdate: "Installer la mise à jour",
-        .installNote: "Le lanceur vérifie la mise à jour, puis se rouvre. Fermez SOLIDWORKS avant l’installation.",
-        .preparingUpdate: "Préparation de la mise à jour…",
         .updateBusy: "Fermez SOLIDWORKS. Si une mise à jour est en cours, attendez qu’elle se termine.",
         .updateInstallFailed: "Impossible d’installer la mise à jour. Réessayez ou téléchargez-la depuis Releases.",
         .finderOpenFailed: "Impossible d’ouvrir les fichiers dans la session SOLIDWORKS en cours. Réessayez quand elle est prête.",
@@ -149,8 +137,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .upToDate: "El lanzador está actualizado.",
         .updateCheckFailed: "No se pudieron buscar actualizaciones. Inténtalo más tarde.",
         .installUpdate: "Instalar actualización",
-        .installNote: "El lanzador verificará la actualización y se volverá a abrir. Cierra SOLIDWORKS antes de instalar.",
-        .preparingUpdate: "Preparando la actualización…",
         .updateBusy: "Cierra SOLIDWORKS. Si hay una actualización en curso, espera a que termine.",
         .updateInstallFailed: "No se pudo instalar la actualización. Inténtalo de nuevo o descárgala desde Releases.",
         .finderOpenFailed: "No se pudieron abrir los archivos en la sesión actual de SOLIDWORKS. Inténtalo cuando esté lista.",
@@ -170,8 +156,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .upToDate: "ランチャーは最新です。",
         .updateCheckFailed: "アップデートを確認できませんでした。後でもう一度お試しください。",
         .installUpdate: "アップデートをインストール",
-        .installNote: "ランチャーはアップデートを検証し、再度開きます。インストール前に SOLIDWORKS を終了してください。",
-        .preparingUpdate: "アップデートを準備中…",
         .updateBusy: "SOLIDWORKS を終了してください。アップデート中の場合は完了までお待ちください。",
         .updateInstallFailed: "インストールできませんでした。再試行するか Releases からダウンロードしてください。",
         .finderOpenFailed: "実行中の SOLIDWORKS セッションでファイルを開けませんでした。準備ができてから再試行してください。",
@@ -191,8 +175,6 @@ let supportStrings: [UILanguage: [SupportKey: String]] = [
         .upToDate: "O inicializador está atualizado.",
         .updateCheckFailed: "Não foi possível verificar atualizações. Tente novamente mais tarde.",
         .installUpdate: "Instalar atualização",
-        .installNote: "O inicializador verificará a atualização e abrirá novamente. Feche o SOLIDWORKS antes de instalar.",
-        .preparingUpdate: "Preparando a atualização…",
         .updateBusy: "Feche o SOLIDWORKS. Se houver uma atualização em andamento, aguarde a conclusão.",
         .updateInstallFailed: "Não foi possível instalar a atualização. Tente novamente ou baixe em Releases.",
         .finderOpenFailed: "Não foi possível abrir os arquivos na sessão atual do SOLIDWORKS. Tente quando ela estiver pronta.",

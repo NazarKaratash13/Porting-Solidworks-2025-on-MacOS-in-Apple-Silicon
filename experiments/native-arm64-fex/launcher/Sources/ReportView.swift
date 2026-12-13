@@ -195,9 +195,11 @@ struct ReportView: View {
         HStack {
             Button(engine.t(.showInFinder)) { NSWorkspace.shared.activateFileViewerSelecting([archive]) }
             ShareLink(item: archive) { Text(engine.t(.reportShare)) }
-            Button(engine.t(.openGitHub)) {
-                NSWorkspace.shared.activateFileViewerSelecting([archive])
-                NSWorkspace.shared.open(LauncherReport.issue(text: text, facts: facts))
+            if let project = Engine.projectURL {
+                Button(engine.t(.openGitHub)) {
+                    NSWorkspace.shared.activateFileViewerSelecting([archive])
+                    NSWorkspace.shared.open(LauncherReport.issue(text: text, facts: facts, project: project))
+                }
             }
             Spacer()
             Button(engine.t(.ok)) { dismiss() }.keyboardShortcut(.defaultAction)

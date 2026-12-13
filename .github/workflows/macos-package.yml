@@ -66,7 +66,7 @@ jobs:
         env:
           INPUT_RELEASE: v0.7.0
           INPUT_SHA256: b4e253a7eef1d9cb325c77573cc7b8e2e362bcab0b1f68c08e4a9e8399da2fa1
-          REPOSITORY: NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon
+          REPOSITORY: ${{ github.repository }}
         run: |
           fex=experiments/native-arm64-fex
           # The bridge is built from this checkout. Only the overlay and prebuilt Wine modules

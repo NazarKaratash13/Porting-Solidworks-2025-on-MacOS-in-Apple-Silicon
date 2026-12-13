@@ -34,7 +34,9 @@ enum NewUnits: String, CaseIterable, Identifiable {
 @MainActor
 final class Engine: ObservableObject {
     static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-    static let releaseURL = URL(string: "https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases")!
+    /// The project page (SWProjectURL, from release.json); none in a bare test build.
+    static let projectURL = (Bundle.main.object(forInfoDictionaryKey: "SWProjectURL") as? String).flatMap(URL.init(string:))
+    static let releaseURL = projectURL?.appendingPathComponent("releases")
 
     @Published var state: SessionState = .ready
     @Published var languageChoice: String { didSet { defaults.set(languageChoice, forKey: "launcherLanguage") } }

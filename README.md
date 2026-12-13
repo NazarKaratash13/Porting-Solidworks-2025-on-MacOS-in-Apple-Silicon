@@ -2,7 +2,7 @@
 
 Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed, with RealView, Simulation and real Finder integration. The ARM64 build runs through FEX and Wine, and it draws through CADMetalGL, an OpenGL driver for Metal tuned for CAD.
 
-**[Download v0.7.0](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.0)** · [Release notes](docs/RELEASE-v0.7.0.md) · [Русская версия](README.ru.md)
+**[Download v0.7.1](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.1)** · [Release notes](docs/RELEASE-v0.7.1.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [Русская версия](README.ru.md)
 
 ![MyCNC with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
@@ -16,6 +16,8 @@ Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed
 - **Units of new documents.** Choose millimetres, SI, centimetres or inches in the launcher.
 - **Finder panels for every save,** in every interface language. Menu bar commands have their SOLIDWORKS icons.
 - **SOLIDWORKS starts about a minute sooner.**
+
+[v0.7.1](docs/RELEASE-v0.7.1.md): signed updates that keep your settings and can go back.
 
 Between v0.6.0 and v0.6.4: [launcher updates and activity](docs/RELEASE-v0.6.1.md), [less memory](docs/RELEASE-v0.6.2.md), [faster zoom](docs/RELEASE-v0.6.3.md), [shaded views twice as fast](docs/RELEASE-v0.6.4.md).
 
@@ -65,7 +67,7 @@ Double-clicking a file opens it in SOLIDWORKS, or in the copy that's already run
 
 You need an Apple Silicon Mac and macOS 14 or later. v0.7.0 was tested on an Apple M4 with 16 GB running macOS 27.2. The app holds the launcher, the graphics driver, the Wine modules and the Finder extensions. It contains no SOLIDWORKS files, license, Wine runtime or Windows components.
 
-From v0.6.1, the **Launcher** menu checks for updates from official GitHub Releases. Close SOLIDWORKS before installing an update. **Report an issue** makes a ZIP file with your description, a screenshot and a redacted log for you to review and send yourself. **SOLIDWORKS activity** shows your total time and a daily calendar stored on this Mac. The **SOLIDWORKS language** picker applies the selected installed language on the next CAD launch. Automatic mode follows the first installed match in the macOS language list.
+The launcher updates itself: a new version shows under the version tags, with its notes. Updates are signed, change only the app, copy your settings first and can be undone in *Settings › Updates* ([how updates work](docs/UPDATES.md)). Close SOLIDWORKS before installing an update. **Report an issue** makes a ZIP file with your description, a screenshot and a redacted log for you to review and send yourself. **SOLIDWORKS activity** shows your total time and a daily calendar stored on this Mac. The **SOLIDWORKS language** picker applies the selected installed language on the next CAD launch. Automatic mode follows the first installed match in the macOS language list.
 
 ## Excel and data exchange
 

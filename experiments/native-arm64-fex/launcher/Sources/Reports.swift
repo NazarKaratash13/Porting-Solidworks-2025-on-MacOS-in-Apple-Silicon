@@ -3,8 +3,9 @@ import Foundation
 /// A problem report: a ZIP file the user makes, reads and sends. The launcher itself sends nothing.
 enum LauncherReport {
     /// A GitHub issue to review and post. It is public, so it only has what the user wrote and the environment.
-    static func issue(text: String = "", facts: [String]) -> URL {
-        var url = URLComponents(string: "https://github.com/\(UpdateRelease.repository)/issues/new")!
+    /// A new issue on the project page, filled in.
+    static func issue(text: String = "", facts: [String], project: URL) -> URL {
+        var url = URLComponents(url: project.appendingPathComponent("issues/new"), resolvingAgainstBaseURL: false)!
         let title = text.split(separator: "\n").first.map { String($0.prefix(80)) } ?? "SOLIDWORKS launcher issue"
         let body = """
         ### What happened

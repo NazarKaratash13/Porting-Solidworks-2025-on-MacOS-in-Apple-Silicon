@@ -57,7 +57,7 @@ struct LauncherView: View {
     @State private var showSetup = false
     @State private var showActivity = false
     @State private var showReport = false
-    @State private var confirmUpdate = false
+    @State private var confirmGoBack = false
     @State private var dropping = false
     @StateObject private var updates = LauncherUpdates()
 
@@ -94,11 +94,16 @@ struct LauncherView: View {
         .sheet(isPresented: $showReport) { ReportView(engine: engine) }
         .onAppear { if engine.state == .setup { showSetup = true } }
         .task { await updates.schedule(engine: engine) }
-        .confirmationDialog(engine.t(.installUpdate), isPresented: $confirmUpdate) {
-            Button(engine.t(.installUpdate)) { Task { await updates.install(engine: engine) } }
+        .sheet(item: $updates.sheet) { UpdateView(engine: engine, updates: updates, sheet: $0) }
+        .confirmationDialog(String(format: engine.t(.updateBackConfirm), updates.previous?.version ?? ""),
+                            isPresented: $confirmGoBack) {
+            Button(String(format: engine.t(.updateBack), updates.previous?.version ?? "").replacingOccurrences(of: "…", with: "")
+                    .trimmingCharacters(in: .whitespaces)) {
+                Task { await updates.goBack(engine: engine) }
+            }
             Button(engine.t(.cancel), role: .cancel) {}
         } message: {
-            Text("v\(Engine.version) → v\(updates.release?.version ?? "")\n" + engine.t(.installNote))
+            Text(engine.t(.updateBackNote))
         }
         .alert(engine.alert == nil ? engine.t(.checkUpdates) : engine.t(.errorTitle),
                isPresented: Binding(get: { engine.alert != nil || engine.notice != nil },
@@ -185,6 +190,18 @@ struct LauncherView: View {
                 Tag("ARM64 · FEX")
             }
             .padding(.top, 12)
+            if let release = updates.release, !updates.skipped, updates.phase == .idle {
+                Button { updates.sheet = .offer(release) } label: {
+                    Label(String(format: engine.t(.updateAvailable), release.version), systemImage: "arrow.down.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 12).frame(height: 28)
+                        .background(Capsule().fill(accent.opacity(0.28)))
+                        .overlay(Capsule().strokeBorder(accent.opacity(0.6)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 14)
+            }
             Spacer()
             status
                 .padding(.bottom, 14)
@@ -213,12 +230,18 @@ struct LauncherView: View {
             }
             Menu {
                 if let release = updates.release {
-                    Button(engine.t(.installUpdate) + " · v" + release.version) { confirmUpdate = true }
+                    Button(engine.t(.installUpdate) + " · v" + release.version) { updates.sheet = .offer(release) }
                         .disabled(engine.installingUpdate)
                 }
                 Button(engine.t(.checkUpdates)) { Task { await updates.check(engine: engine, interactive: true) } }
-                    .disabled(updates.checking)
-                Button(engine.t(.releaseNotes)) { NSWorkspace.shared.open(Engine.releaseURL) }
+                    .disabled(updates.checking || engine.installingUpdate)
+                if let previous = updates.previous {
+                    Button(String(format: engine.t(.updateBack), previous.version)) { confirmGoBack = true }
+                        .disabled(engine.installingUpdate)
+                }
+                if let page = updates.release?.page ?? Engine.releaseURL {
+                    Button(engine.t(.releaseNotes)) { NSWorkspace.shared.open(page) }
+                }
                 Divider()
                 Button(engine.t(.activity)) { showActivity = true }
                 Button(engine.t(.reportIssue)) { showReport = true }
@@ -258,10 +281,16 @@ struct LauncherView: View {
     }
 
     @ViewBuilder private var status: some View {
-        if engine.installingUpdate {
+        if case .downloading(let fraction) = updates.phase {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(String(format: engine.t(.updateDownloading), Int(fraction * 100)))
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+                ProgressView(value: fraction).frame(maxWidth: 240)
+            }
+        } else if engine.installingUpdate {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
-                Text(engine.t(.preparingUpdate)).font(.system(size: 13, weight: .medium))
+                Text(engine.t(.updateInstalling)).font(.system(size: 13, weight: .medium))
             }
         } else {
             sessionStatus
@@ -385,6 +414,28 @@ struct LauncherView: View {
                 }
                 .labelsHidden()
                 .frame(maxWidth: 260, alignment: .leading)
+            }
+            Card(title: engine.t(.updatesTitle), symbol: "arrow.triangle.2.circlepath") {
+                Toggle(isOn: $updates.automatic) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(engine.t(.updateAuto)).font(.system(size: 13, weight: .medium))
+                        Text(engine.t(.updateAutoNote)).font(.system(size: 12)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Text(verbatim: "v\(Engine.version)").font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let previous = updates.previous {
+                        Button(String(format: engine.t(.updateBack), previous.version)) { confirmGoBack = true }
+                            .controlSize(.small)
+                            .disabled(engine.installingUpdate)
+                    }
+                    Button(engine.t(.checkUpdates)) { Task { await updates.check(engine: engine, interactive: true) } }
+                        .controlSize(.small)
+                        .disabled(updates.checking || engine.installingUpdate)
+                }
             }
             Card(title: engine.t(.finder), symbol: "folder") {
                 HStack(spacing: 8) {
