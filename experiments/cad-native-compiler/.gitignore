@@ -1,0 +1,9 @@
+third_party/
+build/
+cache/
+out/
+*.o
+*.dylib
+*.dSYM/
+__pycache__/
+.DS_Store

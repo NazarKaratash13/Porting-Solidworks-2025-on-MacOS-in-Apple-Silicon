@@ -1,0 +1,374 @@
+{
+  "schema": 1,
+  "generated_utc": "2026-12-14T10:04:08Z",
+  "cpu": {
+    "brand": "Apple M4",
+    "cpufamily": 1867590060,
+    "cpusubfamily": 2,
+    "cputype": 16777228,
+    "cpusubtype": 2,
+    "logical_cpus": 10,
+    "physical_cpus": 10,
+    "memsize_bytes": 17179869184,
+    "page_size": 16384,
+    "vm_page_size_runtime": 16384,
+    "cacheline_bytes": 128,
+    "clusters": [
+      {
+        "name": "Performance",
+        "perflevel": 0,
+        "physicalcpu": 4,
+        "logicalcpu": 4,
+        "l1icachesize": 196608,
+        "l1dcachesize": 131072,
+        "l2cachesize": 16777216,
+        "cpusperl2": 4
+      },
+      {
+        "name": "Efficiency",
+        "perflevel": 1,
+        "physicalcpu": 6,
+        "logicalcpu": 6,
+        "l1icachesize": 131072,
+        "l1dcachesize": 65536,
+        "l2cachesize": 4194304,
+        "cpusperl2": 6
+      }
+    ]
+  },
+  "arm_features": {
+    "FEAT_CRC32": true,
+    "FEAT_LSE": true,
+    "FEAT_LSE2": true,
+    "FEAT_LRCPC": true,
+    "FEAT_LRCPC2": true,
+    "FEAT_RDM": true,
+    "FEAT_DotProd": true,
+    "FEAT_FP16": true,
+    "FEAT_FHM": true,
+    "FEAT_BF16": true,
+    "FEAT_I8MM": true,
+    "FEAT_AES": true,
+    "FEAT_SHA256": true,
+    "FEAT_SHA3": true,
+    "FEAT_FCMA": true,
+    "FEAT_JSCVT": true,
+    "FEAT_FRINTTS": true,
+    "FEAT_FlagM": true,
+    "FEAT_FlagM2": true,
+    "FEAT_SB": true,
+    "FEAT_DPB": true,
+    "FEAT_DPB2": true,
+    "FEAT_PAuth": true,
+    "FEAT_BTI": true,
+    "FEAT_WFxT": true,
+    "FEAT_ECV": true,
+    "FEAT_AFP": true,
+    "FEAT_SSBS": false,
+    "FEAT_SPECRES": false,
+    "FEAT_CSSC": false,
+    "FEAT_HBC": false,
+    "FEAT_SME": true,
+    "FEAT_SME2": true,
+    "FEAT_SME2p1": false,
+    "FEAT_SME_F64F64": true,
+    "FEAT_SME_I16I64": true,
+    "FEAT_EBF16": false,
+    "FEAT_RPRES": true,
+    "FEAT_MTE": false,
+    "FEAT_FAMINMAX": false,
+    "FEAT_LUT": false,
+    "FEAT_FP8": false,
+    "sme_max_svl_bytes": 64,
+    "AdvSIMD": true,
+    "FP_SyncExceptions": true,
+    "SVE_non_streaming": false
+  },
+  "memory_model": {
+    "architecture": "ARMv8 weakly ordered (other-multi-copy atomic)",
+    "hardware_tso_for_this_process": false,
+    "ldapr_available": true,
+    "unaligned_ldapr_within_16B": true,
+    "lse_atomics": true,
+    "fpcr_ah_x86_nan_and_denormal": true
+  },
+  "software": {
+    "macos": "27.2.1",
+    "macos_build": "26B131",
+    "darwin": "27.2.0",
+    "abi": "darwin-arm64 (AAPCS64 + Apple variations); guest: Windows x64; bridge: ARM64EC",
+    "llvm_version": "",
+    "llvm_host_cpu": "apple-m4",
+    "apple_clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+  },
+  "llvm": {
+    "triple": "arm64-apple-macosx",
+    "cpu": "apple-m4",
+    "confirmed_attrs": [
+      "crc",
+      "lse",
+      "lse2",
+      "rcpc",
+      "rcpc-immo",
+      "rdm",
+      "dotprod",
+      "fullfp16",
+      "fp16fml",
+      "bf16",
+      "i8mm",
+      "aes",
+      "sha2",
+      "sha3",
+      "complxnum",
+      "jsconv",
+      "fptoint",
+      "flagm",
+      "altnzcv",
+      "sb",
+      "ccpp",
+      "ccdp",
+      "pauth",
+      "bti",
+      "wfxt",
+      "ecv",
+      "sme",
+      "sme2",
+      "sme-f64f64",
+      "sme-i16i64"
+    ],
+    "unknown_to_llvm": [
+      "altfp",
+      "rpres"
+    ],
+    "mattr": "+crc,+lse,+lse2,+rcpc,+rcpc-immo,+rdm,+dotprod,+fullfp16,+fp16fml,+bf16,+i8mm,+aes,+sha2,+sha3,+complxnum,+jsconv,+fptoint,+flagm,+altnzcv,+sb,+ccpp,+ccdp,+pauth,+bti,+wfxt,+ecv,+sme,+sme2,+sme-f64f64,+sme-i16i64"
+  },
+  "microbenchmarks": {
+    "method": "best of N runs, mach_absolute_time; cycles = ns * (1 / add-chain latency)",
+    "performance": {
+      "est_freq_ghz": 3.936,
+      "latency_cycles": {
+        "int_add": 1.023,
+        "int_mul": 3.053,
+        "int_udiv64": 7.002,
+        "fp64_add": 2.08,
+        "fp64_mul": 3.117,
+        "fp64_fmadd": 3.121,
+        "fp64_div": 10,
+        "fp64_sqrt": 13.08,
+        "lse_ldaddal_dep": 7.101,
+        "lse_casal_dep": 3.312
+      },
+      "throughput_cycles_per_op": {
+        "int_add": 0.1832,
+        "neon_fma_2d": 0.2501,
+        "load_plain": 0.4139,
+        "load_ldapr": 1.222,
+        "store_plain": 0.5047,
+        "store_stlr": 1,
+        "dmb_ish": 1.502
+      },
+      "fp64": {
+        "scalar_fmadd_latency_cycles": 3.121,
+        "scalar_fmadd_cycles_per_op": 0.261,
+        "neon_fmla_2d_cycles_per_op": 0.2501,
+        "scalar_div_cycles_per_op": 1.096,
+        "neon_div_2d_cycles_per_op": 0.8766,
+        "scalar_sqrt_cycles_per_op": 2.039,
+        "scalar_fma_gflops": 30.16,
+        "neon_fma_gflops": 62.96
+      },
+      "store_then_load_pair_cycles": {
+        "plain_str_ldr": 0.541,
+        "tso_stlr_ldapr": 1.351,
+        "seqcst_stlr_ldar": 1.355,
+        "halfbarrier_dmb_str_ldr_dmbld": 3.522
+      },
+      "branch_cycles": {
+        "predictable_iter": 1.058,
+        "random_iter": 6.06,
+        "mispredict_penalty_est": 10
+      },
+      "unaligned_load_cycles": {
+        "inside_line": 0.3556,
+        "crossing_128B_line": 0.3391,
+        "crossing_16KiB_page": 29.18
+      },
+      "load_to_use_ns": {
+        "ws_16KiB": 0.6793,
+        "ws_96KiB": 0.6793,
+        "ws_1024KiB": 4.812,
+        "ws_6144KiB": 6.514,
+        "ws_24576KiB": 38.19,
+        "ws_131072KiB": 86.43
+      },
+      "memcpy_GBps": 36.95,
+      "sme": {
+        "smstart_smstop_ns": 10.27,
+        "svl_bytes": 64,
+        "fmopa_fp32_ns": 0.2584,
+        "fmopa_fp32_gflops": 1981,
+        "neon_fp32_fma_gflops": 115.4,
+        "fmopa_fp64_ns": 0.258,
+        "fmopa_fp64_gflops": 496.1
+      }
+    },
+    "efficiency": {
+      "est_freq_ghz": 2.61,
+      "note": "run under taskpolicy -c background (E-cores, power-clamped clock)",
+      "latency_cycles": {
+        "int_add": 0.9856,
+        "int_mul": 3.232,
+        "int_udiv64": 7.096,
+        "fp64_add": 2.498,
+        "fp64_mul": 4.185,
+        "fp64_fmadd": 4.216,
+        "fp64_div": 9.993,
+        "fp64_sqrt": 12.97,
+        "lse_ldaddal_dep": 6.206,
+        "lse_casal_dep": 3.151
+      },
+      "throughput_cycles_per_op": {
+        "int_add": 0.3228,
+        "neon_fma_2d": 0.5027,
+        "load_plain": 0.6955,
+        "load_ldapr": 0.5065,
+        "store_plain": 1.007,
+        "store_stlr": 1.033,
+        "dmb_ish": 1.008
+      },
+      "fp64": {
+        "scalar_fmadd_latency_cycles": 4.216,
+        "scalar_fmadd_cycles_per_op": 0.5298,
+        "neon_fmla_2d_cycles_per_op": 0.5027,
+        "scalar_div_cycles_per_op": 1.018,
+        "neon_div_2d_cycles_per_op": 2.046,
+        "scalar_sqrt_cycles_per_op": 2.046,
+        "scalar_fma_gflops": 9.853,
+        "neon_fma_gflops": 20.77
+      },
+      "store_then_load_pair_cycles": {
+        "plain_str_ldr": 1.378,
+        "tso_stlr_ldapr": 1.347,
+        "seqcst_stlr_ldar": 1.351,
+        "halfbarrier_dmb_str_ldr_dmbld": 3.036
+      },
+      "branch_cycles": {
+        "predictable_iter": 2.105,
+        "random_iter": 11.42,
+        "mispredict_penalty_est": 18.63
+      },
+      "unaligned_load_cycles": {
+        "inside_line": 0.7236,
+        "crossing_128B_line": 0.7454,
+        "crossing_16KiB_page": 29.73
+      },
+      "load_to_use_ns": {
+        "ws_16KiB": 1.122,
+        "ws_96KiB": 5.534,
+        "ws_1024KiB": 6.351,
+        "ws_6144KiB": 173.6,
+        "ws_24576KiB": 102.8,
+        "ws_131072KiB": 112.8
+      },
+      "memcpy_GBps": 17.49,
+      "sme": {
+        "smstart_smstop_ns": 11,
+        "svl_bytes": 64,
+        "fmopa_fp32_ns": 1.446,
+        "fmopa_fp32_gflops": 354.1,
+        "neon_fp32_fma_gflops": 42.73,
+        "fmopa_fp64_ns": 1.449,
+        "fmopa_fp64_gflops": 88.35
+      }
+    }
+  },
+  "scaling_gflops": {
+    "method": "n threads start together; aggregate = total flops / (last finish - start)",
+    "threads": [
+      {
+        "n": 1,
+        "neon_fp64_fma": 62.97,
+        "scalar_fp64_fma": 32.03,
+        "sme_fp32_fmopa": 1625,
+        "sme_fp64_fmopa": 431.4
+      },
+      {
+        "n": 2,
+        "neon_fp64_fma": 88.18,
+        "scalar_fp64_fma": 32.93,
+        "sme_fp32_fmopa": 1504,
+        "sme_fp64_fmopa": 34.47
+      },
+      {
+        "n": 3,
+        "neon_fp64_fma": 112.5,
+        "scalar_fp64_fma": 85.01,
+        "sme_fp32_fmopa": 927,
+        "sme_fp64_fmopa": 420.8
+      },
+      {
+        "n": 4,
+        "neon_fp64_fma": 244,
+        "scalar_fp64_fma": 122,
+        "sme_fp32_fmopa": 2081,
+        "sme_fp64_fmopa": 483.8
+      },
+      {
+        "n": 5,
+        "neon_fp64_fma": 204.4,
+        "scalar_fp64_fma": 78.92,
+        "sme_fp32_fmopa": 2233,
+        "sme_fp64_fmopa": 552.7
+      },
+      {
+        "n": 6,
+        "neon_fp64_fma": 225.9,
+        "scalar_fp64_fma": 110.5,
+        "sme_fp32_fmopa": 2002,
+        "sme_fp64_fmopa": 570.4
+      },
+      {
+        "n": 7,
+        "neon_fp64_fma": 241.4,
+        "scalar_fp64_fma": 133.6,
+        "sme_fp32_fmopa": 2211,
+        "sme_fp64_fmopa": 560.1
+      },
+      {
+        "n": 8,
+        "neon_fp64_fma": 293,
+        "scalar_fp64_fma": 151.8,
+        "sme_fp32_fmopa": 2289,
+        "sme_fp64_fmopa": 572
+      },
+      {
+        "n": 9,
+        "neon_fp64_fma": 278.4,
+        "scalar_fp64_fma": 139.7,
+        "sme_fp32_fmopa": 2319,
+        "sme_fp64_fmopa": 560.2
+      },
+      {
+        "n": 10,
+        "neon_fp64_fma": 293.4,
+        "scalar_fp64_fma": 148.9,
+        "sme_fp32_fmopa": 2297,
+        "sme_fp64_fmopa": 579.3
+      }
+    ]
+  },
+  "codegen_strategy": {
+    "tso_scalar_lowering": "ldapr_stlr",
+    "tso_overhead_vs_plain_pair": 2.496,
+    "tso_unaligned_fallback": "halfbarrier_dmb (ldapr/stlr require natural alignment outside LSE2 16B window)",
+    "fp_accumulators_to_hide_latency": 12,
+    "vector_register_bits": 128,
+    "vector_isa": "NEON (no non-streaming SVE on this core)",
+    "sme_breakeven_fp32_macs": 629.3,
+    "sme_policy": "only for proven dense outer-product kernels above breakeven whose guest semantics are fused (FMA3) or exact (integer); never for SSE2 mul+add (FMOPA rounds once, SSE2 twice)",
+    "sme_scaling": "one SME unit per cluster: aggregate does not grow with P-core threads (see scaling_gflops); schedule at most one streaming-mode kernel per cluster",
+    "prefetch": "hardware (no software prefetch unless a measured kernel shows gain)",
+    "llvm_opt_level": "O3",
+    "fp_semantics": "strict IEEE (no fast-math, no contraction of separate x86 mul+add into FMA)"
+  }
+}
