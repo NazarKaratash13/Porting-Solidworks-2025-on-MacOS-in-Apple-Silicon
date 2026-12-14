@@ -64,8 +64,8 @@ jobs:
           brew list mingw-w64 >/dev/null 2>&1 || brew install mingw-w64
       - name: Verify the pinned compatible graphics and Wine modules
         env:
-          INPUT_RELEASE: v0.7.0
-          INPUT_SHA256: b4e253a7eef1d9cb325c77573cc7b8e2e362bcab0b1f68c08e4a9e8399da2fa1
+          INPUT_RELEASE: v0.7.2
+          INPUT_SHA256: ce7628b741ca8814a2d72827c61fbcdd645b9d210c5be418345d3d7348c10ef4
           REPOSITORY: ${{ github.repository }}
         run: |
           fex=experiments/native-arm64-fex

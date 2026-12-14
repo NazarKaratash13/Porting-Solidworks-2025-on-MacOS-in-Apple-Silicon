@@ -2,7 +2,7 @@
 
 Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной скорости, с RealView, Simulation и настоящей интеграцией с Finder. Сборка работает как ARM64 через FEX и Wine, а рисует через CADMetalGL — драйвер OpenGL поверх Metal, настроенный под CAD.
 
-**[Скачать v0.7.1](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.1)** · [Что нового (англ.)](docs/RELEASE-v0.7.1.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [English](README.md)
+**[Скачать v0.7.2](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.2)** · [Что нового (англ.)](docs/RELEASE-v0.7.2.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [English](README.md)
 
 ![MyCNC с RealView, тенями и ambient occlusion на Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
@@ -17,7 +17,7 @@ Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной
 - **Панели Finder при любом сохранении** и на любом языке интерфейса. У команд в строке меню появились иконки SOLIDWORKS.
 - **SOLIDWORKS запускается примерно на минуту быстрее.**
 
-[v0.7.1](docs/RELEASE-v0.7.1.md): подписанные обновления, которые сохраняют настройки и которые можно откатить.
+[v0.7.1](docs/RELEASE-v0.7.1.md): подписанные обновления, которые сохраняют настройки и которые можно откатить. [v0.7.2](docs/RELEASE-v0.7.2.md): работают кривые, управляемые уравнением; в движке теперь `glu32` с NURBS.
 
 Что появилось между v0.6.0 и v0.6.4: [обновления и активность в лаунчере](docs/RELEASE-v0.6.1.md), [меньше расход памяти](docs/RELEASE-v0.6.2.md), [быстрый зум](docs/RELEASE-v0.6.3.md), [вдвое быстрее режим Shaded](docs/RELEASE-v0.6.4.md).
 
@@ -83,6 +83,16 @@ Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной
 - **По умолчанию края не сглаживаются.** Полноэкранное сглаживание включается в лаунчере и берёт 4 сэмпла, которые есть у GPU Apple; SOLIDWORKS просит 8. Один кадр сборки двигателя на Retina занял с ним 35 мс, без него — 20 мс. Собственная настройка SOLIDWORKS «сглаживание кромок» ни на что не влияет.
 - Управления Excel для Windows нет, см. выше.
 - Приложение пока не нотаризовано.
+- Вспомогательные линии рисуются сплошными, а не штриховыми.
+
+## Исследования
+
+Работа в этом репозитории, которая пока не входит в приложение:
+
+- [CAD Native Compiler](experiments/cad-native-compiler): экспериментальный AOT-перекомпилятор из x86-64 в ARM64EC. Он выполняет горячие функции нативно внутри FEX и сохраняет x86-семантику плавающей точки и порядка памяти. На тестовых ядрах под Wine + FEX результаты побитно совпадают с x86, среднее геометрическое ускорение относительно FEX 1,11×. SOLIDWORKS им пока не ускоряется. [Отчёт](experiments/cad-native-compiler/docs/REPORT_RU.md).
+- [CADPerf](tools/cadperf): MCP-сервер для замеров производительности. Он записывает трассы Instruments и `sample`, сопоставляет код FEX с x86-функциями SOLIDWORKS и сравнивает серии A/B.
+- [glu32 с NURBS](experiments/native-arm64-fex/ui-lab/CADNativeUI/GLU32_NURBS_RU.md): как нашли и исправили сбой кривой, управляемой уравнением.
+- [Замеры](docs/BENCHMARKS_RU.md) и [инженерный аудит](docs/SOLIDWORKS_V3_ENGINEERING_AUDIT_RU.md).
 
 ## Сборка из исходников
 

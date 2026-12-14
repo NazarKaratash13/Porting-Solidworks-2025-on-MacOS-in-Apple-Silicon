@@ -2,7 +2,7 @@
 
 Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed, with RealView, Simulation and real Finder integration. The ARM64 build runs through FEX and Wine, and it draws through CADMetalGL, an OpenGL driver for Metal tuned for CAD.
 
-**[Download v0.7.1](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.1)** · [Release notes](docs/RELEASE-v0.7.1.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [Русская версия](README.ru.md)
+**[Download v0.7.2](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.2)** · [Release notes](docs/RELEASE-v0.7.2.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [Русская версия](README.ru.md)
 
 ![MyCNC with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
@@ -17,7 +17,7 @@ Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed
 - **Finder panels for every save,** in every interface language. Menu bar commands have their SOLIDWORKS icons.
 - **SOLIDWORKS starts about a minute sooner.**
 
-[v0.7.1](docs/RELEASE-v0.7.1.md): signed updates that keep your settings and can go back.
+[v0.7.1](docs/RELEASE-v0.7.1.md): signed updates that keep your settings and can go back. [v0.7.2](docs/RELEASE-v0.7.2.md): Equation Driven Curves work; the engine brings a `glu32` with a NURBS renderer.
 
 Between v0.6.0 and v0.6.4: [launcher updates and activity](docs/RELEASE-v0.6.1.md), [less memory](docs/RELEASE-v0.6.2.md), [faster zoom](docs/RELEASE-v0.6.3.md), [shaded views twice as fast](docs/RELEASE-v0.6.4.md).
 
@@ -83,6 +83,16 @@ The launcher updates itself: a new version shows under the version tags, with it
 - **Edges aren't smoothed by default.** Full-scene anti-aliasing is a switch in the launcher and uses the 4 samples Apple GPUs have; SOLIDWORKS asks for 8. One picture of an engine assembly on a Retina display took 35 ms with it and 20 ms without. SOLIDWORKS' own *anti-aliased edges* option has no effect.
 - Windows Excel automation isn't available, as described above.
 - The app isn't notarized yet.
+- Construction lines are drawn solid, not dashed.
+
+## Research
+
+Work in this repository that isn't part of the app yet:
+
+- [CAD Native Compiler](experiments/cad-native-compiler): an experimental ahead-of-time recompiler from x86-64 to ARM64EC that runs hot functions natively inside FEX, with x86 floating point and memory ordering kept. On test kernels under Wine + FEX it is bit-identical to x86 and 1.11× FEX on geometric mean. SOLIDWORKS is not yet accelerated with it. [Report (Russian)](experiments/cad-native-compiler/docs/REPORT_RU.md).
+- [CADPerf](tools/cadperf): an MCP server for performance runs. It records Instruments and `sample` traces, maps FEX code back to x86 functions of SOLIDWORKS and compares A/B series.
+- [glu32 with NURBS](experiments/native-arm64-fex/ui-lab/CADNativeUI/GLU32_NURBS_RU.md): how the Equation Driven Curve failure was traced and fixed (Russian).
+- [Benchmarks](docs/BENCHMARKS.md) and the [engineering audit](docs/SOLIDWORKS_V3_ENGINEERING_AUDIT_RU.md).
 
 ## Build from source
 
