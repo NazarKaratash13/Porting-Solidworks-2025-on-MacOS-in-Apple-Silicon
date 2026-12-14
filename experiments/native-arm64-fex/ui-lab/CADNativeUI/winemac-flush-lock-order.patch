@@ -1,0 +1,119 @@
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index 4df39ee..e1f2780 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -267,6 +267,7 @@ extern void macdrv_ime_set_text(HWND hwnd, CFStringRef text, bool complete,
+ extern bool macdrv_client_surface_acquire_metal_swapchain(struct macdrv_client_surface *surface);
+ 
+ extern struct macdrv_win_data *get_win_data(HWND hwnd);
++extern struct macdrv_win_data *get_win_data_for_flush(HWND hwnd, int *busy);
+ extern bool macdrv_is_remote_child(HWND hwnd);
+ extern void macdrv_ensure_remote_child(struct macdrv_win_data *data);
+ extern void macdrv_set_remote_cursor_index(WPARAM index);
+diff --git a/dlls/winemac.drv/surface.c b/dlls/winemac.drv/surface.c
+index a268a8d..08176df 100644
+--- a/dlls/winemac.drv/surface.c
++++ b/dlls/winemac.drv/surface.c
+@@ -156,6 +156,7 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+     IOSurfaceRef io_surface = surface->back_buffer;
+     bool use_alpha = !!window_surface->alpha_mask;
+     struct macdrv_win_data *data;
++    int busy = 0;
+     vImage_Buffer src = {
+         .data = (void *)color_bits,
+         .height = IOSurfaceGetHeight(io_surface),
+@@ -173,7 +174,7 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+      * layer, copied, as Core Animation reads them later on the main thread while GDI keeps drawing */
+     if (!surface->window)
+     {
+-        if ((data = get_win_data(window_surface->hwnd)))
++        if ((data = get_win_data_for_flush(window_surface->hwnd, &busy)))
+         {
+             int width = data->rects.visible.right - data->rects.visible.left;
+             int height = data->rects.visible.bottom - data->rects.visible.top;
+@@ -207,7 +208,7 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+             }
+             release_win_data(data);
+         }
+-        return TRUE;
++        return !busy;
+     }
+ 
+     if (shape_changed && shape_bits) update_shape(&surface->shape_mask, shape_info, shape_bits);
+@@ -282,7 +283,7 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+     /* The window may have been previously drawn with client_surface, for example, when the window
+      * had been a target for a D3D swapchain. Hide the client_view so that it doesn't occlude the
+      * content in the window_surface */
+-    if ((data = get_win_data(window_surface->hwnd)))
++    if ((data = get_win_data_for_flush(window_surface->hwnd, &busy)))
+     {
+         if (data->client_view)
+         {
+@@ -292,7 +293,7 @@ static BOOL macdrv_surface_flush(struct window_surface *window_surface, const RE
+         release_win_data(data);
+     }
+ 
+-    return TRUE;
++    return !busy;
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 128775b..853f59c 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -31,6 +31,7 @@
+ #include "macdrv.h"
+ 
+ #include <IOKit/pwr_mgt/IOPMLib.h>
++#include <unistd.h>
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(macdrv);
+ 
+@@ -230,6 +231,46 @@ struct macdrv_win_data *get_win_data(HWND hwnd)
+ }
+ 
+ 
++/***********************************************************************
++ *              get_win_data_for_flush
++ *
++ * CADNativeUI: get_win_data for a window surface flush.  Win32u can flush a surface while it holds the
++ * user lock (update_surface_region -> window_surface_set_shape), and macdrv_WindowPosChanged holds
++ * win_data_mutex while it reads window longs, which takes the user lock.  Two threads doing that at
++ * once waited for each other for ever (SOLIDWORKS opening an assembly: its main thread and its model
++ * loading thread).  With CADNATIVEUI_FLUSH_TRYLOCK=1 the flush waits at most a few milliseconds and
++ * then sets *busy; the caller leaves the surface dirty, so the next flush does the work.
++ */
++struct macdrv_win_data *get_win_data_for_flush(HWND hwnd, int *busy)
++{
++    static int enabled = -1;
++    struct macdrv_win_data *data;
++    int tries;
++
++    *busy = 0;
++    if (enabled < 0)
++    {
++        const char *value = getenv("CADNATIVEUI_FLUSH_TRYLOCK");
++        enabled = value && value[0] == '1';
++    }
++    if (!enabled) return get_win_data(hwnd);
++    if (!hwnd) return NULL;
++    for (tries = 0; pthread_mutex_trylock(&win_data_mutex); tries++)
++    {
++        if (tries == 200)
++        {
++            *busy = 1;
++            return NULL;
++        }
++        usleep(25);
++    }
++    if (win_datas && (data = (struct macdrv_win_data*)CFDictionaryGetValue(win_datas, hwnd)))
++        return data;
++    pthread_mutex_unlock(&win_data_mutex);
++    return NULL;
++}
++
++
+ /***********************************************************************
+  *              release_win_data
+  *
