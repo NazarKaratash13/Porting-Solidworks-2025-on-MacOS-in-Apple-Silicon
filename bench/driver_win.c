@@ -36,9 +36,11 @@ int main(int argc, char** argv) {
     return 2;
   }
   int timing = 0;
+  double spin = 0;  // --spin S: only run the kernels through FEX for S seconds (a workload for profilers)
   const char* rt = NULL;
   for (int i = 3; i < argc; i++)
     if (!strcmp(argv[i], "--time")) timing = 6;
+    else if (!strcmp(argv[i], "--spin") && i + 1 < argc) spin = atof(argv[++i]);
     else rt = argv[i];
   HMODULE km = LoadLibraryA(argv[1]);
   if (!km) {
@@ -52,6 +54,17 @@ int main(int argc, char** argv) {
   if (read_results(argv[2], &ref)) {
     printf("cannot read oracle %s\n", argv[2]);
     return 1;
+  }
+  if (spin > 0) {
+    make_inputs();
+    double end = now_ns() + spin * 1e9;
+    long rounds = 0;
+    while (now_ns() < end) {
+      for (int k = 0; k < NK; k++) run_one(&be, k, 0);
+      rounds++;
+    }
+    printf("spin: %ld rounds\n", rounds);
+    return 0;
   }
   run_all(&be, &c, timing);
   int bad = compare("C (FEX)", &c, &ref);
