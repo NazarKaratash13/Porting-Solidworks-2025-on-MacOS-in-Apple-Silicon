@@ -1,0 +1,274 @@
+{
+  "schema": 1,
+  "generated_utc": "2026-12-14T09:55:17Z",
+  "cpu": {
+    "brand": "Apple M4",
+    "cpufamily": 1867590060,
+    "cpusubfamily": 2,
+    "cputype": 16777228,
+    "cpusubtype": 2,
+    "logical_cpus": 10,
+    "physical_cpus": 10,
+    "memsize_bytes": 17179869184,
+    "page_size": 16384,
+    "vm_page_size_runtime": 16384,
+    "cacheline_bytes": 128,
+    "clusters": [
+      {
+        "name": "Performance",
+        "perflevel": 0,
+        "physicalcpu": 4,
+        "logicalcpu": 4,
+        "l1icachesize": 196608,
+        "l1dcachesize": 131072,
+        "l2cachesize": 16777216,
+        "cpusperl2": 4
+      },
+      {
+        "name": "Efficiency",
+        "perflevel": 1,
+        "physicalcpu": 6,
+        "logicalcpu": 6,
+        "l1icachesize": 131072,
+        "l1dcachesize": 65536,
+        "l2cachesize": 4194304,
+        "cpusperl2": 6
+      }
+    ]
+  },
+  "arm_features": {
+    "FEAT_CRC32": true,
+    "FEAT_LSE": true,
+    "FEAT_LSE2": true,
+    "FEAT_LRCPC": true,
+    "FEAT_LRCPC2": true,
+    "FEAT_RDM": true,
+    "FEAT_DotProd": true,
+    "FEAT_FP16": true,
+    "FEAT_FHM": true,
+    "FEAT_BF16": true,
+    "FEAT_I8MM": true,
+    "FEAT_AES": true,
+    "FEAT_SHA256": true,
+    "FEAT_SHA3": true,
+    "FEAT_FCMA": true,
+    "FEAT_JSCVT": true,
+    "FEAT_FRINTTS": true,
+    "FEAT_FlagM": true,
+    "FEAT_FlagM2": true,
+    "FEAT_SB": true,
+    "FEAT_DPB": true,
+    "FEAT_DPB2": true,
+    "FEAT_PAuth": true,
+    "FEAT_BTI": true,
+    "FEAT_WFxT": true,
+    "FEAT_ECV": true,
+    "FEAT_AFP": true,
+    "FEAT_SSBS": false,
+    "FEAT_SPECRES": false,
+    "FEAT_CSSC": false,
+    "FEAT_HBC": false,
+    "FEAT_SME": true,
+    "FEAT_SME2": true,
+    "FEAT_SME2p1": false,
+    "FEAT_SME_F64F64": true,
+    "FEAT_SME_I16I64": true,
+    "FEAT_EBF16": false,
+    "FEAT_RPRES": true,
+    "FEAT_MTE": false,
+    "FEAT_FAMINMAX": false,
+    "FEAT_LUT": false,
+    "FEAT_FP8": false,
+    "sme_max_svl_bytes": 64,
+    "AdvSIMD": true,
+    "FP_SyncExceptions": true,
+    "SVE_non_streaming": false
+  },
+  "memory_model": {
+    "architecture": "ARMv8 weakly ordered (other-multi-copy atomic)",
+    "hardware_tso_for_this_process": false,
+    "ldapr_available": true,
+    "unaligned_ldapr_within_16B": true,
+    "lse_atomics": true,
+    "fpcr_ah_x86_nan_and_denormal": true
+  },
+  "software": {
+    "macos": "27.2.1",
+    "macos_build": "26B131",
+    "darwin": "27.2.0",
+    "abi": "darwin-arm64 (AAPCS64 + Apple variations); guest: Windows x64; bridge: ARM64EC",
+    "llvm_version": "",
+    "llvm_host_cpu": "apple-m4",
+    "apple_clang": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+  },
+  "llvm": {
+    "triple": "arm64-apple-macosx",
+    "cpu": "apple-m4",
+    "confirmed_attrs": [
+      "crc",
+      "lse",
+      "lse2",
+      "rcpc",
+      "rcpc-immo",
+      "rdm",
+      "dotprod",
+      "fullfp16",
+      "fp16fml",
+      "bf16",
+      "i8mm",
+      "aes",
+      "sha2",
+      "sha3",
+      "complxnum",
+      "jsconv",
+      "fptoint",
+      "flagm",
+      "altnzcv",
+      "sb",
+      "ccpp",
+      "ccdp",
+      "pauth",
+      "bti",
+      "wfxt",
+      "ecv",
+      "sme",
+      "sme2",
+      "sme-f64f64",
+      "sme-i16i64"
+    ],
+    "unknown_to_llvm": [
+      "altfp",
+      "rpres"
+    ],
+    "mattr": "+crc,+lse,+lse2,+rcpc,+rcpc-immo,+rdm,+dotprod,+fullfp16,+fp16fml,+bf16,+i8mm,+aes,+sha2,+sha3,+complxnum,+jsconv,+fptoint,+flagm,+altnzcv,+sb,+ccpp,+ccdp,+pauth,+bti,+wfxt,+ecv,+sme,+sme2,+sme-f64f64,+sme-i16i64"
+  },
+  "microbenchmarks": {
+    "method": "best of N runs, mach_absolute_time; cycles = ns * (1 / add-chain latency)",
+    "performance": {
+      "est_freq_ghz": 4.417,
+      "latency_cycles": {
+        "int_add": 1.001,
+        "int_mul": 3.021,
+        "int_udiv64": 7.002,
+        "fp64_add": 2.091,
+        "fp64_mul": 3.099,
+        "fp64_fmadd": 3.094,
+        "fp64_div": 10.01,
+        "fp64_sqrt": 13.02,
+        "lse_ldaddal_dep": 7.002,
+        "lse_casal_dep": 3.266
+      },
+      "throughput_cycles_per_op": {
+        "int_add": 0.1773,
+        "neon_fma_2d": 0.2501,
+        "load_plain": 0.3997,
+        "load_ldapr": 1.21,
+        "store_plain": 0.5002,
+        "store_stlr": 1,
+        "dmb_ish": 1.5
+      },
+      "store_then_load_pair_cycles": {
+        "plain_str_ldr": 0.5332,
+        "tso_stlr_ldapr": 1.376,
+        "seqcst_stlr_ldar": 1.344,
+        "halfbarrier_dmb_str_ldr_dmbld": 3.501
+      },
+      "branch_cycles": {
+        "predictable_iter": 1.053,
+        "random_iter": 6.242,
+        "mispredict_penalty_est": 10.38
+      },
+      "unaligned_load_cycles": {
+        "inside_line": 0.3417,
+        "crossing_128B_line": 0.3411,
+        "crossing_16KiB_page": 29.39
+      },
+      "load_to_use_ns": {
+        "ws_16KiB": 0.6811,
+        "ws_96KiB": 0.6809,
+        "ws_1024KiB": 5.843,
+        "ws_6144KiB": 7.52,
+        "ws_24576KiB": 32.01,
+        "ws_131072KiB": 86.41
+      },
+      "memcpy_GBps": 42.55,
+      "sme": {
+        "smstart_smstop_ns": 9.163,
+        "svl_bytes": 64,
+        "fmopa_fp32_ns": 0.254,
+        "fmopa_fp32_gflops": 2015,
+        "neon_fp32_fma_gflops": 141.3
+      }
+    },
+    "efficiency": {
+      "est_freq_ghz": 1.849,
+      "note": "run under taskpolicy -c background (E-cores, power-clamped clock)",
+      "latency_cycles": {
+        "int_add": 1.293,
+        "int_mul": 4.4,
+        "int_udiv64": 7.169,
+        "fp64_add": 2.973,
+        "fp64_mul": 5.011,
+        "fp64_fmadd": 4.377,
+        "fp64_div": 8.723,
+        "fp64_sqrt": 15.73,
+        "lse_ldaddal_dep": 8.821,
+        "lse_casal_dep": 2.217
+      },
+      "throughput_cycles_per_op": {
+        "int_add": 0.2889,
+        "neon_fma_2d": 0.5859,
+        "load_plain": 0.8425,
+        "load_ldapr": 0.3717,
+        "store_plain": 1.247,
+        "store_stlr": 1.193,
+        "dmb_ish": 0.9565
+      },
+      "store_then_load_pair_cycles": {
+        "plain_str_ldr": 1.464,
+        "tso_stlr_ldapr": 1.459,
+        "seqcst_stlr_ldar": 1.573,
+        "halfbarrier_dmb_str_ldr_dmbld": 3.922
+      },
+      "branch_cycles": {
+        "predictable_iter": 1.189,
+        "random_iter": 13.28,
+        "mispredict_penalty_est": 24.18
+      },
+      "unaligned_load_cycles": {
+        "inside_line": 0.8361,
+        "crossing_128B_line": 0.9926,
+        "crossing_16KiB_page": 38.19
+      },
+      "load_to_use_ns": {
+        "ws_16KiB": 1.632,
+        "ws_96KiB": 7.68,
+        "ws_1024KiB": 7.744,
+        "ws_6144KiB": 114.8,
+        "ws_24576KiB": 191.5,
+        "ws_131072KiB": 137.4
+      },
+      "memcpy_GBps": 12.07,
+      "sme": {
+        "smstart_smstop_ns": 13.15,
+        "svl_bytes": 64,
+        "fmopa_fp32_ns": 1.752,
+        "fmopa_fp32_gflops": 292.3,
+        "neon_fp32_fma_gflops": 31.65
+      }
+    }
+  },
+  "codegen_strategy": {
+    "tso_scalar_lowering": "ldapr_stlr",
+    "tso_overhead_vs_plain_pair": 2.581,
+    "tso_unaligned_fallback": "halfbarrier_dmb (ldapr/stlr require natural alignment outside LSE2 16B window)",
+    "fp_accumulators_to_hide_latency": 12,
+    "vector_register_bits": 128,
+    "vector_isa": "NEON (no non-streaming SVE on this core)",
+    "sme_breakeven_fp32_macs": 696.2,
+    "sme_policy": "only for proven dense fp32 outer-product kernels above breakeven; never for fp64 x86 SSE2 code unless bit-exact (FMOPA fuses multiply-add, SSE2 does not)",
+    "prefetch": "hardware (no software prefetch unless a measured kernel shows gain)",
+    "llvm_opt_level": "O3",
+    "fp_semantics": "strict IEEE (no fast-math, no contraction of separate x86 mul+add into FMA)"
+  }
+}
