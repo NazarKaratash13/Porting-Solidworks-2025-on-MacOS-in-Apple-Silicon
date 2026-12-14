@@ -5,7 +5,8 @@ One symlink tree of the signed MetalSharp Wine (build.wine_tree) in which six
 modules (seven with --ntdll-pe) are rebuilt from verified laboratory builds, plus the guest bridge:
 
 - winemac.so from build.py: native UI transactions, foreground rule, partial
-  surface flush and the native menu bar with Finder panels (all opt-in);
+  surface flush and the native menu bar with Finder panels (all opt-in); since 0.7.3
+  a surface flush that does not wait for ever for a window's data (CADNATIVEUI_FLUSH_TRYLOCK=1);
 - win32u.so from build_win32u.py: SOLIDWORKS PropertyManager compatibility
   (CADNATIVEUI_SW_COMPAT=1), rotated glyph metrics (drawing dimensions) and the
   window tree cache (CADNATIVEUI_WINDOW_TREE_CACHE=1);
@@ -81,6 +82,8 @@ def main():
         if manifest.get("wine_revision") != REV or digest(original) != manifest[key]:
             raise RuntimeError(f"{name} was not built against the pinned signed Wine")
 
+    # A winemac.so built with winemac-flush-lock-order.patch reads CADNATIVEUI_FLUSH_TRYLOCK.
+    flush_trylock = b"CADNATIVEUI_FLUSH_TRYLOCK" in winemac.read_bytes()
     mshtml, user32 = args.mshtml.resolve(strict=True), args.user32.resolve(strict=True)
     ntdll_pe = args.ntdll_pe.resolve(strict=True) if args.ntdll_pe else None
     for path in (mshtml, user32, *([ntdll_pe] if ntdll_pe else [])):
@@ -127,7 +130,8 @@ def main():
         "bridge_sha256": digest(version / "cadnativeui_bridge.exe"),
         "com_bridge_sha256": digest(version / "SwBridge.exe"),
         "winemac_patches": ["winemac-native-ui.patch", "winemac-foreground.patch", "winemac-partial-flush.patch",
-                            "winemac-native-menu.patch", "winemac-documents.patch"],
+                            "winemac-native-menu.patch", "winemac-documents.patch"] + (
+                               ["winemac-flush-lock-order.patch"] if flush_trylock else []),
         "win32u_patches": sorted(win32u_manifest.get("patches") or [win32u_manifest["patch"]]),
         "wineserver_patches": sorted(server_manifest["patches"]),
         "ntdll_patches": sorted(ntdll_manifest["patches"]),
@@ -136,6 +140,8 @@ def main():
         "opt_in": ["CADNATIVEUI_PARTIAL_FLUSH", "CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_NATIVE_MENU=1",
                    "CADNATIVEUI_MAC_KEYS=1", "CADNATIVEUI_MAC_COMMIT=1", "CADNATIVEUI_WINDOW_TREE_CACHE=1"],
     }
+    if flush_trylock:
+        manifest["opt_in"].append("CADNATIVEUI_FLUSH_TRYLOCK=1")
     if ntdll_pe:
         manifest.update(stock_ntdll_pe_sha256=digest(stock / WINE_LIB / "aarch64-windows/ntdll.dll"),
                         ntdll_pe_sha256=digest(app / WINE_LIB / "aarch64-windows/ntdll.dll"),

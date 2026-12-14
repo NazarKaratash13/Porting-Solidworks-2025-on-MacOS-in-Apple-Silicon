@@ -908,6 +908,11 @@ def main():
                     # signed ntdll.dll does.
                     if cfg.get("exec_tracking", True):
                         process_env["CADNATIVEUI_EXEC_TRACKING"] = "1"
+                    # CADNATIVEUI_FLUSH_TRYLOCK: a window surface flush of winemac.so waits only briefly for
+                    # a window's data, as win32u may hold the user lock (ui-lab/CADNativeUI/build.py);
+                    # SOLIDWORKS hung opening an assembly. "flush_trylock": false waits as before.
+                    if cfg.get("flush_trylock", True):
+                        process_env["CADNATIVEUI_FLUSH_TRYLOCK"] = "1"
                     if com_bridge and cache and design_tables_enabled(cfg):
                         process_env["CADNATIVEUI_DESIGN_TABLES"] = "1"
                     if cfg.get("menu_icons", True) and cache:
