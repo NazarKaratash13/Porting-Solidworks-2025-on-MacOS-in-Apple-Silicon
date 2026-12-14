@@ -402,6 +402,7 @@ bool FnLifter::discover(uint32_t entry) {
           break;
         }
         leaders.insert(t);
+        res_.blockStarts.push_back((uint32_t)t);  // a jump target (fall-through leaders are not listed)
         work.push_back(t);
         if (isJump(n)) break;
         leaders.insert(next);

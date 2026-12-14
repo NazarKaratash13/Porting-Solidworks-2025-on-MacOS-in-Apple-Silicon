@@ -57,6 +57,7 @@ struct FunctionResult {
   unsigned preciseDeopts = 0;      // deopt exits with live EFLAGS (need the full-context exit)
   uint32_t entryLiveGprs = 0;      // bit i: guest GPR i is read before written
   unsigned passes = 0;             // emission passes until the deopt set and frame promotion were stable
+  std::vector<uint32_t> blockStarts;  // jump targets inside the function (entry patching must avoid them)
 };
 
 class Lifter {
