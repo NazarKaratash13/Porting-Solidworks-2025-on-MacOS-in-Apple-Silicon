@@ -779,7 +779,12 @@ def main():
         print("ARM64 launcher, overlay and installed executable checks passed; no prefix changes.")
         return 0
     sidecars = (("opengl32.dll", exe.parent / "opengl32.dll"), ("cadmetalgl.dll", exe.parent / "cadmetalgl.dll"))
-    compat = {"wbemprox.dll": "wbem/wbemprox.dll", "msvcp140_atomic_wait.dll": "msvcp140_atomic_wait.dll"}
+    compat = {"wbemprox.dll": "wbem/wbemprox.dll", "msvcp140_atomic_wait.dll": "msvcp140_atomic_wait.dll",
+              # Wine's glu32 has no NURBS renderer: gluNewNurbsRenderer returns NULL and the rest is
+              # assert(0), and SOLIDWORKS draws Equation Driven Curves with gluNurbsCurve. A config
+              # "glu32.dll" names a glu32 with Mesa GLU's NURBS (ui-lab/CADNativeUI/build_glu32.py);
+              # without the key the runtime's own glu32 is used.
+              "glu32.dll": "glu32.dll"}
     env = {k:v for k,v in os.environ.items() if not k.startswith(
            ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_", "CADNATIVEUI_"))}
     env.update(FLAGS)
