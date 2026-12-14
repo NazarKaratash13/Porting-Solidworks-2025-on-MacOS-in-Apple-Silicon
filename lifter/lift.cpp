@@ -170,11 +170,22 @@ class FnLifter {
   // ---- emission
   bool emit();
   Value* gpr(int i) { return B_.CreateLoad(i64(), gpr_[i]); }
-  void setGpr(int i, Value* v) { B_.CreateStore(v, gpr_[i]); }
+  void setGpr(int i, Value* v) {
+    written_ |= 1u << i;
+    B_.CreateStore(v, gpr_[i]);
+  }
+  // Registers the function may change (bit i: GPR i, bit 16+i: XMM i), and the stores that write the registers back
+  // into the caller's CNCState at exits. A register the function never writes still holds its entry value there, so
+  // its store-back is dropped (LLVM cannot do it itself: acquire/release guest accesses order all memory).
+  uint32_t written_ = 0;
+  std::vector<std::pair<StoreInst*, int>> exitStores_;
   Value* readReg(const RegRef& r);
   void writeReg(const RegRef& r, Value* v);  // v has r.bits width
   Value* xmm(int i) { return B_.CreateLoad(i128(), xmm_[i]); }
-  void setXmm(int i, Value* v) { B_.CreateStore(B_.CreateBitCast(v, i128()), xmm_[i]); }
+  void setXmm(int i, Value* v) {
+    written_ |= 1u << (16 + i);
+    B_.CreateStore(B_.CreateBitCast(v, i128()), xmm_[i]);
+  }
   Value* xv(int i, Type* t) { return B_.CreateBitCast(xmm(i), t); }
   Value* flag(int f) { return B_.CreateLoad(i1(), flag_[f]); }
   void setFlag(int f, Value* v) {
@@ -1230,11 +1241,13 @@ bool FnLifter::writeOpnd(const Insn& in, const Opnd& o, Value* v, unsigned bits)
 }
 
 void FnLifter::flushState(Value* base) {
+  bool exit = !base;
   if (!base) base = st_;
   for (int i = 0; i < 16; i++) {
-    B_.CreateStore(gpr(i), B_.CreateConstGEP1_64(i8(), base, 8 * i));
+    StoreInst* g = B_.CreateStore(gpr(i), B_.CreateConstGEP1_64(i8(), base, 8 * i));
     StoreInst* s = B_.CreateStore(xmm(i), B_.CreateConstGEP1_64(i8(), base, 160 + 16 * i));
     s->setAlignment(Align(16));
+    if (exit) exitStores_.push_back({g, i}), exitStores_.push_back({s, 16 + i});
   }
 }
 
@@ -1243,7 +1256,7 @@ void FnLifter::reloadState(Value* base) {
     setGpr(i, B_.CreateLoad(i64(), B_.CreateConstGEP1_64(i8(), base, 8 * i)));
     LoadInst* l = B_.CreateLoad(i128(), B_.CreateConstGEP1_64(i8(), base, 160 + 16 * i));
     l->setAlignment(Align(16));
-    B_.CreateStore(l, xmm_[i]);
+    setXmm(i, l);
   }
 }
 
@@ -2261,6 +2274,8 @@ bool FnLifter::emit() {
   }
   for (int f = 0; f < NFLAGS; f++) setFlag(f, B_.getFalse());
   rspEntry_ = gpr(RSP);
+  written_ = 0;  // the entry loads above are not changes
+  exitStores_.clear();
 
   frameViolation_ = false;
   emitFailed_.clear();
@@ -2316,6 +2331,9 @@ bool FnLifter::emit() {
       }
     }
   }
+  if (opt_.sparseExit && opt_.stateNoAlias)
+    for (auto& [st, reg] : exitStores_)
+      if (!(written_ >> reg & 1)) st->eraseFromParent();
   return true;
 }
 

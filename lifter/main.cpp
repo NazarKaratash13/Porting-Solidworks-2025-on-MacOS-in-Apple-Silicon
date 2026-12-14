@@ -2,7 +2,7 @@
 //
 //   cnc-lift <image.dll> -o <outdir> [--target macos|arm64ec] [--profile hardware-profile.json]
 //            [--functions name,name,...] [--no-tso] [--no-promote] [--no-fold] [--no-fp-strict] [--vector-tso]
-//            [--no-state-noalias] [--no-lazy-flags] [--no-deopt] [-O0|-O1|-O2|-O3]
+//            [--no-state-noalias] [--no-lazy-flags] [--no-sparse-exit] [--no-deopt] [-O0|-O1|-O2|-O3]
 //
 // Writes <outdir>/lifted.ll (as lifted), opt.ll (after the pipeline), code.s, code.o and manifest.json. The manifest
 // holds everything the loader checks before it may use the code: the module hash, the guest bytes each function was
@@ -250,6 +250,7 @@ int main(int argc, char** argv) {
     else if (a == "--vector-tso") opt.vectorTSO = true;
     else if (a == "--no-state-noalias") opt.stateNoAlias = false;
     else if (a == "--no-lazy-flags") opt.lazyFlags = false;
+    else if (a == "--no-sparse-exit") opt.sparseExit = false;
     else if (a == "--print-key") printKey = true;
     else if (a == "--inline-threshold") inlineThreshold = atoi(next().c_str());
     else if (a == "--no-deopt") opt.allowDeopt = false;
@@ -338,7 +339,7 @@ int main(int argc, char** argv) {
   // ---- cache key: everything the artifact depends on
   std::string optString = std::string("tso=") + (opt.tso ? "1" : "0") + ",promote=" + (opt.promoteFrame ? "1" : "0") +
                           ",fold=" + (opt.foldReadOnly ? "1" : "0") + ",fpstrict=" + (opt.fpStrict ? "1" : "0") +
-                          ",vtso=" + (opt.vectorTSO ? "1" : "0") + ",noalias=" + (opt.stateNoAlias ? "1" : "0") + ",lazyflags=" + (opt.lazyFlags ? "1" : "0") +
+                          ",vtso=" + (opt.vectorTSO ? "1" : "0") + ",noalias=" + (opt.stateNoAlias ? "1" : "0") + ",lazyflags=" + (opt.lazyFlags ? "1" : "0") + ",sparseexit=" + (opt.sparseExit ? "1" : "0") +
                           ",deopt=" + (opt.allowDeopt ? "1" : "0") + ",opt=" + olevelName +
                           ",inline=" + std::to_string(inlineThreshold) + ",prefix=" + opt.prefix +
                           ",functions=" + (only.empty() ? std::string("*") : only);

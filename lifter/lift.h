@@ -25,7 +25,8 @@ struct LiftOptions {
   bool fpStrict = true;         // NaN-producing FP arithmetic as inline asm in guest operand order (bit-exact NaNs)
   bool vectorTSO = false;       // fences around vector accesses (FEX VectorTSOEnabled; off in the shipped config)
   bool stateNoAlias = true;
-  bool lazyFlags = true;  // Jcc/SETcc/CMOVcc after CMP/SUB/TEST/logic as one icmp (exact; --no-lazy-flags)     // CNCState is private to the activation (proof in lift.cpp, FnLifter::emit)
+  bool lazyFlags = true;
+  bool sparseExit = true;  // write back only registers the function changes (needs stateNoAlias; --no-sparse-exit)  // Jcc/SETcc/CMOVcc after CMP/SUB/TEST/logic as one icmp (exact; --no-lazy-flags)     // CNCState is private to the activation (proof in lift.cpp, FnLifter::emit)
   std::string prefix = "cnc_";  // symbol prefix: <prefix><rva hex>, <prefix>image_base
 };
 
