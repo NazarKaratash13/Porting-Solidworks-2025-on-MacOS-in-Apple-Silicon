@@ -201,6 +201,10 @@ final class Engine: ObservableObject {
         config["msvcp140_atomic_wait.dll"] = compat.appendingPathComponent("msvcp140_atomic_wait.dll").path
         config["shutdown_helper"] = compat.appendingPathComponent("WpfShutdownProfiler.dll").path
         config["shutdown_helper_sha256"] = sums["WpfShutdownProfiler.dll"]
+        // Wine's glu32 has no NURBS renderer (SOLIDWORKS stopped at an assert when an Equation Driven
+        // Curve was selected); the engine's has Mesa GLU's. "glu32_nurbs": false in config.json keeps Wine's.
+        config["glu32.dll"] = sums["glu32.dll"] != nil && config["glu32_nurbs"] as? Bool != false
+            ? compat.appendingPathComponent("glu32.dll").path : nil
         config["cadnativeui_release"] = engineDir.appendingPathComponent("cadnativeui").path
         config["runtime_cache"] = runtimeCache.path
         config["usage_file"] = usageFile.path

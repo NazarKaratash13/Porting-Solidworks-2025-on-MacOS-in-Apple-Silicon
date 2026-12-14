@@ -16,7 +16,7 @@ Without --identity the app is signed ad hoc (development and CI builds). Release
 self-signed identity of release-keys.sh, so macOS keeps the permissions it gave the app across updates.
 
 --overlay is a CADMetalGL overlay (six files and manifest.json, build-overlay.py); --compat holds
-wbemprox.dll, msvcp140_atomic_wait.dll, WpfShutdownProfiler.dll and checksums.json; --cadnativeui
+wbemprox.dll, msvcp140_atomic_wait.dll, WpfShutdownProfiler.dll, optionally glu32.dll, and checksums.json; --cadnativeui
 is a CADNativeUI version directory (ui-lab/CADNativeUI/build_release.py) whose rebuilt modules are
 taken, with the bridge compiled here from cadnativeui_bridge.c.
 """
@@ -112,7 +112,7 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.7.1")
+    parser.add_argument("--version", default="0.7.2")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     parser.add_argument("--identity", help="code-signing identity; ad hoc without it")
     parser.add_argument("--keychain", type=Path, help="the keychain that holds --identity")
@@ -167,6 +167,11 @@ def main():
             if digest(args.compat / name) != sums[name]:
                 raise RuntimeError(f"{name} differs from checksums.json")
             shutil.copy2(args.compat / name, engine / "compat" / name)
+        if "glu32.dll" in sums:
+            # Wine's glu32 with Mesa GLU's NURBS renderer (ui-lab/CADNativeUI/build_glu32.py --strip).
+            if digest(args.compat / "glu32.dll") != sums["glu32.dll"]:
+                raise RuntimeError("glu32.dll differs from checksums.json")
+            shutil.copy2(args.compat / "glu32.dll", engine / "compat/glu32.dll")
         shutil.copy2(args.compat / "checksums.json", engine / "compat/checksums.json")
 
         source = args.cadnativeui.resolve(strict=True)
@@ -208,7 +213,8 @@ def main():
             "engine/overlay: CADMetalGL, built from WineMetalGL (LGPL-3.0/GPL-3.0) with "
             "experiments/native-arm64-fex/patches.\n"
             "engine/compat: Wine builds of wbemprox and msvcp140_atomic_wait (LGPL-2.1) and the WPF shutdown "
-            "helper (GCC Runtime Library Exception).\n"
+            "helper (GCC Runtime Library Exception); glu32 (when present): Wine's glu32 (LGPL-2.1) with the NURBS "
+            "renderer of Mesa GLU 9.0.3 (SGI Free Software License B 2.0, licenses/SGI-B-2.0.txt).\n"
             f"Source: {PROJECT}\n")
 
         identity = ["--sign", args.identity] if args.identity else ["--sign", "-"]
