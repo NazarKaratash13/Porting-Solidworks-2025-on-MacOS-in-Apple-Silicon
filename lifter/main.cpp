@@ -235,6 +235,7 @@ int main(int argc, char** argv) {
   OptimizationLevel olevel = OptimizationLevel::O3;
   std::string olevelName = "O3";
   int inlineThreshold = 1000;
+  bool printKey = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -249,6 +250,7 @@ int main(int argc, char** argv) {
     else if (a == "--vector-tso") opt.vectorTSO = true;
     else if (a == "--no-state-noalias") opt.stateNoAlias = false;
     else if (a == "--no-lazy-flags") opt.lazyFlags = false;
+    else if (a == "--print-key") printKey = true;
     else if (a == "--inline-threshold") inlineThreshold = atoi(next().c_str());
     else if (a == "--no-deopt") opt.allowDeopt = false;
     else if (a == "--prefix") opt.prefix = next();
@@ -332,6 +334,23 @@ int main(int argc, char** argv) {
   }
   for (auto& [name, rva] : pe.exportsByName)
     if (pe.isExec(rva) && (want.empty() || want.count(name))) funcs[rva] = name;
+
+  // ---- cache key: everything the artifact depends on
+  std::string optString = std::string("tso=") + (opt.tso ? "1" : "0") + ",promote=" + (opt.promoteFrame ? "1" : "0") +
+                          ",fold=" + (opt.foldReadOnly ? "1" : "0") + ",fpstrict=" + (opt.fpStrict ? "1" : "0") +
+                          ",vtso=" + (opt.vectorTSO ? "1" : "0") + ",noalias=" + (opt.stateNoAlias ? "1" : "0") + ",lazyflags=" + (opt.lazyFlags ? "1" : "0") +
+                          ",deopt=" + (opt.allowDeopt ? "1" : "0") + ",opt=" + olevelName +
+                          ",inline=" + std::to_string(inlineThreshold) + ",prefix=" + opt.prefix +
+                          ",functions=" + (only.empty() ? std::string("*") : only);
+  // The lifter's own binary is part of the key: a rebuilt lifter never reuses artifacts of an older one.
+  std::string lifterHash = selfHash();
+  std::string keySrc = std::string(kLifterVersion) + "|" + lifterHash + "|" + moduleHash + "|" + tripleStr + "|" +
+                       cpu + "|" + features + "|" + optString + "|" + LLVM_VERSION_STRING;
+  std::string cacheKey = sha256Hex((const uint8_t*)keySrc.data(), keySrc.size());
+  if (printKey) {
+    printf("%s\n", cacheKey.c_str());
+    return 0;
+  }
 
   // ---- lift to a fixed point: a function that calls a rejected one is lifted again with that call as a deopt
   X86Decoder dec;
@@ -435,16 +454,6 @@ int main(int argc, char** argv) {
   };
 
   // ---- manifest
-  std::string optString = std::string("tso=") + (opt.tso ? "1" : "0") + ",promote=" + (opt.promoteFrame ? "1" : "0") +
-                          ",fold=" + (opt.foldReadOnly ? "1" : "0") + ",fpstrict=" + (opt.fpStrict ? "1" : "0") +
-                          ",vtso=" + (opt.vectorTSO ? "1" : "0") + ",noalias=" + (opt.stateNoAlias ? "1" : "0") + ",lazyflags=" + (opt.lazyFlags ? "1" : "0") +
-                          ",deopt=" + (opt.allowDeopt ? "1" : "0") + ",opt=" + olevelName +
-                          ",inline=" + std::to_string(inlineThreshold);
-  // The lifter's own binary is part of the key: a rebuilt lifter never reuses artifacts of an older one.
-  std::string lifterHash = selfHash();
-  std::string keySrc = std::string(kLifterVersion) + "|" + lifterHash + "|" + moduleHash + "|" + tripleStr + "|" +
-                       cpu + "|" + features + "|" + optString + "|" + LLVM_VERSION_STRING;
-  std::string cacheKey = sha256Hex((const uint8_t*)keySrc.data(), keySrc.size());
   json::Array fns;
   unsigned ok = 0;
   for (auto& r : results) {
