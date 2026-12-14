@@ -1,0 +1,25 @@
+diff --git a/src/wine/pe/winemetalgl.c b/src/wine/pe/winemetalgl.c
+--- a/src/wine/pe/winemetalgl.c
++++ b/src/wine/pe/winemetalgl.c
+@@ -1332,14 +1332,16 @@ static PROC find_proc_address( LPCSTR name )
+     if (!name) return NULL;
++    /* WGL extension entry points also require a context current on this thread. */
++    if (!wglGetCurrentContext())
++    {
++        WMGL_WARN( "wglGetProcAddress(%s): NULL, no current context\n", name );
++        SetLastError( ERROR_INVALID_HANDLE );
++        return NULL;
++    }
+     for (i = 0; i < sizeof(wgl_procs) / sizeof(wgl_procs[0]); i++)
+         if (!strcmp( wgl_procs[i].name, name ))
+         {
+             if (has_extension( extensions_string(), wgl_procs[i].extension )) return wgl_procs[i].proc;
+             WMGL_INFO( "wglGetProcAddress(%s): NULL, %s is not offered\n", name, wgl_procs[i].extension );
+             return NULL;
+         }
+-    if (!wglGetCurrentContext())
+-    {
+-        WMGL_WARN( "wglGetProcAddress(%s): NULL, no current context\n", name );
+-        return NULL;
+-    }
+     while (lo < hi)

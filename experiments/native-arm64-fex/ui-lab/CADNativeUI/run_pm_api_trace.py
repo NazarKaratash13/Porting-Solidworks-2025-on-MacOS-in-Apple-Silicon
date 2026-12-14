@@ -1,0 +1,300 @@
+"""Trace a real Boss-Extrude PropertyManager in an Autonomous QA prefix clone."""
+import argparse
+import importlib
+import json
+from pathlib import Path, PureWindowsPath
+import re
+import shutil
+import signal
+import subprocess as sp
+import sys
+import threading
+import time
+
+TRACE = "-all,err+all,+timestamp,+pid,+tid,+relay,+loaddll"
+RELAY = ("uxtheme.BufferedPaintSetAlpha;dwmapi.DwmRegisterThumbnail;"
+         "opengl32.wglGetProcAddress;kernel32.GetProcAddress;ntdll.LdrGetProcedureAddress")
+KEEP = re.compile(rb"BufferedPaintSetAlpha|DwmRegisterThumbnail|wglGetProcAddress|"
+                  rb"cadmetalgl-wgl|qa-wgl-caller|loaddll:build_module Loaded|"
+                  rb"err:|SOLIDWORKS ARM64|closed its window but did not quit")
+DOC = PureWindowsPath("C:/QA-PM/Control.SLDPRT")
+OK, CANCEL, BOSS = -2, -1, 8
+BUDGET = 16 * 1024**2
+
+
+def check(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def wait_until(fn, timeout, message):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = fn()
+        if value:
+            return value
+        time.sleep(0.3)
+    raise RuntimeError(message)
+
+
+class Transcript:
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.bytes = self.lines = self.omitted = 0
+
+    def drain(self, stream):
+        with self.path.open("xb") as file:
+            for line in stream:
+                if not KEEP.search(line):
+                    continue
+                with self.lock:
+                    if self.bytes + len(line) > BUDGET:
+                        self.omitted += 1
+                        continue
+                    file.write(line)
+                    self.bytes += len(line)
+                    self.lines += 1
+
+    def mark(self, phase):
+        with self.lock:
+            return {"phase": phase, "line": self.lines, "monotonic_ns": time.monotonic_ns()}
+
+
+def build_launcher(engine, temp, graphics, trace):
+    raw = (engine / "launch.py").read_text()
+    anchor = "                process_env = env.copy()"
+    check(raw.count(anchor) == 1, "The release launcher no longer has the expected process scope")
+    instrumentation = ""
+    if trace:
+        instrumentation += f"\n                process_env['WINEDEBUG'] = {TRACE!r}"
+        instrumentation += "\n                process_env['SWV3_WMGL_DIAGNOSTICS'] = '1'"
+    path = temp / "qa-diagnostic-launch.py"
+    path.write_text(raw.replace(anchor, anchor + instrumentation))
+    return [sys.executable, path, "--graphics", graphics, "--sw-language", "english"]
+
+
+def features(model):
+    out = []
+    node = model.call("FirstFeature")
+    while node and len(out) < 400:
+        out.append((node.get("Name"), node.call("GetTypeName2"), node))
+        node = node.call("GetNextFeature")
+    check(not node, "Unexpected feature tree length")
+    return out
+
+
+def model_state(model):
+    types = [kind for _, kind, _ in features(model)]
+    data = model.get("Extension").call("CreateMassProperty2")
+    return {"feature_count": len(types), "bosses": sum(kind in {"Boss", "BossThin", "Extrusion", "ICE"}
+                                                       for kind in types),
+            "volume": data.get("Volume") if data else None}
+
+
+def make_sketch(model):
+    ext = model.get("Extension")
+    sketch = model.get("SketchManager")
+    model.call("ClearSelection2", True)
+    check(ext.call("SelectByID2", "Front Plane", "PLANE", 0, 0, 0, False, 0, None, 0),
+          "Cannot select Front Plane on the disposable part")
+    before = {name for name, _, _ in features(model)}
+    sketch.call("InsertSketch", False)
+    check(sketch.call("CreateCircleByRadius", .023, 0.0, .021, .012), "Cannot create the test circle")
+    sketch.call("InsertSketch", True)
+    new = [node for name, kind, node in features(model) if kind == "ProfileFeature" and name not in before]
+    check(len(new) == 1 and new[0].call("Select2", False, 0), "Cannot select the new sketch")
+
+
+def running(app):
+    fields = app.call("GetRunningCommandInfo", None, None, None, timeout=15)
+    check(isinstance(fields, tuple) and len(fields) == 4, "COM cannot read current PropertyManager state")
+    return {"command": fields[1], "title": fields[2], "active": fields[3]}
+
+
+def capture(bridge, model, directory, label, runtime):
+    windows = bridge.request("windows", 10, children=True, hidden=True)
+    (directory / (label + "-windows.json")).write_text(json.dumps(windows, ensure_ascii=False))
+    bitmap = runtime / (label + ".bmp")
+    try:
+        model.call("SaveBMP", str(DOC.parent / bitmap.name), 640, 480, timeout=12)
+        if bitmap.is_file():
+            shutil.copyfile(bitmap, directory / bitmap.name)
+    except bridge_error():
+        # SaveBMP exports the viewport only and may be unavailable in the active command.
+        pass
+    return windows
+
+
+def bridge_error():
+    return importlib.import_module("solidworks_com").ComError
+
+
+def scenario(bridge, model, out, work, marks, mode, input_guest=None):
+    app = bridge.application
+    def loaded_solid():
+        state = model_state(model)
+        return state if state["bosses"] and state["volume"] else None
+
+    initial = wait_until(loaded_solid, 25, "Control part has no loaded solid")
+    marks("settled-document")
+    make_sketch(model)
+    before = model_state(model)
+    marks("pm-open")
+    check(app.call("RunCommand", BOSS, "", timeout=20), "SOLIDWORKS refused Boss-Extrude")
+    def active():
+        state = running(app)
+        return state if state["active"] and state["command"] == BOSS else None
+    opened = wait_until(active, 12, "Boss-Extrude PropertyManager did not become active")
+    marks("pm-active")
+    wid = capture(bridge, model, out, "pm-open", work)
+    time.sleep(2)
+    marks("pm-close-request")
+    if input_guest:
+        click = input_guest(wid["pid"], "click", mode)
+        (out / "pm-input.log").write_text(click.stdout + click.stderr)
+        check(click.returncode == 0, f"Wine SendInput did not click the PropertyManager {mode} button")
+    else:
+        command = CANCEL if mode == "cancel" else OK
+        check(app.call("RunCommand", command, "", timeout=20), f"PropertyManager refused {mode}")
+    wait_until(lambda: not running(app)["active"], 15, f"PropertyManager did not close after {mode}")
+    time.sleep(1)
+    after = model_state(model)
+    marks("pm-closed")
+    capture(bridge, model, out, "pm-closed", work)
+    check(after["bosses"] == before["bosses"] + (mode == "accept"), "Unexpected boss count after PropertyManager")
+    if mode == "accept":
+        check(after["volume"] and before["volume"] and after["volume"] > before["volume"], "Accept did not increase volume")
+    else:
+        check(after["volume"] == before["volume"], "Cancel changed solid volume")
+    return {"mode": mode, "input": "Wine SendInput" if input_guest else "SOLIDWORKS COM",
+            "pm": opened, "initial": initial, "before": before, "after": after,
+            "guest_pid": wid["pid"], "frame": wid["frame"]}
+
+
+def close_owned_launcher(proc, bridge=None):
+    if bridge:
+        try:
+            bridge.application.call("ExitApp", timeout=10)
+        except bridge_error():
+            pass
+        bridge.close()
+    try:
+        return proc.wait(timeout=45)
+    except sp.TimeoutExpired:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            return proc.wait(timeout=15)
+        except sp.TimeoutExpired:
+            proc.kill()
+            return proc.wait(timeout=10)
+
+
+def run(args):
+    sys.path.insert(0, str(args.qa_checkout.resolve(strict=True)))
+    from tools.solidworks_qa import runtime as qa
+    from tools.solidworks_qa.engine import sha, write
+
+    # Resolve the bridge type before handling package or prefix setup failures.
+    qa.modules()
+    out = args.out.resolve()
+    out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    report = {"marks": [], "status": "FAILED"}
+    fixture = args.lab.resolve()/".local/managed/prefixes/dev-v070/prefix/drive_c/FexFixtures/Control.SLDPRT"
+    original = sha(fixture)
+    try:
+        adapter = qa.Mac(args.lab, "dev-v070", args.runtime, args.app, [])
+        with adapter.package() as identity, adapter.clone() as (prefix, env):
+            report["identity"] = identity
+            env["PYTHONPATH"] = str(adapter.engine)
+            work = prefix / "drive_c/QA-PM"
+            work.mkdir()
+            shutil.copyfile(fixture, work / DOC.name)
+            shutil.copyfile(adapter.bridge, work / "SwBridge.exe")
+            input_guest = None
+            if args.pe_compiler:
+                source = Path(__file__).with_name("pm_input.c")
+                sp.run([args.pe_compiler, "-std=c11", "-municode", "-O2", "-Wall", "-Wextra", "-Werror",
+                        source, "-o", work / "PmInput.exe", "-luser32"], check=True, timeout=30)
+
+                def input_guest(pid, *arguments):
+                    return sp.run([adapter.wine, str(DOC.parent / "PmInput.exe"), str(pid), *arguments],
+                                  env=env, text=True, capture_output=True, timeout=15)
+            if args.trace:
+                register = [adapter.wine, "reg", "add", r"HKCU\Software\Wine\Debug", "/v", "RelayInclude",
+                            "/t", "REG_SZ", "/d", RELAY, "/f"]
+                with (out / "relay-setup.log").open("wb") as stream:
+                    sp.run(register, env=env, cwd=work, stdout=stream, stderr=sp.STDOUT, check=True, timeout=35)
+                sp.run([adapter.server, "-w"], env=env, check=True, timeout=30)
+            config = prefix.parent / "config.json"
+            overlay = args.overlay.resolve(strict=True) if args.overlay else adapter.engine / "overlay"
+            report["actual_overlay"] = importlib.import_module("launch").read_hashes(overlay)
+            compat = {name: str(adapter.engine / "compat" / name)
+                      for name in ("glu32.dll", "wbemprox.dll", "msvcp140_atomic_wait.dll")}
+            write(config, {"prefix": str(prefix), "home_drive": False, "runtime_app": str(adapter.runtime),
+                           "runtime_cache": str(adapter.cache), "overlay": str(overlay),
+                           "cadnativeui_release": str(adapter.engine / "cadnativeui"),
+                           "shutdown_helper": str(adapter.engine / "compat/WpfShutdownProfiler.dll"),
+                           "shutdown_helper_sha256": adapter.compat["WpfShutdownProfiler.dll"],
+                           "menu_icons": False, "design_tables": {"enabled": False}, **compat})
+            command = build_launcher(adapter.engine, prefix.parent, args.graphics, args.trace)
+            proc = sp.Popen([*command, "--config", config, str(DOC)], cwd=prefix.parent, env=env,
+                            stdout=sp.PIPE, stderr=sp.STDOUT)
+            log = Transcript(out / "wine.log")
+            observer = threading.Thread(target=log.drain, args=(proc.stdout,), daemon=True)
+            observer.start()
+            mark = lambda phase: report["marks"].append(log.mark(phase))
+            mark("launcher-started")
+            bridge = None
+            try:
+                marker = prefix / importlib.import_module("launcher_runtime").SESSION_FILE
+                wait_until(lambda: proc.poll() is not None or marker.is_file(), 90, "Launcher failed to publish a session")
+                check(marker.is_file() and json.loads(marker.read_text())["owner"] == proc.pid,
+                      "The PM probe did not find its owned CAD session")
+                report["host_pid"] = json.loads(marker.read_text())["pid"]
+                bridge = qa.modules().Bridge([adapter.wine, str(DOC.parent / "SwBridge.exe")], env, work)
+                wait_until(bridge.ready, 110, "CAD did not become ready")
+                app = bridge.application
+                def owned_doc():
+                    part = app.get("ActiveDoc")
+                    return part if part and part.call("GetPathName", timeout=15).casefold() == str(DOC).casefold() else None
+                model = wait_until(owned_doc, 45, "CAD did not open the isolated control document")
+                report["revision"] = app.call("RevisionNumber", timeout=10)
+                report["case"] = scenario(bridge, model, out, work, mark, args.action, input_guest)
+                app.call("CloseDoc", model.call("GetTitle", timeout=10), timeout=12)
+                mark("document-closed")
+                report["status"] = "PASSED"
+            finally:
+                report["exit"] = close_owned_launcher(proc, bridge)
+                observer.join(timeout=8)
+                report["log_lines"] = log.lines
+                report["discarded_matches"] = log.omitted
+                if report["exit"] != 0 or log.omitted or "closed its window but did not quit" in log.path.read_text(errors="replace"):
+                    report["status"] = "FAILED"
+    except (OSError, ValueError, RuntimeError, sp.SubprocessError, bridge_error()) as error:
+        report["error"] = str(error)
+        report["status"] = "FAILED"
+    finally:
+        report["source_intact"] = sha(fixture) == original
+        if not report["source_intact"]:
+            report["status"] = "FAILED"
+        write(out / "propertymanager.json", report)
+    print(json.dumps({key: report[key] for key in ("status", "exit", "case", "error", "log_lines") if key in report}))
+    return 0 if report["status"] == "PASSED" else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("qa-checkout", "lab", "runtime", "out"):
+        parser.add_argument("--"+key, type=Path, required=True)
+    parser.add_argument("--app", type=Path, default=Path("/Applications/SOLIDWORKS 2025.app"))
+    parser.add_argument("--overlay", type=Path)
+    parser.add_argument("--pe-compiler", type=Path, help="Build and use the existing Wine SendInput helper")
+    parser.add_argument("--action", choices=("accept","cancel"), default="accept")
+    parser.add_argument("--graphics", choices=("maximum","balanced","compatible"), default="maximum")
+    parser.add_argument("--trace", action="store_true")
+    return run(parser.parse_args())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
