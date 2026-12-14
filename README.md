@@ -2,7 +2,7 @@
 
 Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed, with RealView, Simulation and real Finder integration. The ARM64 build runs through FEX and Wine, and it draws through CADMetalGL, an OpenGL driver for Metal tuned for CAD.
 
-**[Download v0.7.2](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.2)** · [Release notes](docs/RELEASE-v0.7.2.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [Русская версия](README.ru.md)
+**[Download v0.7.3](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.3)** · [Release notes](docs/RELEASE-v0.7.3.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [Русская версия](README.ru.md)
 
 ![MyCNC with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
@@ -17,7 +17,7 @@ Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed
 - **Finder panels for every save,** in every interface language. Menu bar commands have their SOLIDWORKS icons.
 - **SOLIDWORKS starts about a minute sooner.**
 
-[v0.7.1](docs/RELEASE-v0.7.1.md): signed updates that keep your settings and can go back. [v0.7.2](docs/RELEASE-v0.7.2.md): Equation Driven Curves work; the engine brings a `glu32` with a NURBS renderer.
+[v0.7.1](docs/RELEASE-v0.7.1.md): signed updates that keep your settings and can go back. [v0.7.2](docs/RELEASE-v0.7.2.md): Equation Driven Curves work; the engine brings a `glu32` with a NURBS renderer. [v0.7.3](docs/RELEASE-v0.7.3.md): opening an assembly no longer stops SOLIDWORKS with *Unhandled page fault on execute access*.
 
 Between v0.6.0 and v0.6.4: [launcher updates and activity](docs/RELEASE-v0.6.1.md), [less memory](docs/RELEASE-v0.6.2.md), [faster zoom](docs/RELEASE-v0.6.3.md), [shaded views twice as fast](docs/RELEASE-v0.6.4.md).
 

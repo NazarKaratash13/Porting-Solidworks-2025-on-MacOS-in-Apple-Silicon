@@ -2,7 +2,7 @@
 
 Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной скорости, с RealView, Simulation и настоящей интеграцией с Finder. Сборка работает как ARM64 через FEX и Wine, а рисует через CADMetalGL — драйвер OpenGL поверх Metal, настроенный под CAD.
 
-**[Скачать v0.7.2](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.2)** · [Что нового (англ.)](docs/RELEASE-v0.7.2.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [English](README.md)
+**[Скачать v0.7.3](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.3)** · [Что нового (англ.)](docs/RELEASE-v0.7.3.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [English](README.md)
 
 ![MyCNC с RealView, тенями и ambient occlusion на Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
@@ -17,7 +17,7 @@ Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной
 - **Панели Finder при любом сохранении** и на любом языке интерфейса. У команд в строке меню появились иконки SOLIDWORKS.
 - **SOLIDWORKS запускается примерно на минуту быстрее.**
 
-[v0.7.1](docs/RELEASE-v0.7.1.md): подписанные обновления, которые сохраняют настройки и которые можно откатить. [v0.7.2](docs/RELEASE-v0.7.2.md): работают кривые, управляемые уравнением; в движке теперь `glu32` с NURBS.
+[v0.7.1](docs/RELEASE-v0.7.1.md): подписанные обновления, которые сохраняют настройки и которые можно откатить. [v0.7.2](docs/RELEASE-v0.7.2.md): работают кривые, управляемые уравнением; в движке теперь `glu32` с NURBS. [v0.7.3](docs/RELEASE-v0.7.3.md): открытие сборки больше не роняет SOLIDWORKS с *Unhandled page fault on execute access*.
 
 Что появилось между v0.6.0 и v0.6.4: [обновления и активность в лаунчере](docs/RELEASE-v0.6.1.md), [меньше расход памяти](docs/RELEASE-v0.6.2.md), [быстрый зум](docs/RELEASE-v0.6.3.md), [вдвое быстрее режим Shaded](docs/RELEASE-v0.6.4.md).
 
