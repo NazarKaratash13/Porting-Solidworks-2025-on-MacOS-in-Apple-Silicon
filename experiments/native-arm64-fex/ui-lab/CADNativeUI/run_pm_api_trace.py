@@ -231,12 +231,17 @@ def run(args):
             report["actual_overlay"] = importlib.import_module("launch").read_hashes(overlay)
             compat = {name: str(adapter.engine / "compat" / name)
                       for name in ("glu32.dll", "wbemprox.dll", "msvcp140_atomic_wait.dll")}
+            sidecars = {}
+            if args.overlay:
+                sidecars["original_sidecars"] = {
+                    "opengl32.dll": identity["overlay_manifest"]["aarch64-windows/opengl32.dll"],
+                }
             write(config, {"prefix": str(prefix), "home_drive": False, "runtime_app": str(adapter.runtime),
                            "runtime_cache": str(adapter.cache), "overlay": str(overlay),
                            "cadnativeui_release": str(adapter.engine / "cadnativeui"),
                            "shutdown_helper": str(adapter.engine / "compat/WpfShutdownProfiler.dll"),
                            "shutdown_helper_sha256": adapter.compat["WpfShutdownProfiler.dll"],
-                           "menu_icons": False, "design_tables": {"enabled": False}, **compat})
+                           "menu_icons": False, "design_tables": {"enabled": False}, **sidecars, **compat})
             command = build_launcher(adapter.engine, prefix.parent, args.graphics, args.trace)
             proc = sp.Popen([*command, "--config", config, str(DOC)], cwd=prefix.parent, env=env,
                             stdout=sp.PIPE, stderr=sp.STDOUT)
