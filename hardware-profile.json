@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_utc": "2026-12-14T09:55:17Z",
+  "generated_utc": "2026-12-14T10:04:08Z",
   "cpu": {
     "brand": "Apple M4",
     "cpufamily": 1867590060,
@@ -145,128 +145,228 @@
   "microbenchmarks": {
     "method": "best of N runs, mach_absolute_time; cycles = ns * (1 / add-chain latency)",
     "performance": {
-      "est_freq_ghz": 4.417,
+      "est_freq_ghz": 3.936,
       "latency_cycles": {
-        "int_add": 1.001,
-        "int_mul": 3.021,
+        "int_add": 1.023,
+        "int_mul": 3.053,
         "int_udiv64": 7.002,
-        "fp64_add": 2.091,
-        "fp64_mul": 3.099,
-        "fp64_fmadd": 3.094,
-        "fp64_div": 10.01,
-        "fp64_sqrt": 13.02,
-        "lse_ldaddal_dep": 7.002,
-        "lse_casal_dep": 3.266
+        "fp64_add": 2.08,
+        "fp64_mul": 3.117,
+        "fp64_fmadd": 3.121,
+        "fp64_div": 10,
+        "fp64_sqrt": 13.08,
+        "lse_ldaddal_dep": 7.101,
+        "lse_casal_dep": 3.312
       },
       "throughput_cycles_per_op": {
-        "int_add": 0.1773,
+        "int_add": 0.1832,
         "neon_fma_2d": 0.2501,
-        "load_plain": 0.3997,
-        "load_ldapr": 1.21,
-        "store_plain": 0.5002,
+        "load_plain": 0.4139,
+        "load_ldapr": 1.222,
+        "store_plain": 0.5047,
         "store_stlr": 1,
-        "dmb_ish": 1.5
+        "dmb_ish": 1.502
+      },
+      "fp64": {
+        "scalar_fmadd_latency_cycles": 3.121,
+        "scalar_fmadd_cycles_per_op": 0.261,
+        "neon_fmla_2d_cycles_per_op": 0.2501,
+        "scalar_div_cycles_per_op": 1.096,
+        "neon_div_2d_cycles_per_op": 0.8766,
+        "scalar_sqrt_cycles_per_op": 2.039,
+        "scalar_fma_gflops": 30.16,
+        "neon_fma_gflops": 62.96
       },
       "store_then_load_pair_cycles": {
-        "plain_str_ldr": 0.5332,
-        "tso_stlr_ldapr": 1.376,
-        "seqcst_stlr_ldar": 1.344,
-        "halfbarrier_dmb_str_ldr_dmbld": 3.501
+        "plain_str_ldr": 0.541,
+        "tso_stlr_ldapr": 1.351,
+        "seqcst_stlr_ldar": 1.355,
+        "halfbarrier_dmb_str_ldr_dmbld": 3.522
       },
       "branch_cycles": {
-        "predictable_iter": 1.053,
-        "random_iter": 6.242,
-        "mispredict_penalty_est": 10.38
+        "predictable_iter": 1.058,
+        "random_iter": 6.06,
+        "mispredict_penalty_est": 10
       },
       "unaligned_load_cycles": {
-        "inside_line": 0.3417,
-        "crossing_128B_line": 0.3411,
-        "crossing_16KiB_page": 29.39
+        "inside_line": 0.3556,
+        "crossing_128B_line": 0.3391,
+        "crossing_16KiB_page": 29.18
       },
       "load_to_use_ns": {
-        "ws_16KiB": 0.6811,
-        "ws_96KiB": 0.6809,
-        "ws_1024KiB": 5.843,
-        "ws_6144KiB": 7.52,
-        "ws_24576KiB": 32.01,
-        "ws_131072KiB": 86.41
+        "ws_16KiB": 0.6793,
+        "ws_96KiB": 0.6793,
+        "ws_1024KiB": 4.812,
+        "ws_6144KiB": 6.514,
+        "ws_24576KiB": 38.19,
+        "ws_131072KiB": 86.43
       },
-      "memcpy_GBps": 42.55,
+      "memcpy_GBps": 36.95,
       "sme": {
-        "smstart_smstop_ns": 9.163,
+        "smstart_smstop_ns": 10.27,
         "svl_bytes": 64,
-        "fmopa_fp32_ns": 0.254,
-        "fmopa_fp32_gflops": 2015,
-        "neon_fp32_fma_gflops": 141.3
+        "fmopa_fp32_ns": 0.2584,
+        "fmopa_fp32_gflops": 1981,
+        "neon_fp32_fma_gflops": 115.4,
+        "fmopa_fp64_ns": 0.258,
+        "fmopa_fp64_gflops": 496.1
       }
     },
     "efficiency": {
-      "est_freq_ghz": 1.849,
+      "est_freq_ghz": 2.61,
       "note": "run under taskpolicy -c background (E-cores, power-clamped clock)",
       "latency_cycles": {
-        "int_add": 1.293,
-        "int_mul": 4.4,
-        "int_udiv64": 7.169,
-        "fp64_add": 2.973,
-        "fp64_mul": 5.011,
-        "fp64_fmadd": 4.377,
-        "fp64_div": 8.723,
-        "fp64_sqrt": 15.73,
-        "lse_ldaddal_dep": 8.821,
-        "lse_casal_dep": 2.217
+        "int_add": 0.9856,
+        "int_mul": 3.232,
+        "int_udiv64": 7.096,
+        "fp64_add": 2.498,
+        "fp64_mul": 4.185,
+        "fp64_fmadd": 4.216,
+        "fp64_div": 9.993,
+        "fp64_sqrt": 12.97,
+        "lse_ldaddal_dep": 6.206,
+        "lse_casal_dep": 3.151
       },
       "throughput_cycles_per_op": {
-        "int_add": 0.2889,
-        "neon_fma_2d": 0.5859,
-        "load_plain": 0.8425,
-        "load_ldapr": 0.3717,
-        "store_plain": 1.247,
-        "store_stlr": 1.193,
-        "dmb_ish": 0.9565
+        "int_add": 0.3228,
+        "neon_fma_2d": 0.5027,
+        "load_plain": 0.6955,
+        "load_ldapr": 0.5065,
+        "store_plain": 1.007,
+        "store_stlr": 1.033,
+        "dmb_ish": 1.008
+      },
+      "fp64": {
+        "scalar_fmadd_latency_cycles": 4.216,
+        "scalar_fmadd_cycles_per_op": 0.5298,
+        "neon_fmla_2d_cycles_per_op": 0.5027,
+        "scalar_div_cycles_per_op": 1.018,
+        "neon_div_2d_cycles_per_op": 2.046,
+        "scalar_sqrt_cycles_per_op": 2.046,
+        "scalar_fma_gflops": 9.853,
+        "neon_fma_gflops": 20.77
       },
       "store_then_load_pair_cycles": {
-        "plain_str_ldr": 1.464,
-        "tso_stlr_ldapr": 1.459,
-        "seqcst_stlr_ldar": 1.573,
-        "halfbarrier_dmb_str_ldr_dmbld": 3.922
+        "plain_str_ldr": 1.378,
+        "tso_stlr_ldapr": 1.347,
+        "seqcst_stlr_ldar": 1.351,
+        "halfbarrier_dmb_str_ldr_dmbld": 3.036
       },
       "branch_cycles": {
-        "predictable_iter": 1.189,
-        "random_iter": 13.28,
-        "mispredict_penalty_est": 24.18
+        "predictable_iter": 2.105,
+        "random_iter": 11.42,
+        "mispredict_penalty_est": 18.63
       },
       "unaligned_load_cycles": {
-        "inside_line": 0.8361,
-        "crossing_128B_line": 0.9926,
-        "crossing_16KiB_page": 38.19
+        "inside_line": 0.7236,
+        "crossing_128B_line": 0.7454,
+        "crossing_16KiB_page": 29.73
       },
       "load_to_use_ns": {
-        "ws_16KiB": 1.632,
-        "ws_96KiB": 7.68,
-        "ws_1024KiB": 7.744,
-        "ws_6144KiB": 114.8,
-        "ws_24576KiB": 191.5,
-        "ws_131072KiB": 137.4
+        "ws_16KiB": 1.122,
+        "ws_96KiB": 5.534,
+        "ws_1024KiB": 6.351,
+        "ws_6144KiB": 173.6,
+        "ws_24576KiB": 102.8,
+        "ws_131072KiB": 112.8
       },
-      "memcpy_GBps": 12.07,
+      "memcpy_GBps": 17.49,
       "sme": {
-        "smstart_smstop_ns": 13.15,
+        "smstart_smstop_ns": 11,
         "svl_bytes": 64,
-        "fmopa_fp32_ns": 1.752,
-        "fmopa_fp32_gflops": 292.3,
-        "neon_fp32_fma_gflops": 31.65
+        "fmopa_fp32_ns": 1.446,
+        "fmopa_fp32_gflops": 354.1,
+        "neon_fp32_fma_gflops": 42.73,
+        "fmopa_fp64_ns": 1.449,
+        "fmopa_fp64_gflops": 88.35
       }
     }
   },
+  "scaling_gflops": {
+    "method": "n threads start together; aggregate = total flops / (last finish - start)",
+    "threads": [
+      {
+        "n": 1,
+        "neon_fp64_fma": 62.97,
+        "scalar_fp64_fma": 32.03,
+        "sme_fp32_fmopa": 1625,
+        "sme_fp64_fmopa": 431.4
+      },
+      {
+        "n": 2,
+        "neon_fp64_fma": 88.18,
+        "scalar_fp64_fma": 32.93,
+        "sme_fp32_fmopa": 1504,
+        "sme_fp64_fmopa": 34.47
+      },
+      {
+        "n": 3,
+        "neon_fp64_fma": 112.5,
+        "scalar_fp64_fma": 85.01,
+        "sme_fp32_fmopa": 927,
+        "sme_fp64_fmopa": 420.8
+      },
+      {
+        "n": 4,
+        "neon_fp64_fma": 244,
+        "scalar_fp64_fma": 122,
+        "sme_fp32_fmopa": 2081,
+        "sme_fp64_fmopa": 483.8
+      },
+      {
+        "n": 5,
+        "neon_fp64_fma": 204.4,
+        "scalar_fp64_fma": 78.92,
+        "sme_fp32_fmopa": 2233,
+        "sme_fp64_fmopa": 552.7
+      },
+      {
+        "n": 6,
+        "neon_fp64_fma": 225.9,
+        "scalar_fp64_fma": 110.5,
+        "sme_fp32_fmopa": 2002,
+        "sme_fp64_fmopa": 570.4
+      },
+      {
+        "n": 7,
+        "neon_fp64_fma": 241.4,
+        "scalar_fp64_fma": 133.6,
+        "sme_fp32_fmopa": 2211,
+        "sme_fp64_fmopa": 560.1
+      },
+      {
+        "n": 8,
+        "neon_fp64_fma": 293,
+        "scalar_fp64_fma": 151.8,
+        "sme_fp32_fmopa": 2289,
+        "sme_fp64_fmopa": 572
+      },
+      {
+        "n": 9,
+        "neon_fp64_fma": 278.4,
+        "scalar_fp64_fma": 139.7,
+        "sme_fp32_fmopa": 2319,
+        "sme_fp64_fmopa": 560.2
+      },
+      {
+        "n": 10,
+        "neon_fp64_fma": 293.4,
+        "scalar_fp64_fma": 148.9,
+        "sme_fp32_fmopa": 2297,
+        "sme_fp64_fmopa": 579.3
+      }
+    ]
+  },
   "codegen_strategy": {
     "tso_scalar_lowering": "ldapr_stlr",
-    "tso_overhead_vs_plain_pair": 2.581,
+    "tso_overhead_vs_plain_pair": 2.496,
     "tso_unaligned_fallback": "halfbarrier_dmb (ldapr/stlr require natural alignment outside LSE2 16B window)",
     "fp_accumulators_to_hide_latency": 12,
     "vector_register_bits": 128,
     "vector_isa": "NEON (no non-streaming SVE on this core)",
-    "sme_breakeven_fp32_macs": 696.2,
-    "sme_policy": "only for proven dense fp32 outer-product kernels above breakeven; never for fp64 x86 SSE2 code unless bit-exact (FMOPA fuses multiply-add, SSE2 does not)",
+    "sme_breakeven_fp32_macs": 629.3,
+    "sme_policy": "only for proven dense outer-product kernels above breakeven whose guest semantics are fused (FMA3) or exact (integer); never for SSE2 mul+add (FMOPA rounds once, SSE2 twice)",
+    "sme_scaling": "one SME unit per cluster: aggregate does not grow with P-core threads (see scaling_gflops); schedule at most one streaming-mode kernel per cluster",
     "prefetch": "hardware (no software prefetch unless a measured kernel shows gain)",
     "llvm_opt_level": "O3",
     "fp_semantics": "strict IEEE (no fast-math, no contraction of separate x86 mul+add into FMA)"

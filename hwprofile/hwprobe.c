@@ -230,6 +230,45 @@ NOINLINE static void k_vfma_tput(uint64_t n, void* c) {
               "v30", "v31");
 }
 
+// FP64 throughput: 16 independent scalar FMADD chains; 8 independent divides / square roots.
+NOINLINE static void k_fp64_fma_tput(uint64_t n, void* c) {
+  __asm__ volatile(
+      "movi d16, #0\n movi d17, #0\n movi d18, #0\n movi d19, #0\n movi d20, #0\n movi d21, #0\n movi d22, #0\n"
+      "movi d23, #0\n movi d24, #0\n movi d25, #0\n movi d26, #0\n movi d27, #0\n movi d28, #0\n movi d29, #0\n"
+      "movi d30, #0\n movi d31, #0\n fmov d0, #1.0\n" ::: "v0", "v16", "v17", "v18", "v19", "v20", "v21", "v22",
+      "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31");
+  for (uint64_t i = 0; i < n; i += 16)
+    __asm__ volatile(
+        "fmadd d16, d0, d0, d16\n fmadd d17, d0, d0, d17\n fmadd d18, d0, d0, d18\n fmadd d19, d0, d0, d19\n"
+        "fmadd d20, d0, d0, d20\n fmadd d21, d0, d0, d21\n fmadd d22, d0, d0, d22\n fmadd d23, d0, d0, d23\n"
+        "fmadd d24, d0, d0, d24\n fmadd d25, d0, d0, d25\n fmadd d26, d0, d0, d26\n fmadd d27, d0, d0, d27\n"
+        "fmadd d28, d0, d0, d28\n fmadd d29, d0, d0, d29\n fmadd d30, d0, d0, d30\n fmadd d31, d0, d0, d31\n" ::
+            : "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29",
+              "v30", "v31");
+}
+NOINLINE static void k_fp64_div_tput(uint64_t n, void* c) {
+  __asm__ volatile("fmov d0, #1.0\n fmov d1, #3.0\n" ::: "v0", "v1");
+  for (uint64_t i = 0; i < n; i += 8)
+    __asm__ volatile("fdiv d16, d0, d1\n fdiv d17, d0, d1\n fdiv d18, d0, d1\n fdiv d19, d0, d1\n"
+                     "fdiv d20, d0, d1\n fdiv d21, d0, d1\n fdiv d22, d0, d1\n fdiv d23, d0, d1\n" ::
+                         : "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23");
+}
+NOINLINE static void k_fp64_sqrt_tput(uint64_t n, void* c) {
+  __asm__ volatile("fmov d0, #3.0\n" ::: "v0");
+  for (uint64_t i = 0; i < n; i += 8)
+    __asm__ volatile("fsqrt d16, d0\n fsqrt d17, d0\n fsqrt d18, d0\n fsqrt d19, d0\n"
+                     "fsqrt d20, d0\n fsqrt d21, d0\n fsqrt d22, d0\n fsqrt d23, d0\n" ::
+                         : "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23");
+}
+NOINLINE static void k_vfdiv_2d_tput(uint64_t n, void* c) {
+  __asm__ volatile("fmov v0.2d, #1.0\n fmov v1.2d, #3.0\n" ::: "v0", "v1");
+  for (uint64_t i = 0; i < n; i += 8)
+    __asm__ volatile("fdiv v16.2d, v0.2d, v1.2d\n fdiv v17.2d, v0.2d, v1.2d\n fdiv v18.2d, v0.2d, v1.2d\n"
+                     "fdiv v19.2d, v0.2d, v1.2d\n fdiv v20.2d, v0.2d, v1.2d\n fdiv v21.2d, v0.2d, v1.2d\n"
+                     "fdiv v22.2d, v0.2d, v1.2d\n fdiv v23.2d, v0.2d, v1.2d\n" ::
+                         : "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23");
+}
+
 // Memory ordering: a store to one line followed by a load of another, the pattern TSO emulation pays for.
 typedef struct {
   uint64_t* a;
@@ -421,6 +460,61 @@ NOINLINE static void k_sme_fmopa(uint64_t n, void* c) {
 }
 #endif
 
+// fp64 outer products: 8 independent tiles ZA0.D..ZA7.D, each FMOPA = (SVL/8)^2 fp64 MACs.
+NOINLINE static void k_sme_fmopa64(uint64_t n, void* c) {
+  __asm__ volatile(".arch_extension sme\n .arch_extension sme-f64f64\n smstart\n ptrue p0.d\n fmov z0.d, #1.0\n"
+                   " fmov z1.d, #1.0\n zero {za}\n" ::: "memory");
+  for (uint64_t i = 0; i < n; i += 8)
+    __asm__ volatile(".arch_extension sme\n .arch_extension sme-f64f64\n"
+                     "fmopa za0.d, p0/m, p0/m, z0.d, z1.d\n fmopa za1.d, p0/m, p0/m, z0.d, z1.d\n"
+                     "fmopa za2.d, p0/m, p0/m, z0.d, z1.d\n fmopa za3.d, p0/m, p0/m, z0.d, z1.d\n"
+                     "fmopa za4.d, p0/m, p0/m, z0.d, z1.d\n fmopa za5.d, p0/m, p0/m, z0.d, z1.d\n"
+                     "fmopa za6.d, p0/m, p0/m, z0.d, z1.d\n fmopa za7.d, p0/m, p0/m, z0.d, z1.d\n" ::
+                         : "memory");
+  __asm__ volatile(".arch_extension sme\n smstop\n" ::: "memory", SMSTOP_CLOBBERS);
+}
+
+// ---------------------------------------------------------------- multi-thread scaling
+// Runs `kernel` on n threads at once (default QoS: the scheduler fills P cores first, then E cores) and returns the
+// aggregate rate in operations per ns, timed from a common start to the last finish.
+typedef struct {
+  kernel_fn fn;
+  uint64_t iters;
+  atomic_int* go;
+  atomic_int* ready;
+  uint64_t t_end;
+} scale_arg;
+static void* scale_thread(void* a) {
+  scale_arg* s = a;
+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+  s->fn(s->iters / 8, NULL);  // ramp
+  atomic_fetch_add(s->ready, 1);
+  while (!atomic_load(s->go)) {
+  }
+  s->fn(s->iters, NULL);
+  s->t_end = now();
+  return NULL;
+}
+static double scaled_rate(kernel_fn fn, uint64_t iters, int nthreads) {
+  pthread_t th[16];
+  scale_arg args[16];
+  atomic_int go = 0, ready = 0;
+  for (int i = 0; i < nthreads; i++) {
+    args[i] = (scale_arg){fn, iters, &go, &ready, 0};
+    pthread_create(&th[i], NULL, scale_thread, &args[i]);
+  }
+  while (atomic_load(&ready) < nthreads) {
+  }
+  uint64_t t0 = now();
+  atomic_store(&go, 1);
+  uint64_t last = 0;
+  for (int i = 0; i < nthreads; i++) {
+    pthread_join(th[i], NULL);
+    if (args[i].t_end > last) last = args[i].t_end;
+  }
+  return (double)iters * nthreads / ((double)(last - t0) * g_tick_ns);
+}
+
 // ---------------------------------------------------------------- per-core run
 typedef struct {
   const char* name;
@@ -435,7 +529,7 @@ enum {
   R_ADD_LAT, R_ADD_TPUT, R_MUL_LAT, R_UDIV_LAT, R_FADD_LAT, R_FMUL_LAT, R_FMADD_LAT, R_FDIV_LAT, R_FSQRT_LAT,
   R_VFMA_TPUT, R_STLD_PLAIN, R_STLD_RCPC, R_STLD_RCSC, R_STLD_DMB, R_LD_PLAIN, R_LD_LDAPR, R_ST_PLAIN, R_ST_STLR,
   R_DMB, R_LDADD, R_CAS, R_BR_PRED, R_BR_RAND, R_UA_IN, R_UA_CROSS, R_UA_PAGE, R_MEMCPY_GBS, R_SME_SWITCH, R_SME_FMOPA,
-  R_VFMA_NS, R_CHASE0
+  R_VFMA_NS, R_FP64_FMA_TPUT, R_FP64_DIV_TPUT, R_FP64_SQRT_TPUT, R_VFDIV2D_TPUT, R_SME_FMOPA64, R_CHASE0
 };
 static const size_t chase_sizes[] = {16 << 10, 96 << 10, 1 << 20, 6 << 20, 24 << 20, 128 << 20};
 #define NCHASE (sizeof(chase_sizes) / sizeof(chase_sizes[0]))
@@ -528,6 +622,11 @@ static void* core_worker(void* arg) {
     cr->r[R_SME_FMOPA] = best_ns_per_op(k_sme_fmopa, N / 4, NULL, reps);
   }
   cr->r[R_VFMA_NS] = best_ns_per_op(k_vfma_tput, N * 2, NULL, reps);
+  cr->r[R_FP64_FMA_TPUT] = cycles_per_op(k_fp64_fma_tput, N * 2, NULL, reps, NULL);
+  cr->r[R_FP64_DIV_TPUT] = cycles_per_op(k_fp64_div_tput, N / 4, NULL, reps, NULL);
+  cr->r[R_FP64_SQRT_TPUT] = cycles_per_op(k_fp64_sqrt_tput, N / 4, NULL, reps, NULL);
+  cr->r[R_VFDIV2D_TPUT] = cycles_per_op(k_vfdiv_2d_tput, N / 4, NULL, reps, NULL);
+  if (g_has_sme) cr->r[R_SME_FMOPA64] = best_ns_per_op(k_sme_fmopa64, N / 4, NULL, reps);
   cr->freq_ghz = 1.0 / cycle_ns_now();
   free(lines);
   return NULL;
@@ -776,6 +875,16 @@ int main(int argc, char** argv) {
     LAT("store_stlr", R_ST_STLR);
     LAT("dmb_ish", R_DMB);
     jclose(j, '}');
+    jopen(j, "fp64", '{');
+    jkdbl(j, "scalar_fmadd_latency_cycles", c->r[R_FMADD_LAT]);
+    jkdbl(j, "scalar_fmadd_cycles_per_op", c->r[R_FP64_FMA_TPUT]);
+    jkdbl(j, "neon_fmla_2d_cycles_per_op", c->r[R_VFMA_TPUT]);
+    jkdbl(j, "scalar_div_cycles_per_op", c->r[R_FP64_DIV_TPUT]);
+    jkdbl(j, "neon_div_2d_cycles_per_op", c->r[R_VFDIV2D_TPUT]);
+    jkdbl(j, "scalar_sqrt_cycles_per_op", c->r[R_FP64_SQRT_TPUT]);
+    jkdbl(j, "scalar_fma_gflops", 2.0 * c->freq_ghz / c->r[R_FP64_FMA_TPUT]);
+    jkdbl(j, "neon_fma_gflops", 4.0 * c->freq_ghz / c->r[R_VFMA_TPUT]);
+    jclose(j, '}');
     jopen(j, "store_then_load_pair_cycles", '{');
     LAT("plain_str_ldr", R_STLD_PLAIN);
     LAT("tso_stlr_ldapr", R_STLD_RCPC);
@@ -812,11 +921,40 @@ int main(int argc, char** argv) {
       jkdbl(j, "fmopa_fp32_ns", c->r[R_SME_FMOPA]);
       jkdbl(j, "fmopa_fp32_gflops", 2.0 * macs / c->r[R_SME_FMOPA]);
       jkdbl(j, "neon_fp32_fma_gflops", 2.0 * 4.0 / c->r[R_VFMA_NS]);
+      double macs64 = (double)(svl / 8) * (double)(svl / 8);
+      jkdbl(j, "fmopa_fp64_ns", c->r[R_SME_FMOPA64]);
+      jkdbl(j, "fmopa_fp64_gflops", 2.0 * macs64 / c->r[R_SME_FMOPA64]);
       jclose(j, '}');
     }
     jclose(j, '}');
   }
   jclose(j, '}');
+
+  // Thread scaling (whole machine): SME units are shared per cluster, so per-core SME rates must not be multiplied
+  // by the core count. Measured with n concurrent threads, default QoS.
+  if (!raw_worker) {
+    jopen(j, "scaling_gflops", '{');
+    jkstr(j, "method", "n threads start together; aggregate = total flops / (last finish - start)");
+    uint64_t svl = 0;
+    if (g_has_sme) __asm__ volatile(".arch_extension sme\n rdsvl %0, #1\n" : "=r"(svl));
+    double f32mac = (double)(svl / 4) * (svl / 4), f64mac = (double)(svl / 8) * (svl / 8);
+    uint64_t it = g_quick ? 2000000 : 8000000;
+    jopen(j, "threads", '[');
+    int ncpu = (int)sysctl_ll("hw.logicalcpu", NULL);
+    for (int n = 1; n <= ncpu && n <= 16; n++) {
+      jopen(j, NULL, '{');
+      jkint(j, "n", n);
+      jkdbl(j, "neon_fp64_fma", 4.0 * scaled_rate(k_vfma_tput, it * 4, n));
+      jkdbl(j, "scalar_fp64_fma", 2.0 * scaled_rate(k_fp64_fma_tput, it * 4, n));
+      if (g_has_sme) {
+        jkdbl(j, "sme_fp32_fmopa", 2.0 * f32mac * scaled_rate(k_sme_fmopa, it / 2, n));
+        jkdbl(j, "sme_fp64_fmopa", 2.0 * f64mac * scaled_rate(k_sme_fmopa64, it / 2, n));
+      }
+      jclose(j, '}');
+    }
+    jclose(j, ']');
+    jclose(j, '}');
+  }
 
   // Strategies derived from the measurements above (performance cores are the optimisation target).
   core_run* P = &runs[0];
@@ -845,8 +983,10 @@ int main(int argc, char** argv) {
     double gain_per_mac = ns_neon_per_mac32 - ns_sme_per_mac;
     double breakeven_macs = gain_per_mac > 0 ? P->r[R_SME_SWITCH] / gain_per_mac : -1;
     jkdbl(j, "sme_breakeven_fp32_macs", breakeven_macs);
-    jkstr(j, "sme_policy", "only for proven dense fp32 outer-product kernels above breakeven; never for fp64 "
-                           "x86 SSE2 code unless bit-exact (FMOPA fuses multiply-add, SSE2 does not)");
+    jkstr(j, "sme_policy", "only for proven dense outer-product kernels above breakeven whose guest semantics are "
+                           "fused (FMA3) or exact (integer); never for SSE2 mul+add (FMOPA rounds once, SSE2 twice)");
+    jkstr(j, "sme_scaling", "one SME unit per cluster: aggregate does not grow with P-core threads (see "
+                            "scaling_gflops); schedule at most one streaming-mode kernel per cluster");
   }
   jkstr(j, "prefetch", "hardware (no software prefetch unless a measured kernel shows gain)");
   jkstr(j, "llvm_opt_level", "O3");
