@@ -177,7 +177,28 @@ class FnLifter {
   void setXmm(int i, Value* v) { B_.CreateStore(B_.CreateBitCast(v, i128()), xmm_[i]); }
   Value* xv(int i, Type* t) { return B_.CreateBitCast(xmm(i), t); }
   Value* flag(int f) { return B_.CreateLoad(i1(), flag_[f]); }
-  void setFlag(int f, Value* v) { B_.CreateStore(v, flag_[f]); }
+  void setFlag(int f, Value* v) {
+    lazy_.kind = LazyNone;
+    B_.CreateStore(v, flag_[f]);
+  }
+  // The flag-producing operation the flags currently come from, when known, so that a following Jcc/SETcc/CMOVcc
+  // in the same IR block becomes one icmp (cmp a,b; jl -> icmp slt a,b) instead of a formula over the six flags.
+  // Exact: for a SUB without borrow-in, SF^OF == (a <s b), CF == (a <u b), ZF == (a == b); for a logic op CF = OF = 0.
+  // Any later flag write clears it; it is only used in the IR block it was made in (which dominates the use).
+  enum LazyKind { LazyNone, LazySub, LazyLogic, LazyZS };
+  struct Lazy {
+    LazyKind kind = LazyNone;
+    Value *a = nullptr, *b = nullptr, *r = nullptr;
+    BasicBlock* bb = nullptr;
+  } lazy_;
+  void setLazy(LazyKind k, Value* a, Value* b, Value* r) { lazy_ = {k, a, b, r, B_.GetInsertBlock()}; }
+  // Record carried along a guest edge into a block with that edge as its only predecessor (then the IR block that
+  // made the record is the new block's only IR predecessor too, so its values dominate it).
+  std::map<uint64_t, Lazy> lazyIn_;
+  void lazyEdge(uint64_t to) {
+    if (lazy_.kind != LazyNone && lazy_.bb == B_.GetInsertBlock()) lazyIn_[to] = lazy_;
+  }
+  Value* lazyCond(int cc);
   Value* cond(int cc);
 
   struct Addr {
@@ -882,6 +903,7 @@ void FnLifter::flagsLogic(Value* r) {
   setFlag(FOF, B_.getFalse());
   setFlag(FAF, B_.getFalse());  // undefined after logic ops; 0 is one valid choice
   flagsSZP(r);
+  if (opt_.lazyFlags) setLazy(LazyLogic, r, r, r);
 }
 
 void FnLifter::flagsAdd(Value* a, Value* b, Value* r, Value* cin) {
@@ -893,6 +915,7 @@ void FnLifter::flagsAdd(Value* a, Value* b, Value* r, Value* cin) {
   Value* af = B_.CreateAnd(B_.CreateLShr(B_.CreateXor(B_.CreateXor(a, b), r), 4), ConstantInt::get(r->getType(), 1));
   setFlag(FAF, B_.CreateTrunc(af, i1()));
   flagsSZP(r);
+  if (opt_.lazyFlags) setLazy(LazyZS, a, b, r);
 }
 
 void FnLifter::flagsSub(Value* a, Value* b, Value* r, Value* bin) {
@@ -904,9 +927,44 @@ void FnLifter::flagsSub(Value* a, Value* b, Value* r, Value* bin) {
   Value* af = B_.CreateAnd(B_.CreateLShr(B_.CreateXor(B_.CreateXor(a, b), r), 4), ConstantInt::get(r->getType(), 1));
   setFlag(FAF, B_.CreateTrunc(af, i1()));
   flagsSZP(r);
+  if (opt_.lazyFlags) setLazy(bin ? LazyZS : LazySub, a, b, r);
+}
+
+Value* FnLifter::lazyCond(int cc) {
+  if (lazy_.kind == LazyNone || lazy_.bb != B_.GetInsertBlock()) return nullptr;
+  Value *a = lazy_.a, *b = lazy_.b, *r = lazy_.r;
+  Value* z = ConstantInt::get(r->getType(), 0);
+  switch (cc) {
+    case 4: return B_.CreateICmpEQ(r, z);
+    case 5: return B_.CreateICmpNE(r, z);
+    case 8: return B_.CreateICmpSLT(r, z);
+    case 9: return B_.CreateICmpSGE(r, z);
+  }
+  if (lazy_.kind == LazySub) switch (cc) {
+      case 2: return B_.CreateICmpULT(a, b);
+      case 3: return B_.CreateICmpUGE(a, b);
+      case 6: return B_.CreateICmpULE(a, b);
+      case 7: return B_.CreateICmpUGT(a, b);
+      case 12: return B_.CreateICmpSLT(a, b);
+      case 13: return B_.CreateICmpSGE(a, b);
+      case 14: return B_.CreateICmpSLE(a, b);
+      case 15: return B_.CreateICmpSGT(a, b);
+    }
+  if (lazy_.kind == LazyLogic) switch (cc) {
+      case 0: case 2: return B_.getFalse();
+      case 1: case 3: return B_.getTrue();
+      case 6: return B_.CreateICmpEQ(r, z);
+      case 7: return B_.CreateICmpNE(r, z);
+      case 12: return B_.CreateICmpSLT(r, z);
+      case 13: return B_.CreateICmpSGE(r, z);
+      case 14: return B_.CreateICmpSLE(r, z);
+      case 15: return B_.CreateICmpSGT(r, z);
+    }
+  return nullptr;
 }
 
 Value* FnLifter::cond(int cc) {
+  if (Value* v = lazyCond(cc)) return v;
   switch (cc) {
     case 0: return flag(FOF);
     case 1: return B_.CreateNot(flag(FOF));
@@ -1235,6 +1293,8 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
   // ---- control flow
   if (isCondJump(name)) {
     int cc = (int)in.mi.getOperand(1).getImm();
+    lazyEdge(target(in));
+    lazyEdge(next);
     B_.CreateCondBr(cond(cc), bb_.at(target(in)), bb_.at(next));
     terminated = true;
     return true;
@@ -1609,6 +1669,7 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
       if (op == "INC") flagsAdd(a, one, r, nullptr);
       else flagsSub(a, one, r, nullptr);
       setFlag(FCF, cf);  // INC/DEC leave CF alone
+      if (opt_.lazyFlags) setLazy(LazyZS, a, one, r);
     } else if (op == "NEG") {
       Value* zero = cN(bits, 0);
       r = B_.CreateSub(zero, a);
@@ -2202,6 +2263,11 @@ bool FnLifter::emit() {
 
   frameViolation_ = false;
   emitFailed_.clear();
+  lazyIn_.clear();
+  std::map<uint64_t, int> npred;  // guest edges, plus the function entry; deopt continuations count (conservative)
+  npred[res_.rva]++;
+  for (auto& [a, b] : A_.blocks)
+    for (uint64_t s2 : b.succs) npred[s2]++;
   for (auto& [a, b] : A_.blocks) {
     char nm[32];
     snprintf(nm, sizeof nm, "g_%llx", (unsigned long long)a);
@@ -2211,6 +2277,11 @@ bool FnLifter::emit() {
 
   for (auto& [a, b] : A_.blocks) {
     B_.SetInsertPoint(bb_[a]);
+    lazy_.kind = LazyNone;
+    if (npred[a] == 1 && lazyIn_.count(a)) {
+      lazy_ = lazyIn_[a];
+      lazy_.bb = bb_[a];
+    }
     if (!A_.rspOff.count(a)) {  // not reachable from the entry
       B_.CreateUnreachable();
       continue;
@@ -2236,8 +2307,10 @@ bool FnLifter::emit() {
       if (term) break;
     }
     if (!term) {
-      if (b.succs.size() == 1) B_.CreateBr(bb_.at(b.succs[0]));
-      else {
+      if (b.succs.size() == 1) {
+        lazyEdge(b.succs[0]);
+        B_.CreateBr(bb_.at(b.succs[0]));
+      } else {
         emitDeopt(b.end);
       }
     }

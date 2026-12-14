@@ -2,7 +2,7 @@
 //
 //   cnc-lift <image.dll> -o <outdir> [--target macos|arm64ec] [--profile hardware-profile.json]
 //            [--functions name,name,...] [--no-tso] [--no-promote] [--no-fold] [--no-fp-strict] [--vector-tso]
-//            [--no-state-noalias] [--no-deopt] [-O0|-O1|-O2|-O3]
+//            [--no-state-noalias] [--no-lazy-flags] [--no-deopt] [-O0|-O1|-O2|-O3]
 //
 // Writes <outdir>/lifted.ll (as lifted), opt.ll (after the pipeline), code.s, code.o and manifest.json. The manifest
 // holds everything the loader checks before it may use the code: the module hash, the guest bytes each function was
@@ -33,11 +33,26 @@
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
 #include "llvm/TargetParser/Triple.h"
+#include <mach-o/dyld.h>
 
 using namespace llvm;
 using namespace cnc;
 
 static const char* kLifterVersion = "cnc-lift 0.1";
+
+static std::string selfHash() {
+  char path[4096];
+  uint32_t n = sizeof path;
+  if (_NSGetExecutablePath(path, &n) != 0) return "unknown";
+  FILE* f = fopen(path, "rb");
+  if (!f) return "unknown";
+  std::vector<uint8_t> d;
+  uint8_t buf[1 << 16];
+  size_t k;
+  while ((k = fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + k);
+  fclose(f);
+  return sha256Hex(d.data(), d.size());
+}
 
 static std::string hex32(uint32_t v) {
   char b[16];
@@ -50,6 +65,7 @@ int main(int argc, char** argv) {
   LiftOptions opt;
   OptimizationLevel olevel = OptimizationLevel::O3;
   std::string olevelName = "O3";
+  int inlineThreshold = 1000;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -63,6 +79,8 @@ int main(int argc, char** argv) {
     else if (a == "--no-fp-strict") opt.fpStrict = false;
     else if (a == "--vector-tso") opt.vectorTSO = true;
     else if (a == "--no-state-noalias") opt.stateNoAlias = false;
+    else if (a == "--no-lazy-flags") opt.lazyFlags = false;
+    else if (a == "--inline-threshold") inlineThreshold = atoi(next().c_str());
     else if (a == "--no-deopt") opt.allowDeopt = false;
     else if (a == "--prefix") opt.prefix = next();
     else if (a == "-O0") olevel = OptimizationLevel::O0, olevelName = a.substr(1);
@@ -193,6 +211,9 @@ int main(int argc, char** argv) {
   CGSCCAnalysisManager cgam;
   ModuleAnalysisManager mam;
   PipelineTuningOptions pto;
+  // Lifted callees are in this module and their out-of-line calls marshal the whole guest state (416 bytes each
+  // way); inlining them removes that. Default 1000 (LLVM's O3 default is 250); --inline-threshold changes it.
+  pto.InlinerThreshold = inlineThreshold;
   PassBuilder pb(tm.get(), pto);
   pb.registerModuleAnalyses(mam);
   pb.registerCGSCCAnalyses(cgam);
@@ -247,10 +268,13 @@ int main(int argc, char** argv) {
   // ---- manifest
   std::string optString = std::string("tso=") + (opt.tso ? "1" : "0") + ",promote=" + (opt.promoteFrame ? "1" : "0") +
                           ",fold=" + (opt.foldReadOnly ? "1" : "0") + ",fpstrict=" + (opt.fpStrict ? "1" : "0") +
-                          ",vtso=" + (opt.vectorTSO ? "1" : "0") + ",noalias=" + (opt.stateNoAlias ? "1" : "0") +
-                          ",deopt=" + (opt.allowDeopt ? "1" : "0") + ",opt=" + olevelName;
-  std::string keySrc = std::string(kLifterVersion) + "|" + moduleHash + "|" + tripleStr + "|" + cpu + "|" + features +
-                       "|" + optString + "|" + LLVM_VERSION_STRING;
+                          ",vtso=" + (opt.vectorTSO ? "1" : "0") + ",noalias=" + (opt.stateNoAlias ? "1" : "0") + ",lazyflags=" + (opt.lazyFlags ? "1" : "0") +
+                          ",deopt=" + (opt.allowDeopt ? "1" : "0") + ",opt=" + olevelName +
+                          ",inline=" + std::to_string(inlineThreshold);
+  // The lifter's own binary is part of the key: a rebuilt lifter never reuses artifacts of an older one.
+  std::string lifterHash = selfHash();
+  std::string keySrc = std::string(kLifterVersion) + "|" + lifterHash + "|" + moduleHash + "|" + tripleStr + "|" +
+                       cpu + "|" + features + "|" + optString + "|" + LLVM_VERSION_STRING;
   std::string cacheKey = sha256Hex((const uint8_t*)keySrc.data(), keySrc.size());
   json::Array fns;
   unsigned ok = 0;
@@ -300,6 +324,7 @@ int main(int argc, char** argv) {
   json::Object man{
       {"format", 1},
       {"lifter", kLifterVersion},
+      {"lifter_sha256", lifterHash},
       {"llvm", LLVM_VERSION_STRING},
       {"module", json::Object{{"path", input},
                               {"sha256", moduleHash},
