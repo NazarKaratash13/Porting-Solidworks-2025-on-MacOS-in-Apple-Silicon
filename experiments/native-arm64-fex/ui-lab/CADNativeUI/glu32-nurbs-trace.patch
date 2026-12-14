@@ -1,0 +1,107 @@
+glu32 NURBS call trace (diagnostics only, on top of glu32-nurbs.patch with
+build_glu32.py --extra-patch): logs gluNewNurbsRenderer with its callers (module+offset),
+gluNurbsProperty and the parameters of gluNurbsCurve as err:glu lines.  Not for a release.
+
+diff -ruN a/dlls/glu32/glu.c b/dlls/glu32/glu.c
+--- a/dlls/glu32/glu.c
++++ b/dlls/glu32/glu.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include <stdarg.h>
++#include <stdio.h>
+ 
+ #include "windef.h"
+ #include "winbase.h"
+@@ -118,6 +119,40 @@
+         return errorsW[i];
+     }
+     return NULL;
++}
++
++/* laboratory diagnostics: who creates NURBS renderers, and with what curves */
++void glu32_diag( const char *fmt, ... )
++{
++    char line[1024];
++    va_list args;
++    va_start( args, fmt );
++    vsnprintf( line, sizeof(line), fmt, args );
++    va_end( args );
++    ERR( "%s\n", line );
++}
++
++void glu32_trace_callers( const char *what )
++{
++    void *frames[32];
++    char line[4096];
++    int len, i, n = RtlCaptureStackBackTrace( 0, ARRAY_SIZE(frames), frames, NULL );
++
++    len = snprintf( line, sizeof(line), "%s frames=%d:", what, n );
++    for (i = 0; i < n && len < (int)sizeof(line) - 300; i++)
++    {
++        HMODULE module;
++        WCHAR name[MAX_PATH], *base;
++        if (GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                                frames[i], &module ) && GetModuleFileNameW( module, name, MAX_PATH ))
++        {
++            base = wcsrchr( name, '\\' );
++            len += snprintf( line + len, sizeof(line) - len, " %ls+0x%Ix", base ? base + 1 : name,
++                             (ULONG_PTR)frames[i] - (ULONG_PTR)module );
++        }
++        else len += snprintf( line + len, sizeof(line) - len, " %p", frames[i] );
++    }
++    ERR( "%s\n", line );
+ }
+ 
+ /* The NURBS interface (gluNewNurbsRenderer() ... gluNurbsCallback()) is the SGI sample
+diff -ruN a/dlls/glu32/libnurbs/interface/glinterface.cpp b/dlls/glu32/libnurbs/interface/glinterface.cpp
+--- a/dlls/glu32/libnurbs/interface/glinterface.cpp	2026-12-14 16:52:08
++++ b/dlls/glu32/libnurbs/interface/glinterface.cpp	2026-12-14 16:59:44
+@@ -58,6 +58,9 @@
+ 
+ //for LOD
+ extern "C" {void glu_LOD_eval_list(GLUnurbs *nurb, int level);}
++extern "C" void glu32_diag(const char *fmt, ...);
++extern "C" void glu32_trace_callers(const char *what);
++static long diag_new, diag_curve, diag_prop;
+ 
+ void glu_LOD_eval_list(GLUnurbs *nurb, int level)
+ {
+@@ -68,7 +71,13 @@
+ gluNewNurbsRenderer(void)
+ {
+   GLUnurbs *t;
++  long n = ++diag_new;
+   
++  if (n <= 5 || n % 1000 == 0)
++    {
++      glu32_diag("diag gluNewNurbsRenderer #%ld", n);
++      glu32_trace_callers("diag gluNewNurbsRenderer");
++    }
+   t = new GLUnurbs();
+   return t;
+ }
+@@ -178,6 +187,13 @@
+ #ifdef DOWN_LOAD_NURBS
+ OTL_nurbsCurve(tempTrim, nknots, knot, stride, ctlarray, order, type);
+ #endif
++    {
++      long n = ++diag_curve;
++      if (n <= 40 || n % 1000 == 0)
++        glu32_diag("diag gluNurbsCurve #%ld nknots=%d stride=%d order=%d type=0x%x knots=[%g..%g] ctl0=(%g,%g,%g)",
++                   n, nknots, stride, order, type, knot[0], knot[nknots - 1],
++                   ctlarray[0], stride > 1 ? ctlarray[1] : 0.0f, stride > 2 ? ctlarray[2] : 0.0f);
++    }
+ 
+     int realType;
+ 
+@@ -245,6 +261,9 @@
+ gluNurbsProperty(GLUnurbs *r, GLenum property, GLfloat value)
+ {
+     GLfloat nurbsValue;
++
++    if (++diag_prop <= 40)
++      glu32_diag("diag gluNurbsProperty #%ld property=%u value=%g", diag_prop, property, value);
+     
+     switch (property) {
+       case GLU_AUTO_LOAD_MATRIX:      

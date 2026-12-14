@@ -1,0 +1,699 @@
+glu32: the NURBS renderer of Mesa GLU 9.0.3 (SGI libnurbs) in place of Wine's stubs.
+
+Applied by build_glu32.py after it copies src/libnurbs/{interface,internals,nurbtess} (.cc as .cpp)
+and include/GL/glu.h from the release into dlls/glu32/libnurbs.  Changes:
+- Makefile.in, glu32.spec, glu.c: build libnurbs into glu32 and export it under the same 15 names
+  (MS GLU 1.2 set); the stubs (NULL renderer, assert(0)) are gone.
+- include/GL/gl.h, include/gluos.h, nurbs_crt.cpp: Wine's wgl.h with C linkage for C++, no NOGDI,
+  operator new/delete over the CRT (Wine has no C++ runtime for PE modules).
+- glcurveval: curves of a higher order than GL_MAX_EVAL_ORDER (8 in CADMetalGL) are evaluated
+  directly instead of failing in glMap1f with GL_INVALID_VALUE.
+- incurveeval: GLU_NURBS_VERTEX gets affine coordinates for GL_MAP1_VERTEX_4 (GLU 1.3).
+- glinterface: a dead #include of a file GLU does not ship becomes #error (makedep reads it).
+
+diff -ruN a/dlls/glu32/Makefile.in b/dlls/glu32/Makefile.in
+--- a/dlls/glu32/Makefile.in
++++ b/dlls/glu32/Makefile.in
+@@ -4,6 +4,11 @@
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
++# The NURBS renderer is the SGI sample implementation as Mesa GLU 9.0.3 ships it (src/libnurbs,
++# SGI Free Software License B), copied in by build_glu32.py with .cc renamed to .cpp.
++EXTRAINCL = -I$(srcdir)/libnurbs/include -I$(srcdir)/libnurbs/internals -I$(srcdir)/libnurbs/interface \
++            -I$(srcdir)/libnurbs/nurbtess
++
+ SOURCES = \
+ 	geom.c \
+ 	glu.c \
+@@ -14,4 +19,156 @@
+ 	quad.c \
+ 	render.c \
+ 	sweep.c \
+-	tess.c
++	tess.c \
++	nurbs_crt.cpp \
++	libnurbs/interface/bezierEval.cpp \
++	libnurbs/interface/bezierPatch.cpp \
++	libnurbs/interface/bezierPatchMesh.cpp \
++	libnurbs/interface/glcurveval.cpp \
++	libnurbs/interface/glinterface.cpp \
++	libnurbs/interface/glrenderer.cpp \
++	libnurbs/interface/glsurfeval.cpp \
++	libnurbs/interface/incurveeval.cpp \
++	libnurbs/interface/insurfeval.cpp \
++	libnurbs/internals/arc.cpp \
++	libnurbs/internals/arcsorter.cpp \
++	libnurbs/internals/arctess.cpp \
++	libnurbs/internals/backend.cpp \
++	libnurbs/internals/basiccrveval.cpp \
++	libnurbs/internals/basicsurfeval.cpp \
++	libnurbs/internals/bin.cpp \
++	libnurbs/internals/bufpool.cpp \
++	libnurbs/internals/cachingeval.cpp \
++	libnurbs/internals/ccw.cpp \
++	libnurbs/internals/coveandtiler.cpp \
++	libnurbs/internals/curve.cpp \
++	libnurbs/internals/curvelist.cpp \
++	libnurbs/internals/curvesub.cpp \
++	libnurbs/internals/dataTransform.cpp \
++	libnurbs/internals/displaylist.cpp \
++	libnurbs/internals/flist.cpp \
++	libnurbs/internals/flistsorter.cpp \
++	libnurbs/internals/hull.cpp \
++	libnurbs/internals/intersect.cpp \
++	libnurbs/internals/knotvector.cpp \
++	libnurbs/internals/mapdesc.cpp \
++	libnurbs/internals/mapdescv.cpp \
++	libnurbs/internals/maplist.cpp \
++	libnurbs/internals/mesher.cpp \
++	libnurbs/internals/monoTriangulationBackend.cpp \
++	libnurbs/internals/monotonizer.cpp \
++	libnurbs/internals/mycode.cpp \
++	libnurbs/internals/nurbsinterfac.cpp \
++	libnurbs/internals/nurbstess.cpp \
++	libnurbs/internals/patch.cpp \
++	libnurbs/internals/patchlist.cpp \
++	libnurbs/internals/quilt.cpp \
++	libnurbs/internals/reader.cpp \
++	libnurbs/internals/renderhints.cpp \
++	libnurbs/internals/slicer.cpp \
++	libnurbs/internals/sorter.cpp \
++	libnurbs/internals/splitarcs.cpp \
++	libnurbs/internals/subdivider.cpp \
++	libnurbs/internals/tobezier.cpp \
++	libnurbs/internals/trimline.cpp \
++	libnurbs/internals/trimregion.cpp \
++	libnurbs/internals/trimvertpool.cpp \
++	libnurbs/internals/uarray.cpp \
++	libnurbs/internals/varray.cpp \
++	libnurbs/nurbtess/directedLine.cpp \
++	libnurbs/nurbtess/gridWrap.cpp \
++	libnurbs/nurbtess/monoChain.cpp \
++	libnurbs/nurbtess/monoPolyPart.cpp \
++	libnurbs/nurbtess/monoTriangulation.cpp \
++	libnurbs/nurbtess/partitionX.cpp \
++	libnurbs/nurbtess/partitionY.cpp \
++	libnurbs/nurbtess/polyDBG.cpp \
++	libnurbs/nurbtess/polyUtil.cpp \
++	libnurbs/nurbtess/primitiveStream.cpp \
++	libnurbs/nurbtess/quicksort.cpp \
++	libnurbs/nurbtess/rectBlock.cpp \
++	libnurbs/nurbtess/sampleComp.cpp \
++	libnurbs/nurbtess/sampleCompBot.cpp \
++	libnurbs/nurbtess/sampleCompRight.cpp \
++	libnurbs/nurbtess/sampleCompTop.cpp \
++	libnurbs/nurbtess/sampleMonoPoly.cpp \
++	libnurbs/nurbtess/sampledLine.cpp \
++	libnurbs/nurbtess/searchTree.cpp
++
++# libnurbs is built as Mesa builds it (LIBRARYBUILD) and as every libGLU release is (NDEBUG);
++# Wine's own C files keep their assertions.  No exceptions or RTTI: there is no C++ runtime
++# beyond nurbs_crt.cpp.
++libnurbs_interface_bezierEval_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_interface_bezierPatch_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_interface_bezierPatchMesh_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_interface_glcurveval_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_interface_glinterface_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_interface_glrenderer_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_interface_glsurfeval_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_interface_incurveeval_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_interface_insurfeval_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_arc_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_arcsorter_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_arctess_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_backend_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_basiccrveval_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_basicsurfeval_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_bin_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_bufpool_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_cachingeval_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_ccw_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_coveandtiler_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_curve_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_curvelist_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_curvesub_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_dataTransform_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_displaylist_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_flist_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_flistsorter_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_hull_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_intersect_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_knotvector_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_mapdesc_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_mapdescv_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_maplist_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_mesher_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_monoTriangulationBackend_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_monotonizer_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_mycode_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_nurbsinterfac_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_nurbstess_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_patch_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_patchlist_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_quilt_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_reader_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_renderhints_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_slicer_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_sorter_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_splitarcs_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_subdivider_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_tobezier_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_trimline_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_trimregion_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_trimvertpool_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_uarray_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_internals_varray_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_directedLine_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_gridWrap_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_monoChain_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_monoPolyPart_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_monoTriangulation_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_partitionX_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_partitionY_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_polyDBG_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_polyUtil_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_primitiveStream_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_quicksort_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_rectBlock_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_sampleComp_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_sampleCompBot_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_sampleCompRight_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_sampleCompTop_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_sampleMonoPoly_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_sampledLine_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++libnurbs_nurbtess_searchTree_EXTRADEFS = -DLIBRARYBUILD -DNDEBUG -fno-rtti -fno-exceptions
++nurbs_crt_EXTRADEFS = -fno-rtti -fno-exceptions
+diff -ruN a/dlls/glu32/glu.c b/dlls/glu32/glu.c
+--- a/dlls/glu32/glu.c
++++ b/dlls/glu32/glu.c
+@@ -17,7 +17,6 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
+-#include <assert.h>
+ #include <stdarg.h>
+ 
+ #include "windef.h"
+@@ -121,130 +120,8 @@
+     return NULL;
+ }
+ 
+-/***********************************************************************
+- *		gluNewNurbsRenderer (GLU32.@)
+- */
+-GLUnurbs * WINAPI wine_gluNewNurbsRenderer(void)
+-{
+-    ERR( "Nurbs renderer is not supported, please report\n" );
+-    return NULL;
+-}
+-
+-/***********************************************************************
+- *		gluDeleteNurbsRenderer (GLU32.@)
+- */
+-void WINAPI wine_gluDeleteNurbsRenderer( GLUnurbs *nobj )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluLoadSamplingMatrices (GLU32.@)
+- */
+-void WINAPI wine_gluLoadSamplingMatrices( GLUnurbs *nobj, const GLfloat modelMatrix[16],
+-                                          const GLfloat projMatrix[16], const GLint viewport[4] )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluNurbsProperty (GLU32.@)
+- */
+-void WINAPI wine_gluNurbsProperty( GLUnurbs *nobj, GLenum property, GLfloat value )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluGetNurbsProperty (GLU32.@)
+- */
+-void WINAPI wine_gluGetNurbsProperty( GLUnurbs *nobj, GLenum property, GLfloat *value )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluBeginCurve (GLU32.@)
+- */
+-void WINAPI wine_gluBeginCurve( GLUnurbs *nobj )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluEndCurve (GLU32.@)
+- */
+-void WINAPI wine_gluEndCurve( GLUnurbs *nobj )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluNurbsCurve (GLU32.@)
+- */
+-void WINAPI wine_gluNurbsCurve( GLUnurbs *nobj, GLint nknots, GLfloat *knot,
+-                                GLint stride, GLfloat *ctlarray, GLint order, GLenum type )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluBeginSurface (GLU32.@)
+- */
+-void WINAPI wine_gluBeginSurface( GLUnurbs *nobj )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluEndSurface (GLU32.@)
+- */
+-void WINAPI wine_gluEndSurface( GLUnurbs *nobj )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluNurbsSurface (GLU32.@)
+- */
+-void WINAPI wine_gluNurbsSurface( GLUnurbs *nobj, GLint sknot_count, float *sknot, GLint tknot_count,
+-                                  GLfloat *tknot, GLint s_stride, GLint t_stride, GLfloat *ctlarray,
+-                                  GLint sorder, GLint torder, GLenum type )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluBeginTrim (GLU32.@)
+- */
+-void WINAPI wine_gluBeginTrim( GLUnurbs *nobj )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluEndTrim (GLU32.@)
+- */
+-void WINAPI wine_gluEndTrim( GLUnurbs *nobj )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluPwlCurve (GLU32.@)
+- */
+-void WINAPI wine_gluPwlCurve( GLUnurbs *nobj, GLint count, GLfloat *array, GLint stride, GLenum type )
+-{
+-    assert( 0 );
+-}
+-
+-/***********************************************************************
+- *		gluNurbsCallback (GLU32.@)
+- */
+-void WINAPI wine_gluNurbsCallback( GLUnurbs *nobj, GLenum which, void (CALLBACK *fn)(void) )
+-{
+-    assert( 0 );
+-}
++/* The NURBS interface (gluNewNurbsRenderer() ... gluNurbsCallback()) is the SGI sample
++ * implementation in libnurbs/, built from Mesa GLU (see Makefile.in). */
+ 
+ /***********************************************************************
+  *		gluGetString (GLU32.@)
+diff -ruN a/dlls/glu32/glu32.spec b/dlls/glu32/glu32.spec
+--- a/dlls/glu32/glu32.spec
++++ b/dlls/glu32/glu32.spec
+@@ -1,40 +1,40 @@
+-@ stdcall gluBeginCurve(ptr) wine_gluBeginCurve
++@ stdcall gluBeginCurve(ptr)
+ @ stdcall gluBeginPolygon(ptr)
+-@ stdcall gluBeginSurface(ptr) wine_gluBeginSurface
+-@ stdcall gluBeginTrim(ptr) wine_gluBeginTrim
++@ stdcall gluBeginSurface(ptr)
++@ stdcall gluBeginTrim(ptr)
+ @ stdcall gluBuild1DMipmaps(long long long long long ptr)
+ @ stdcall gluBuild2DMipmaps(long long long long long long ptr)
+ @ stdcall gluCheckExtension(str ptr) wine_gluCheckExtension
+ @ stdcall gluCylinder(ptr double double double long long)
+-@ stdcall gluDeleteNurbsRenderer(ptr) wine_gluDeleteNurbsRenderer
++@ stdcall gluDeleteNurbsRenderer(ptr)
+ @ stdcall gluDeleteQuadric(ptr)
+ @ stdcall gluDeleteTess(ptr)
+ @ stdcall gluDisk(ptr double double long long)
+-@ stdcall gluEndCurve(ptr) wine_gluEndCurve
++@ stdcall gluEndCurve(ptr)
+ @ stdcall gluEndPolygon(ptr)
+-@ stdcall gluEndSurface(ptr) wine_gluEndSurface
+-@ stdcall gluEndTrim(ptr) wine_gluEndTrim
++@ stdcall gluEndSurface(ptr)
++@ stdcall gluEndTrim(ptr)
+ @ stdcall gluErrorString(long) wine_gluErrorString
+ @ stdcall gluErrorUnicodeStringEXT(long) wine_gluErrorUnicodeStringEXT
+-@ stdcall gluGetNurbsProperty(ptr long ptr) wine_gluGetNurbsProperty
++@ stdcall gluGetNurbsProperty(ptr long ptr)
+ @ stdcall gluGetString(long) wine_gluGetString
+ @ stdcall gluGetTessProperty(ptr long ptr)
+-@ stdcall gluLoadSamplingMatrices(ptr ptr ptr ptr) wine_gluLoadSamplingMatrices
++@ stdcall gluLoadSamplingMatrices(ptr ptr ptr ptr)
+ @ stdcall gluLookAt(double double double double double double double double double)
+-@ stdcall gluNewNurbsRenderer() wine_gluNewNurbsRenderer
++@ stdcall gluNewNurbsRenderer()
+ @ stdcall gluNewQuadric()
+ @ stdcall gluNewTess()
+ @ stdcall gluNextContour(ptr long)
+-@ stdcall gluNurbsCallback(ptr long ptr) wine_gluNurbsCallback
+-@ stdcall gluNurbsCurve(ptr long ptr long ptr long long) wine_gluNurbsCurve
+-@ stdcall gluNurbsProperty(ptr long long) wine_gluNurbsProperty
+-@ stdcall gluNurbsSurface(ptr long ptr long ptr long long ptr long long long) wine_gluNurbsSurface
++@ stdcall gluNurbsCallback(ptr long ptr)
++@ stdcall gluNurbsCurve(ptr long ptr long ptr long long)
++@ stdcall gluNurbsProperty(ptr long float)
++@ stdcall gluNurbsSurface(ptr long ptr long ptr long long ptr long long long)
+ @ stdcall gluOrtho2D(double double double double)
+ @ stdcall gluPartialDisk(ptr double double long long double double)
+ @ stdcall gluPerspective(double double double double)
+ @ stdcall gluPickMatrix(double double double double ptr)
+ @ stdcall gluProject(double double double ptr ptr ptr ptr ptr ptr)
+-@ stdcall gluPwlCurve(ptr long ptr long long) wine_gluPwlCurve
++@ stdcall gluPwlCurve(ptr long ptr long long)
+ @ stdcall gluQuadricCallback(ptr long ptr)
+ @ stdcall gluQuadricDrawStyle(ptr long)
+ @ stdcall gluQuadricNormals(ptr long)
+diff -ruN a/dlls/glu32/libnurbs/include/GL/gl.h b/dlls/glu32/libnurbs/include/GL/gl.h
+--- a/dlls/glu32/libnurbs/include/GL/gl.h
++++ b/dlls/glu32/libnurbs/include/GL/gl.h
+@@ -0,0 +1,21 @@
++/*
++ * <GL/gl.h> for the SGI NURBS code in glu32: Wine's own GL declarations, which have no
++ * extern "C" of their own.
++ */
++#ifndef __WINE_GLU32_GL_H
++#define __WINE_GLU32_GL_H
++#include <stdarg.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <windef.h>
++#include <winbase.h>
++#include <wingdi.h>
++#include <sys/types.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++#include "wine/wgl.h"
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff -ruN a/dlls/glu32/libnurbs/include/gluos.h b/dlls/glu32/libnurbs/include/gluos.h
+--- a/dlls/glu32/libnurbs/include/gluos.h
++++ b/dlls/glu32/libnurbs/include/gluos.h
+@@ -0,0 +1,10 @@
++/*
++ * gluos.h for the SGI NURBS code in glu32. Mesa's version targets MSVC/MinGW and defines
++ * NOGDI, which Wine's wgl.h cannot do without; libnurbs needs only the C runtime from it.
++ */
++#ifndef __WINE_GLU32_GLUOS_H
++#define __WINE_GLU32_GLUOS_H
++#include <stdlib.h>
++#include <stdio.h>
++#include <malloc.h>
++#endif
+diff -ruN a/dlls/glu32/libnurbs/interface/glcurveval.cpp b/dlls/glu32/libnurbs/interface/glcurveval.cpp
+--- a/dlls/glu32/libnurbs/interface/glcurveval.cpp
++++ b/dlls/glu32/libnurbs/interface/glcurveval.cpp
+@@ -73,6 +73,8 @@
+   em_color.uprime = -1.0;
+   em_texcoord.uprime = -1.0;
+   output_triangles = 0; // don't output triangles by default
++  gl_max_order = 0;
++  direct_gl = 0;
+ }
+ 
+ OpenGLCurveEvaluator::~OpenGLCurveEvaluator(void) 
+@@ -153,7 +155,12 @@
+       global_grid_nu = (int) nu;
+     }
+   else
+-    glMapGrid1f((GLint) nu, (GLfloat) u0, (GLfloat) u1);
++    {
++      global_grid_u0 = u0;
++      global_grid_u1 = u1;
++      global_grid_nu = (int) nu;
++      glMapGrid1f((GLint) nu, (GLfloat) u0, (GLfloat) u1);
++    }
+ }
+ 
+ /*-------------------------------------------------------------------------
+@@ -173,7 +180,14 @@
+       //no need to worry about gl states when doing callback
+     }
+   else
+-    glPushAttrib((GLbitfield) GL_EVAL_BIT);
++    {
++      glPushAttrib((GLbitfield) GL_EVAL_BIT);
++      vertex_flag = 0;
++      normal_flag = 0;
++      color_flag = 0;
++      texcoord_flag = 0;
++      direct_gl = 0;
++    }
+ }
+ 
+ /*-------------------------------------------------------------------------
+@@ -188,7 +202,12 @@
+       
+     }
+   else
+-    glPopAttrib();
++    {
++      if(direct_gl)
++        glPopAttrib(); //GL_CURRENT_BIT
++      direct_gl = 0;
++      glPopAttrib();
++    }
+ }
+ 
+ /*-------------------------------------------------------------------------
+@@ -205,10 +224,8 @@
+     REAL *pts 			/* control points */
+ )
+ {
+-  if(output_triangles)
+-    {
+-      int dimension = 0;
+-      int which = 0;
++  int dimension = 0;
++  int which = 0;
+       switch(type){
+       case GL_MAP1_VERTEX_3:
+ 	which = 0;
+@@ -248,11 +265,35 @@
+ 	dimension = 4;
+ 	break;	
+       }
++  if(output_triangles)
++    {
+       inMap1f(which, dimension, ulo, uhi, stride, order, pts); 	      
+     }       
+   else
+-    glMap1f((GLenum) type, (GLfloat) ulo, (GLfloat) uhi, (GLint) stride, 
+-	    (GLint) order, (const GLfloat *) pts);
++    {
++      /* glu32: the GL evaluates maps up to GL_MAX_EVAL_ORDER (8 in CADMetalGL and the
++       * minimum the GL allows), and a curve of higher order reaches here as Bezier maps of
++       * that order, which glMap1f refuses.  Every map of the block is kept for the internal
++       * evaluator too; once one is beyond the GL, the block is evaluated here and drawn with
++       * glBegin/glVertex, and the current color, normal and texture coordinates are kept as
++       * GL evaluation keeps them. */
++      if(!gl_max_order)
++        {
++          GLint max_order = 0;
++          glGetIntegerv(GL_MAX_EVAL_ORDER, &max_order);
++          gl_max_order = max_order > 0 ? max_order : 8;
++        }
++      if(dimension > 0 && order <= IN_MAX_BEZIER_ORDER)
++        inMap1f(which, dimension, ulo, uhi, stride, order, pts);
++      if(!direct_gl && order > gl_max_order && dimension > 0 && order <= IN_MAX_BEZIER_ORDER)
++        {
++          direct_gl = 1;
++          glPushAttrib((GLbitfield) GL_CURRENT_BIT);
++        }
++      if(!direct_gl)
++        glMap1f((GLenum) type, (GLfloat) ulo, (GLfloat) uhi, (GLint) stride, 
++	        (GLint) order, (const GLfloat *) pts);
++    }
+ }
+ 
+ /*-------------------------------------------------------------------------
+@@ -265,6 +306,10 @@
+     {
+       inMapMesh1f((int) from, (int) to);      
+     }
++  else if(direct_gl)
++    {
++      directMesh1f(style, from, to);
++    }
+   else
+     {
+       switch(style) {
+@@ -286,6 +331,12 @@
+  */
+ void OpenGLCurveEvaluator::evalpoint1i(long i)
+ {
++  if(direct_gl && global_grid_nu)
++    {
++      REAL du = (global_grid_u1 - global_grid_u0) / (REAL) global_grid_nu;
++      directEvalCoord1((i == global_grid_nu) ? global_grid_u1 : global_grid_u0 + i * du);
++    }
++  else
+     glEvalPoint1((GLint) i);
+ }
+ 
+@@ -295,7 +346,69 @@
+  */
+ void OpenGLCurveEvaluator::evalcoord1f(long, REAL u)
+ {
++  if(direct_gl)
++    directEvalCoord1(u);
++  else
+     glEvalCoord1f((GLfloat) u);
++}
++
++/*-------------------------------------------------------------------------
++ * glu32: directEvalCoord1 - what glEvalCoord1f does with the kept maps
++ *-------------------------------------------------------------------------
++ */
++void OpenGLCurveEvaluator::directEvalCoord1(REAL u)
++{
++  REAL value[IN_MAX_DIMENSION];
++
++  if(texcoord_flag)
++    {
++      inDoDomain1(&em_texcoord, u, value);
++      switch(em_texcoord.k) {
++      case 1: glTexCoord1fv(value); break;
++      case 2: glTexCoord2fv(value); break;
++      case 3: glTexCoord3fv(value); break;
++      default: glTexCoord4fv(value); break;
++      }
++    }
++  if(color_flag)
++    {
++      inDoDomain1(&em_color, u, value);
++      if(em_color.k == 1)
++        glIndexf(value[0]);
++      else
++        glColor4fv(value);
++    }
++  if(normal_flag)
++    {
++      inDoDomain1(&em_normal, u, value);
++      glNormal3fv(value);
++    }
++  if(vertex_flag)
++    {
++      inDoDomain1(&em_vertex, u, value);
++      if(em_vertex.k == 4)
++        glVertex4fv(value);
++      else
++        glVertex3fv(value);
++    }
++}
++
++/*-------------------------------------------------------------------------
++ * glu32: directMesh1f - what glEvalMesh1 does with the kept maps
++ *-------------------------------------------------------------------------
++ */
++void OpenGLCurveEvaluator::directMesh1f(long style, long from, long to)
++{
++  REAL du;
++  long i;
++
++  if(global_grid_nu == 0)
++    return;
++  du = (global_grid_u1 - global_grid_u0) / (REAL) global_grid_nu;
++  glBegin(style == N_MESHPOINT ? GL_POINTS : GL_LINE_STRIP);
++  for(i = from; i <= to; i++)
++    directEvalCoord1((i == global_grid_nu) ? global_grid_u1 : global_grid_u0 + i * du);
++  glEnd();
+ }
+ 
+ void
+diff -ruN a/dlls/glu32/libnurbs/interface/glcurveval.h b/dlls/glu32/libnurbs/interface/glcurveval.h
+--- a/dlls/glu32/libnurbs/interface/glcurveval.h
++++ b/dlls/glu32/libnurbs/interface/glcurveval.h
+@@ -152,6 +152,12 @@
+ 
+ private:
+     int output_triangles; //true 1; false 0
++
++    /* glu32: maps of a higher order than the GL evaluates (GL_MAX_EVAL_ORDER) */
++    int gl_max_order; //GL_MAX_EVAL_ORDER, read on first use
++    int direct_gl; //this map block is evaluated here and drawn with glVertex
++    void directEvalCoord1(REAL u);
++    void directMesh1f(long style, long from, long to);
+ };
+ 
+ #endif /* __gluglcurveval_h_ */
+diff -ruN a/dlls/glu32/libnurbs/interface/glinterface.cpp b/dlls/glu32/libnurbs/interface/glinterface.cpp
+--- a/dlls/glu32/libnurbs/interface/glinterface.cpp
++++ b/dlls/glu32/libnurbs/interface/glinterface.cpp
+@@ -46,7 +46,9 @@
+ //#define DOWN_LOAD_NURBS
+ #ifdef DOWN_LOAD_NURBS
+ 
+-#include "oglTrimNurbs.h"
++/* glu32: the DOWN_LOAD_NURBS debug code is never built, and makedep cannot skip the #include
++ * of its missing header. */
++#error "DOWN_LOAD_NURBS needs oglTrimNurbs.h, which GLU does not ship"
+ static int surfcount = 0;
+ static oglTrimNurbs* otn = NULL;
+ nurbSurf* tempNurb = NULL;
+diff -ruN a/dlls/glu32/libnurbs/interface/incurveeval.cpp b/dlls/glu32/libnurbs/interface/incurveeval.cpp
+--- a/dlls/glu32/libnurbs/interface/incurveeval.cpp
++++ b/dlls/glu32/libnurbs/interface/incurveeval.cpp
+@@ -186,6 +186,14 @@
+   if(vertex_flag)
+     {
+       inDoDomain1(&em_vertex, u, temp_vertex);
++      /* glu32: GLU 1.3 hands GLU_NURBS_VERTEX affine coordinates; a GL_MAP1_VERTEX_4 curve
++       * evaluates to homogeneous ones (the surface code divides, the curve code did not) */
++      if(em_vertex.k == 4 && temp_vertex[3] != 0)
++        {
++          temp_vertex[0] /= temp_vertex[3];
++          temp_vertex[1] /= temp_vertex[3];
++          temp_vertex[2] /= temp_vertex[3];
++        }
+       vertexCallBack(temp_vertex, userData);
+     }
+ }
+diff -ruN a/dlls/glu32/nurbs_crt.cpp b/dlls/glu32/nurbs_crt.cpp
+--- a/dlls/glu32/nurbs_crt.cpp
++++ b/dlls/glu32/nurbs_crt.cpp
+@@ -0,0 +1,18 @@
++/*
++ * The C++ runtime the NURBS code needs: a Wine PE module links none, and libnurbs uses only
++ * new and delete (no exceptions, no RTTI).
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include <stdlib.h>
++
++void *operator new( size_t size ) { return malloc( size ? size : 1 ); }
++void *operator new[]( size_t size ) { return malloc( size ? size : 1 ); }
++void operator delete( void *ptr ) noexcept { free( ptr ); }
++void operator delete[]( void *ptr ) noexcept { free( ptr ); }
++void operator delete( void *ptr, size_t ) noexcept { free( ptr ); }
++void operator delete[]( void *ptr, size_t ) noexcept { free( ptr ); }
