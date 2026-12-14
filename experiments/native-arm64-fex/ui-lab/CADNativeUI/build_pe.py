@@ -5,9 +5,15 @@
   NULL result pointer when it creates a study; Internet Explorer accepts that and Wine crashed writing
   through it;
 - user32.dll, user32-mdi-children.patch: Window > Tile and Cascade arranged the SOLIDWORKS Task Pane like
-  a document, and closing a document could activate it.
+  a document, and closing a document could activate it;
+- ntdll.dll, ntdll-arm64ec-exec-tracking.patch: FEX's list of executable memory fell behind the real
+  protections (an unmap of free memory dropped everything below it), x64 code faulted "execute access"
+  and SOLIDWORKS died opening an assembly. FEX hears only of unmaps of mapped views, and a fault on a page
+  that is executable to Wine runs again (CADNATIVEUI_EXEC_TRACKING=1).
 
-  build_pe.py LAB MODULE OUTPUT        (MODULE is mshtml or user32)
+  build_pe.py LAB MODULE OUTPUT        (MODULE is mshtml, ntdll or user32)
+
+--plain builds the module without its patch, as a control of the rebuild itself.
 
 LAB is experiments/native-arm64-fex holding .local.  The pinned MetalSharp Wine source
 and its configured ARM64X tree come from .local/tools/wmi-build (the tree that built the
@@ -24,7 +30,8 @@ import tempfile
 from build import REV
 
 HERE = Path(__file__).resolve().parent
-PATCHES = {"mshtml": "mshtml-document-open-null.patch", "user32": "user32-mdi-children.patch"}
+PATCHES = {"mshtml": "mshtml-document-open-null.patch", "ntdll": "ntdll-arm64ec-exec-tracking.patch",
+           "user32": "user32-mdi-children.patch"}
 
 
 def main():
@@ -33,6 +40,7 @@ def main():
     parser.add_argument("module", choices=sorted(PATCHES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--bison", type=Path, default=Path("/opt/homebrew/opt/bison/bin"))
+    parser.add_argument("--plain", action="store_true", help="build without the patch")
     args = parser.parse_args()
     tools = args.lab.resolve(strict=True) / ".local/tools"
     source = tools / f"wmi-build/MetalSharp-Wine-{REV}"
@@ -53,8 +61,9 @@ def main():
             if item.name != args.module:
                 (overlay / "dlls" / item.name).symlink_to(item)
         shutil.copytree(source / "dlls" / args.module, overlay / "dlls" / args.module)
-        sp.run(["patch", "-p1", "--forward", "-i", HERE / PATCHES[args.module]],
-               cwd=overlay, check=True)
+        if not args.plain:
+            sp.run(["patch", "-p1", "--forward", "-i", HERE / PATCHES[args.module]],
+                   cwd=overlay, check=True)
         build = work / "build"
         sp.run(["/bin/cp", "-R", "-p", configured, build], check=True)
         (build / "Makefile.patched").write_text(makefile.replace(old_source, str(overlay)))
