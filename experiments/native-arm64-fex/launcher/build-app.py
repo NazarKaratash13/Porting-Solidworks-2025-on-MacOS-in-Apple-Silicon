@@ -179,9 +179,13 @@ def main():
         tree = source / "MetalSharp-Wine.app/Contents/lib/wine"
         native = engine / "cadnativeui"
         native.mkdir()
-        for relative, key in (("aarch64-unix/winemac.so", "winemac"), ("aarch64-unix/win32u.so", "win32u"),
-                              ("aarch64-unix/ntdll.so", "ntdll"), ("../../MacOS/wineserver", "wineserver"),
-                              ("aarch64-windows/mshtml.dll", "mshtml"), ("aarch64-windows/user32.dll", "user32")):
+        modules = [("aarch64-unix/winemac.so", "winemac"), ("aarch64-unix/win32u.so", "win32u"),
+                   ("aarch64-unix/ntdll.so", "ntdll"), ("../../MacOS/wineserver", "wineserver"),
+                   ("aarch64-windows/mshtml.dll", "mshtml"), ("aarch64-windows/user32.dll", "user32")]
+        if "ntdll_pe_sha256" in manifest:
+            # Since 0.7.3: ntdll.dll that keeps FEX's executable memory with Wine's (launch.py OPTIONAL_RELEASE_MODULES).
+            modules.append(("aarch64-windows/ntdll.dll", "ntdll_pe"))
+        for relative, key in modules:
             # A published compatibility payload has the same verified modules, laid out flat.
             module = tree / relative if tree.is_dir() else source / Path(relative).name
             if digest(module) != manifest[f"{key}_sha256"]:
@@ -197,7 +201,9 @@ def main():
                 "-Wl,--no-insert-timestamp", FEX / "com-bridge/sw_bridge.c", "-o", com_bridge,
                 "-lole32", "-loleaut32", "-luuid", "-luser32"], check=True)
         manifest["com_bridge_sha256"] = digest(com_bridge)
-        manifest["layout"] = ("rebuilt winemac.so, win32u.so, ntdll.so, wineserver, mshtml.dll and user32.dll of the pinned MetalSharp Wine; "
+        rebuilt = "winemac.so, win32u.so, ntdll.so, wineserver, mshtml.dll, user32.dll" + (
+            " and ntdll.dll" if "ntdll_pe_sha256" in manifest else "")
+        manifest["layout"] = (f"rebuilt {rebuilt} of the pinned MetalSharp Wine; "
                               "launch.py makes the runtime tree from the user's signed runtime")
         manifest.pop("entry", None)
         (native / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

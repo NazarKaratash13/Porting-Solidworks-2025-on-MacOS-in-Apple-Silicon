@@ -2,7 +2,7 @@
 """Assemble the CADNativeUI release runtime.
 
 One symlink tree of the signed MetalSharp Wine (build.wine_tree) in which six
-modules are rebuilt from verified laboratory builds, plus the guest bridge:
+modules (seven with --ntdll-pe) are rebuilt from verified laboratory builds, plus the guest bridge:
 
 - winemac.so from build.py: native UI transactions, foreground rule, partial
   surface flush and the native menu bar with Finder panels (all opt-in);
@@ -14,10 +14,12 @@ modules are rebuilt from verified laboratory builds, plus the guest bridge:
   management (CADNATIVEUI_MAC_COMMIT=1);
 - aarch64-windows/mshtml.dll from build_pe.py: SOLIDWORKS Simulation studies;
 - aarch64-windows/user32.dll from build_pe.py: Window > Tile and Cascade leave the Task Pane alone;
+- aarch64-windows/ntdll.dll from build_pe.py (--ntdll-pe, since 0.7.3): FEX's list of executable memory
+  kept with Wine's (CADNATIVEUI_EXEC_TRACKING=1);
 - cadnativeui_bridge.exe and SwBridge.exe (../../com-bridge, for design tables), compiled here with MinGW.
 
   build_release.py LAB VERSION --winemac-from DIR --win32u-from DIR --wineserver-from DIR --ntdll-from DIR \
-    --mshtml FILE --user32 FILE
+    --mshtml FILE --user32 FILE [--ntdll-pe FILE]
 
 DIR are version directories whose runtime-manifest.json names the module hash.
 """
@@ -57,6 +59,7 @@ def main():
     parser.add_argument("--ntdll-from", type=Path, required=True)
     parser.add_argument("--mshtml", type=Path, required=True, help="mshtml.dll from build_pe.py")
     parser.add_argument("--user32", type=Path, required=True, help="user32.dll from build_pe.py")
+    parser.add_argument("--ntdll-pe", type=Path, help="ntdll.dll from build_pe.py")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     args = parser.parse_args()
     local = args.lab.resolve(strict=True) / ".local"
@@ -79,17 +82,19 @@ def main():
             raise RuntimeError(f"{name} was not built against the pinned signed Wine")
 
     mshtml, user32 = args.mshtml.resolve(strict=True), args.user32.resolve(strict=True)
-    for path in (mshtml, user32):
+    ntdll_pe = args.ntdll_pe.resolve(strict=True) if args.ntdll_pe else None
+    for path in (mshtml, user32, *([ntdll_pe] if ntdll_pe else [])):
         header = sp.run(["/usr/bin/file", path], capture_output=True, text=True, check=True).stdout
         if "Aarch64" not in header or b"Wine builtin DLL" not in path.read_bytes()[:0x200]:
             raise RuntimeError(f"{path.name} is not a Wine ARM64X module")
     version.mkdir()
     with tempfile.TemporaryDirectory(prefix=".build-", dir=version) as temp:
         staging = Path(temp)
-        wine_tree(stock, staging / "MetalSharp-Wine.app/Contents", {"winemac.so": winemac, "win32u.so": win32u,
-                                                                  "ntdll.so": ntdll, "wineserver": server,
-                                                                  "aarch64-windows/mshtml.dll": mshtml,
-                                                                  "aarch64-windows/user32.dll": user32})
+        modules = {"winemac.so": winemac, "win32u.so": win32u, "ntdll.so": ntdll, "wineserver": server,
+                   "aarch64-windows/mshtml.dll": mshtml, "aarch64-windows/user32.dll": user32}
+        if ntdll_pe:
+            modules["aarch64-windows/ntdll.dll"] = ntdll_pe
+        wine_tree(stock, staging / "MetalSharp-Wine.app/Contents", modules)
         bridge = staging / "cadnativeui_bridge.exe"
         sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
                 HERE / "cadnativeui_bridge.c", "-o", bridge,
@@ -102,10 +107,10 @@ def main():
         bridge.rename(version / "cadnativeui_bridge.exe")
         com_bridge.rename(version / "SwBridge.exe")
     app = version / "MetalSharp-Wine.app/Contents"
-    (version / "runtime-manifest.json").write_text(json.dumps({
+    manifest = {
         "wine_revision": REV,
         "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, winemac.so, win32u.so, ntdll.so, "
-                  "wineserver, mshtml.dll and user32.dll rebuilt",
+                  "wineserver, mshtml.dll and user32.dll" + (" and ntdll.dll" if ntdll_pe else "") + " rebuilt",
         "entry": "MetalSharp-Wine.app/Contents/MacOS/wine",
         "stock_winemac_sha256": winemac_manifest["stock_winemac_sha256"],
         "winemac_sha256": digest(app / MODULES / "winemac.so"),
@@ -130,7 +135,13 @@ def main():
         "user32_patch": "user32-mdi-children.patch",
         "opt_in": ["CADNATIVEUI_PARTIAL_FLUSH", "CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_NATIVE_MENU=1",
                    "CADNATIVEUI_MAC_KEYS=1", "CADNATIVEUI_MAC_COMMIT=1", "CADNATIVEUI_WINDOW_TREE_CACHE=1"],
-    }, indent=2) + "\n")
+    }
+    if ntdll_pe:
+        manifest.update(stock_ntdll_pe_sha256=digest(stock / WINE_LIB / "aarch64-windows/ntdll.dll"),
+                        ntdll_pe_sha256=digest(app / WINE_LIB / "aarch64-windows/ntdll.dll"),
+                        ntdll_pe_patch="ntdll-arm64ec-exec-tracking.patch")
+        manifest["opt_in"].append("CADNATIVEUI_EXEC_TRACKING=1")
+    (version / "runtime-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(version)
 
 
