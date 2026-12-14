@@ -41,7 +41,7 @@ static uint8_t* g_tramps;
 static int g_installed;
 static int g_enabled = 1;
 extern const uint64_t cnc_gw_table[];
-extern uint64_t cnc_image_base;
+extern uint64_t CNC_IMAGE_BASE;
 
 static void hex(const uint8_t* d, int n, char* out) {
   static const char* x = "0123456789abcdef";
@@ -78,7 +78,7 @@ __declspec(dllexport) int cnc_install(const char* module) {
   g_base = (uint8_t*)h;
   IMAGE_NT_HEADERS64* nt = (IMAGE_NT_HEADERS64*)(g_base + ((IMAGE_DOS_HEADER*)g_base)->e_lfanew);
   if (nt->OptionalHeader.SizeOfImage != CNC_SIZE_OF_IMAGE) return -3;
-  cnc_image_base = (uint64_t)(uintptr_t)g_base;
+  CNC_IMAGE_BASE = (uint64_t)(uintptr_t)g_base;
   DWORD old;
   if (!g_tramps) {
     g_tramps = (uint8_t*)VirtualAlloc(NULL, TRAMP_SIZE * CNC_NFN + 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
