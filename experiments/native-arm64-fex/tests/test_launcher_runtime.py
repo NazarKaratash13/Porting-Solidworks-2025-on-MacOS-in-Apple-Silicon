@@ -171,6 +171,28 @@ class LauncherRuntimeTests(unittest.TestCase):
             self.assertNotEqual(other, tree)
             self.assertEqual((tree / WINE_SERVER).read_text(), "rebuilt wineserver")
 
+    def test_release_tree_takes_ntdll_dll_only_from_a_package_that_lists_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stock, package, manifest = self.make_release(root)
+            ntdll_dll = module_path("aarch64-windows/ntdll.dll")
+            (stock / ntdll_dll).write_text("stock ntdll.dll")
+            # A package without ntdll.dll (0.7.2 and older) keeps the signed one.
+            tree = release_tree(package, manifest, stock, root / "cache") / "Contents"
+            self.assertTrue((tree / ntdll_dll).is_symlink())
+            self.assertEqual((tree / ntdll_dll).read_text(), "stock ntdll.dll")
+            (package / "ntdll.dll").write_text("rebuilt ntdll.dll")
+            manifest.update(stock_ntdll_pe_sha256=digest(stock / ntdll_dll), ntdll_pe_sha256=digest(package / "ntdll.dll"))
+            other = release_tree(package, manifest, stock, root / "cache") / "Contents"
+            self.assertNotEqual(other, tree)
+            self.assertFalse((other / ntdll_dll).is_symlink())
+            self.assertEqual((other / ntdll_dll).read_text(), "rebuilt ntdll.dll")
+            self.assertEqual((other / WINE_MODULES / "ntdll.so").read_text(), "rebuilt ntdll.so")
+            self.assertEqual((stock / ntdll_dll).read_text(), "stock ntdll.dll")
+            manifest["ntdll_pe_sha256"] = "0" * 64
+            with self.assertRaisesRegex(RuntimeError, "ntdll.dll differs from the release checksum"):
+                release_tree(package, manifest, stock, root / "cache")
+
     def test_release_tree_refuses_a_package_without_ntdll_or_another_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

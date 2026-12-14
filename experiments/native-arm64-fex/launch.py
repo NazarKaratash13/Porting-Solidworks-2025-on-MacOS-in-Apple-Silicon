@@ -315,6 +315,16 @@ def tree_wine(app, stock, replaced):
 RELEASE_MODULES = {"winemac.so": "winemac", "win32u.so": "win32u", "ntdll.so": "ntdll",
                    "wineserver": "wineserver", "aarch64-windows/mshtml.dll": "mshtml",
                    "aarch64-windows/user32.dll": "user32"}
+# Rebuilt only by newer releases; a package whose manifest lacks the module keeps the signed one.
+# ntdll.dll (ui-lab/CADNativeUI/build_pe.py ntdll) keeps FEX's list of executable memory with Wine's.
+OPTIONAL_RELEASE_MODULES = {"aarch64-windows/ntdll.dll": "ntdll_pe"}
+
+
+def release_modules(manifest):
+    """RELEASE_MODULES and the optional modules the release `manifest` lists."""
+    return RELEASE_MODULES | {name: key for name, key in OPTIONAL_RELEASE_MODULES.items()
+                              if f"{key}_sha256" in manifest}
+
 # Copied, not linked, in a tree (ui-lab/CADNativeUI/build.py): Wine finds its modules next to
 # the real path of ntdll.so, and the loader and the bundle seal belong together.
 TREE_COPIES = (Path("MacOS/wine"), Path("Info.plist"), Path("embedded.provisionprofile"),
@@ -325,9 +335,11 @@ def release_tree(version, manifest, stock, cache):
     """The tree of the user's signed runtime with the release's rebuilt modules, made once in `cache`.
 
     The release package holds only the rebuilt modules (version/winemac.so, win32u.so, ntdll.so, wineserver,
-    mshtml.dll, user32.dll), built against the pinned runtime: every module they replace must match the manifest."""
+    mshtml.dll, user32.dll and, since 0.7.3, ntdll.dll), built against the pinned runtime: every module they
+    replace must match the manifest."""
     replaced = {}
-    for name, key in RELEASE_MODULES.items():
+    modules = release_modules(manifest)
+    for name, key in modules.items():
         path = module_path(name)
         if digest(stock / path) != manifest[f"stock_{key}_sha256"]:
             raise RuntimeError(f"The Wine runtime is not the pinned MetalSharp Wine build ({name} differs)")
@@ -335,7 +347,7 @@ def release_tree(version, manifest, stock, cache):
         if digest(rebuilt) != manifest[f"{key}_sha256"]:
             raise RuntimeError(f"{rebuilt.name} differs from the release checksum")
         replaced[path] = rebuilt
-    key = hashlib.sha256("".join(manifest[f"{k}_sha256"] for k in RELEASE_MODULES.values()).encode()
+    key = hashlib.sha256("".join(manifest[f"{k}_sha256"] for k in modules.values()).encode()
                          + str(stock).encode()).hexdigest()[:16]
     tree = cache / f"wine-{key}/MetalSharp-Wine.app"
     if tree.is_dir():
@@ -375,8 +387,8 @@ def release_tree(version, manifest, stock, cache):
 
 def release_runtime(version, stock, cache=None):
     """CADNativeUI release (ui-lab/CADNativeUI/build_release.py): one tree with winemac.so,
-    win32u.so, ntdll.so, wineserver, mshtml.dll and user32.dll rebuilt, and the guest bridge for the macOS menu bar and
-    Finder panels.
+    win32u.so, ntdll.so, wineserver, mshtml.dll, user32.dll (and ntdll.dll since 0.7.3) rebuilt,
+    and the guest bridge for the macOS menu bar and Finder panels.
 
     A laboratory version directory holds the tree; a release package holds the modules, and the
     tree is made from the user's runtime in `cache`."""
@@ -388,7 +400,7 @@ def release_runtime(version, stock, cache=None):
         app = release_tree(version, manifest, stock, cache) / "Contents"
     else:
         raise RuntimeError("The release package needs runtime_cache in the config")
-    modules = RELEASE_MODULES
+    modules = release_modules(manifest)
     for name, key in modules.items():
         path = module_path(name)
         if (digest(stock / path) != manifest[f"stock_{key}_sha256"]
@@ -890,6 +902,12 @@ def main():
                     # "window_tree_cache": false in the config asks the server every time again.
                     if cfg.get("window_tree_cache", True):
                         process_env["CADNATIVEUI_WINDOW_TREE_CACHE"] = "1"
+                    # CADNATIVEUI_EXEC_TRACKING: the rebuilt ntdll.dll keeps FEX's list of executable
+                    # memory with Wine's, so x64 code no longer dies "execute access" in executable pages
+                    # (ui-lab/CADNativeUI/build_pe.py). "exec_tracking": false in the config does as the
+                    # signed ntdll.dll does.
+                    if cfg.get("exec_tracking", True):
+                        process_env["CADNATIVEUI_EXEC_TRACKING"] = "1"
                     if com_bridge and cache and design_tables_enabled(cfg):
                         process_env["CADNATIVEUI_DESIGN_TABLES"] = "1"
                     if cfg.get("menu_icons", True) and cache:
