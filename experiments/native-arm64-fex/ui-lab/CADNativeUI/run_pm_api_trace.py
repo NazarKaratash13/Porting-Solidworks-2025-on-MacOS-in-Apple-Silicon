@@ -2,6 +2,7 @@
 import argparse
 import importlib
 import json
+import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
@@ -172,6 +173,70 @@ def scenario(bridge, model, out, work, marks, mode, input_guest=None):
             "guest_pid": wid["pid"], "frame": wid["frame"]}
 
 
+def stall_owned_cad(session, launcher, bridge, marks):
+    pid = session["pid"]
+    parent = int(sp.check_output(["/bin/ps", "-o", "ppid=", "-p", str(pid)], timeout=5))
+    check(session["owner"] == launcher.pid and parent == launcher.pid,
+          "The Resource Monitor probe requires the CAD child of its own laboratory launcher")
+    stamp = sp.check_output(["/bin/ps", "-o", "lstart=", "-p", str(pid)], text=True, timeout=5).strip()
+    retry_resume = """import os, signal, subprocess, sys, time
+time.sleep(21)
+pid, original_stamp = sys.argv[1:]
+current = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", pid], capture_output=True, text=True, timeout=3)
+if current.returncode == 0 and current.stdout.strip() == original_stamp:
+    try:
+        os.kill(int(pid), signal.SIGCONT)
+    except ProcessLookupError:
+        pass
+"""
+    # The independent watchdog can resume this exact process if the test runner is interrupted.
+    watchdog = sp.Popen([sys.executable, "-c", retry_resume, str(pid), stamp], start_new_session=True,
+                        stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    try:
+        marks("resource-monitor-before-controlled-stall")
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            time.sleep(18)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        marks("resource-monitor-after-controlled-stall")
+    finally:
+        watchdog.wait(timeout=27)
+    return {"stall_seconds": 18, "revision_after_resume": bridge.application.call("RevisionNumber", timeout=15)}
+
+
+def resource_monitor_result(report, log):
+    marks = {entry["phase"]: entry["line"] for entry in report["marks"]}
+    lines = log.read_text(errors="replace").splitlines()
+    stall = lines[marks["resource-monitor-before-controlled-stall"]:
+                  marks["resource-monitor-after-controlled-stall"]]
+    calls = re.compile(r"(?P<thread>:[a-f0-9]+:[a-f0-9]+:)Call dwmapi\.DwmRegisterThumbnail"
+                       r"\([a-f0-9]+,(?P<source>[a-f0-9]+),[a-f0-9]+\) ret=(?P<ret>[a-f0-9]+)", re.I)
+    returns = re.compile(r"(?P<thread>:[a-f0-9]+:[a-f0-9]+:)Ret +dwmapi\.DwmRegisterThumbnail"
+                         r"\(\) retval=[a-f0-9]+ ret=(?P<ret>[a-f0-9]+)", re.I)
+    pending = set()
+    relevant = []
+    for line in stall:
+        call = calls.search(line)
+        if call and int(call["source"], 16) == report["case"]["frame"]:
+            pending.add((call["thread"], call["ret"]))
+            relevant.append(line)
+        ret = returns.search(line)
+        if ret and (ret["thread"], ret["ret"]) in pending:
+            pending.remove((ret["thread"], ret["ret"]))
+            relevant.append(line)
+    result = report["resource_monitor"]
+    result["dwm_register_thumbnail"] = relevant
+    results = [int(value, 16) for line in relevant if "Ret " in line
+               for value in re.findall(r"retval=(?:0x)?([0-9a-f]+)", line, re.I)]
+    if any((value & 0x80000000) != 0 for value in results):
+        result["status"] = "FAILED"
+    elif results:
+        result["status"] = "PARTIAL"
+    else:
+        result["status"] = "NOT TESTED"
+
+
 def close_owned_launcher(proc, bridge=None):
     if bridge:
         try:
@@ -256,7 +321,8 @@ def run(args):
                 wait_until(lambda: proc.poll() is not None or marker.is_file(), 90, "Launcher failed to publish a session")
                 check(marker.is_file() and json.loads(marker.read_text())["owner"] == proc.pid,
                       "The PM probe did not find its owned CAD session")
-                report["host_pid"] = json.loads(marker.read_text())["pid"]
+                session = json.loads(marker.read_text())
+                report["host_pid"] = session["pid"]
                 bridge = qa.modules().Bridge([adapter.wine, str(DOC.parent / "SwBridge.exe")], env, work)
                 wait_until(bridge.ready, 110, "CAD did not become ready")
                 app = bridge.application
@@ -266,6 +332,8 @@ def run(args):
                 model = wait_until(owned_doc, 45, "CAD did not open the isolated control document")
                 report["revision"] = app.call("RevisionNumber", timeout=10)
                 report["case"] = scenario(bridge, model, out, work, mark, args.action, input_guest)
+                if args.resource_monitor_stall:
+                    report["resource_monitor"] = stall_owned_cad(session, proc, bridge, mark)
                 app.call("CloseDoc", model.call("GetTitle", timeout=10), timeout=12)
                 mark("document-closed")
                 report["status"] = "PASSED"
@@ -274,6 +342,10 @@ def run(args):
                 observer.join(timeout=8)
                 report["log_lines"] = log.lines
                 report["discarded_matches"] = log.omitted
+                if "resource_monitor" in report:
+                    resource_monitor_result(report, log.path)
+                    if report["resource_monitor"]["status"] != "PARTIAL":
+                        report["status"] = "FAILED"
                 if report["exit"] != 0 or log.omitted or "closed its window but did not quit" in log.path.read_text(errors="replace"):
                     report["status"] = "FAILED"
     except (OSError, ValueError, RuntimeError, sp.SubprocessError, bridge_error()) as error:
@@ -298,7 +370,12 @@ def main():
     parser.add_argument("--action", choices=("accept","cancel"), default="accept")
     parser.add_argument("--graphics", choices=("maximum","balanced","compatible"), default="maximum")
     parser.add_argument("--trace", action="store_true")
-    return run(parser.parse_args())
+    parser.add_argument("--resource-monitor-stall", action="store_true",
+                        help="Briefly stop and resume the owned CAD process to exercise the ghost window")
+    args = parser.parse_args()
+    if args.resource_monitor_stall and not args.trace:
+        parser.error("--resource-monitor-stall requires --trace")
+    return run(args)
 
 
 if __name__ == "__main__":
