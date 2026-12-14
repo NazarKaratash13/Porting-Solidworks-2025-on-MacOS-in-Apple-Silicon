@@ -6,8 +6,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <pthread.h>
 #include <pthread/qos.h>
+#endif
 
 #ifndef KABI
 #define KABI
@@ -59,7 +63,17 @@ static uint64_t rnd(void) {
 }
 static double rndd(void) { return (double)(rnd() >> 11) * (2.0 / 9007199254740992.0) - 1.0; }
 
+#ifdef _WIN32
+static double now_ns(void) {
+  static LARGE_INTEGER f;
+  LARGE_INTEGER t;
+  if (!f.QuadPart) QueryPerformanceFrequency(&f);
+  QueryPerformanceCounter(&t);
+  return (double)t.QuadPart * 1e9 / (double)f.QuadPart;
+}
+#else
 static double now_ns(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+#endif
 
 enum { NPTS = 4096, NTRI = 4096, NVERT = 3000, NSORT = 512, NMIX = 100000, NCHAIN = 1000, NATOM = 10000 };
 
@@ -181,7 +195,9 @@ static uint64_t run_one(const Backend* be, int k, int hash) {
 
 static void run_all(const Backend* be, Results* r, int timing) {
   // Tools launched from an agent shell may inherit a background QoS and land on E-cores: ask for P-cores.
+#ifndef _WIN32
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
   make_inputs();
   for (int k = 0; k < NK; k++) {
     r->hash[k] = run_one(be, k, 1);
