@@ -7,6 +7,7 @@ gluNurbsCurve, so it stopped at "Assertion failed ... dlls/glu32/glu.c, Line 155
 
     build_glu32.py LAB OUTPUT --mesa-glu glu-9.0.3.tar.xz      (the patched module)
     build_glu32.py LAB OUTPUT --stock                          (Wine's module, unchanged)
+    build_glu32.py LAB OUTPUT --mesa-glu glu-9.0.3.tar.xz --strip   (as the app ships it)
 
 LAB is experiments/native-arm64-fex holding .local.  The pinned MetalSharp Wine source and its
 configured ARM64X tree come from .local/tools/wmi-build (as in build_pe.py), the compilers
@@ -92,6 +93,8 @@ def main():
     parser.add_argument("--keep", type=Path, help="copy the patched module folder here (for review)")
     parser.add_argument("--extra-patch", type=Path, action="append", default=[],
                         help="a further patch applied last, e.g. glu32-nurbs-trace.patch (diagnostics)")
+    parser.add_argument("--strip", action="store_true",
+                        help="drop the DWARF debug sections (llvm-strip --strip-debug), as the app ships it")
     args = parser.parse_args()
     tools = args.lab.resolve(strict=True) / ".local/tools"
     source = tools / f"wmi-build/MetalSharp-Wine-{REV}"
@@ -149,6 +152,8 @@ def main():
         sp.run(["make", "-f", "Makefile.patched", f"-j{os.cpu_count()}", *flags, target], cwd=build, env=env,
                check=True)
         shutil.copy2(build / target, args.output)
+    if args.strip:
+        sp.run([compilers / "llvm-strip", "--strip-debug", args.output], check=True)
     mark_native(args.output)
     print(args.output, hashlib.sha256(args.output.read_bytes()).hexdigest())
 
