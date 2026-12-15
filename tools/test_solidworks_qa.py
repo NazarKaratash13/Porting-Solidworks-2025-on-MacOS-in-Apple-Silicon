@@ -90,24 +90,83 @@ class PolicyTests(unittest.TestCase):
         from copy import deepcopy
         snapshot = {"bodies": 1, "instances": 25, "feature_types": ["Boss", "Cut", "CirPattern"],
                     "volume": 8.552243919e-5, "centers": centers()}
-        result = {"revision": "33.5.0", "original": snapshot, "changed": snapshot, "reopened": snapshot}
-        def document(platform, value):
-            return {"platform": platform, "policy": "policy",
-                    "candidate": {"template": "part", "settings": {"template_sha256": "part"}},
-                    "checks": {"gear": {"status": "PASSED", "attempts": [{"result": value}]}}}
+        changed = {**snapshot, "volume": snapshot["volume"] * 1.25}
+        result = {"revision": "33.5.0", "original": snapshot, "changed": changed, "reopened": changed}
+        def document(path, platform, value):
+            path.parent.mkdir(exist_ok=True)
+            attempt = {"status": "PASSED", "result": value}
+            attempt_folder = path.parent / "gear-1"
+            attempt_folder.mkdir(exist_ok=True)
+            engine.write(attempt_folder / "attempt.json", attempt)
+            report = {"schema": engine.SCHEMA, "platform": platform, "policy": "policy",
+                      "candidate": {"template": "part", "settings": {"template_sha256": "part"}},
+                      "checks": {"gear": {"status": "PASSED", "attempts": [attempt]}}}
+            report["evidence"] = engine.evidence(path.parent)
+            engine.write(path, report)
         with tempfile.TemporaryDirectory() as work:
-            mac, windows = Path(work) / "mac.json", Path(work) / "windows.json"
-            engine.write(mac, document("mac", result))
-            engine.write(windows, document("windows", result))
+            mac = Path(work) / "mac/report.json"
+            windows = Path(work) / "windows/report.json"
+            document(mac, "mac", result)
+            document(windows, "windows", result)
             self.assertEqual(compare(mac, windows)["mode"], "native-windows-differential")
             incorrect = deepcopy(result)
             incorrect["reopened"]["volume"] *= 1.025
-            engine.write(windows, document("windows", incorrect))
+            document(windows, "windows", incorrect)
             with self.assertRaises(engine.Violation):
                 compare(mac, windows)
-            engine.write(windows, document("windows", {**result, "revision": "33.4.0"}))
+            document(windows, "windows", {**result, "revision": "33.4.0"})
             with self.assertRaisesRegex(ValueError, "revisions differ"):
                 compare(mac, windows)
+            incomplete = deepcopy(result)
+            incomplete["original"]["centers"] = []
+            document(mac, "mac", incomplete)
+            document(windows, "windows", incomplete)
+            with self.assertRaises(engine.Violation):
+                compare(mac, windows)
+            wrong_volume = deepcopy(result)
+            wrong_volume["changed"]["volume"] *= 1.025
+            document(mac, "mac", wrong_volume)
+            document(windows, "windows", wrong_volume)
+            with self.assertRaises(engine.Violation):
+                compare(mac, windows)
+            document(mac, "mac", result)
+            modified = engine.load(mac)
+            modified["checks"]["gear"]["attempts"][0]["result"]["revision"] = "tampered"
+            engine.write(mac, modified)
+            with self.assertRaisesRegex(ValueError, "evidence"):
+                compare(mac, windows)
+
+    def test_report_integrity_rejects_altered_status_and_missing_attempt(self):
+        from solidworks_qa import remediation
+        with tempfile.TemporaryDirectory() as work:
+            report_path = self.report(Path(work) / "run", {}, 10)
+            self.assertEqual(remediation.intact(report_path)["checks"]["gear"]["status"], "PASSED")
+            data = engine.load(report_path)
+            data["checks"]["gear"]["status"] = "FAILED"
+            engine.write(report_path, data)
+            with self.assertRaisesRegex(ValueError, "evidence"):
+                remediation.intact(report_path)
+            data["checks"]["gear"]["status"] = "PASSED"
+            data["checks"]["gear"]["attempts"].clear()
+            engine.write(report_path, data)
+            with self.assertRaisesRegex(ValueError, "evidence"):
+                remediation.intact(report_path)
+
+    def test_bisect_treats_incomplete_or_dirty_evidence_as_inconclusive(self):
+        from solidworks_qa.__main__ import bisect_verdict
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as work:
+            report_path = self.report(Path(work) / "run", {}, 10)
+            with patch("solidworks_qa.__main__.engine.git", return_value="commit"):
+                self.assertEqual(bisect_verdict(report_path, "gear", "target", Path(work)), 0)
+                report = engine.load(report_path)
+                report["clean"] = False
+                engine.write(report_path, report)
+                self.assertEqual(bisect_verdict(report_path, "gear", "target", Path(work)), 125)
+                report["clean"] = True
+                del report["commit"]
+                engine.write(report_path, report)
+                self.assertEqual(bisect_verdict(report_path, "gear", "target", Path(work)), 125)
 
     def test_reducer_preserves_only_the_ordered_failure(self):
         def replay(steps):

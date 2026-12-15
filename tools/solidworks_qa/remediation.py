@@ -3,12 +3,13 @@ import hashlib
 from pathlib import Path
 import subprocess as sp
 
-from .engine import ROOT, evidence, git, load, summarize, write
+from .engine import ROOT, evidence, git, load, recorded_attempts, summarize, write
 
 
 def intact(path):
     report = load(path)
-    if report.get("evidence") != evidence(path.parent) or not report.get("evidence"):
+    if (report.get("evidence") != evidence(path.parent) or not report.get("evidence")
+            or not recorded_attempts(report, path)):
         raise ValueError(f"{path}: evidence files are missing or changed")
     return report
 

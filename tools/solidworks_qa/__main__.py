@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 from . import engine, quicklook, reduce, remediation, sanitizers
-from .geometry import property_checks
+from .geometry import CHANGED_THICKNESS, TEETH, THICKNESS, property_checks, verify_pattern, verify_volume
 from .runtime import FEX, Mac, TEMPLATE, command, run_gear
 
 
@@ -128,35 +128,61 @@ def run(args, policy):
 
 
 def compare(mac_path, windows_path):
-    mac, windows = engine.load(mac_path), engine.load(windows_path)
+    mac, windows = remediation.intact(mac_path), remediation.intact(windows_path)
     if (mac["platform"], windows["platform"]) != ("mac", "windows") or mac["policy"] != windows["policy"]:
         raise ValueError("Both runs must use the same policy, one on the Mac and one on Windows")
     left, right = (report["checks"].get("gear", {}) for report in (mac, windows))
     if left.get("status") != "PASSED" or right.get("status") != "PASSED":
         raise ValueError("A passing end-to-end gear result is required on both platforms")
-    reference = right["attempts"][0]["result"]
     if windows["candidate"].get("template") != mac["candidate"]["settings"]["template_sha256"]:
         raise ValueError("Part template digests differ")
-    for attempt in left["attempts"]:
-        candidate = attempt["result"]
-        if candidate["revision"] != reference["revision"]:
-            raise ValueError("SOLIDWORKS revisions differ")
-        for stage in ("original", "changed", "reopened"):
-            a, b = candidate[stage], reference[stage]
-            for key in ("bodies", "instances", "feature_types"):
-                engine.require(a[key] == b[key], "differential." + key, f"{stage}: {a[key]} != {b[key]}")
-            engine.require(engine.close(a["volume"], b["volume"], absolute=2e-10),
-                           "differential.volume", f"{stage}: volume differs")
-            for point in a["centers"]:
-                engine.require(sum(all(engine.close(x, y, absolute=2e-6) for x, y in zip(point, other))
-                                   for other in b["centers"]) == 1, "differential.centers", f"{stage}: {point}")
+    references = [attempt["result"] for attempt in right["attempts"]]
+    candidates = [attempt["result"] for attempt in left["attempts"]]
+    for result in references + candidates:
+        for stage, thickness in (("original", THICKNESS), ("changed", CHANGED_THICKNESS),
+                                 ("reopened", CHANGED_THICKNESS)):
+            value = result[stage]
+            engine.require(value["instances"] == TEETH and value["bodies"] == 1,
+                           "differential.geometry", f"{stage}: invalid pattern or body count")
+            verify_pattern(value["centers"])
+            verify_volume(value["volume"], thickness)
+            engine.require(len(value["feature_types"]) == 3, "differential.features", f"{stage}: incomplete tree")
+    for candidate in candidates:
+        for reference in references:
+            if candidate["revision"] != reference["revision"]:
+                raise ValueError("SOLIDWORKS revisions differ")
+            for stage in ("original", "changed", "reopened"):
+                a, b = candidate[stage], reference[stage]
+                for key in ("bodies", "instances", "feature_types"):
+                    engine.require(a[key] == b[key], "differential." + key, f"{stage}: {a[key]} != {b[key]}")
+                engine.require(engine.close(a["volume"], b["volume"], absolute=2e-10),
+                               "differential.volume", f"{stage}: volume differs")
+                for point in a["centers"]:
+                    engine.require(sum(all(engine.close(x, y, absolute=2e-6) for x, y in zip(point, other))
+                                       for other in b["centers"]) == 1, "differential.centers", f"{stage}: {point}")
+    reference = references[0]
     return {"status": "PASSED", "mode": "native-windows-differential", "revision": reference["revision"],
             "metrics": ["solid bodies", "cut centers", "pattern count", "feature types", "volume"],
             "visual_method": "Each platform must pass the local redraw invariant"}
 
 
+def bisect_verdict(report_path, check, signature, checkout):
+    try:
+        report = remediation.intact(report_path)
+        if report.get("clean") is not True or report.get("commit") != engine.git("rev-parse", "HEAD", checkout=checkout):
+            return 125
+        attempts = report["checks"].get(check, {}).get("attempts", [])
+        state = engine.summarize(attempts)
+        if state == "PASSED":
+            return 0
+        return 1 if state == "FAILED" and len(attempts) >= 2 and all(
+            item.get("signature") == signature for item in attempts) else 125
+    except (ValueError, KeyError, TypeError, OSError, sp.SubprocessError):
+        return 125
+
+
 def triage(report_path, output):
-    report = engine.load(report_path)
+    report = remediation.intact(report_path)
     defects = []
     zones = {"ui": "Wine/Win32/window lifecycle", "visual": "OpenGL/Metal/presentation",
              "geometry": "SOLIDWORKS model/COM/guest execution", "graphics": "GLU/CADMetalGL",
@@ -256,15 +282,7 @@ def main():
             print(json.dumps(remediation.verify(args.before, args.after, args.check, args.review, args.signature, args.allowed_reviewers), ensure_ascii=False))
             return 0
         if args.action == "bisect-verdict":
-            report = engine.load(args.report)
-            if report["commit"] != engine.git("rev-parse", "HEAD", checkout=args.checkout):
-                return 125
-            attempts = report["checks"].get(args.check, {}).get("attempts", [])
-            state = engine.summarize(attempts)
-            if state == "PASSED":
-                return 0
-            return 1 if state == "FAILED" and len(attempts) >= 2 and all(
-                item.get("signature") == args.signature for item in attempts) else 125
+            return bisect_verdict(args.report, args.check, args.signature, args.checkout)
         if args.action == "gate":
             failures = engine.gate(args.report, args.baseline, args.archives,
                                    args.commit or engine.git("rev-parse", "HEAD"), policy)
@@ -290,7 +308,7 @@ def main():
                                                          "visible": control["visible"], "enabled": control["enabled"]})
             data = list(controls.values())
         else:
-            data = engine.coverage([engine.load(path) for path in args.reports], policy)
+            data = engine.coverage([remediation.intact(path) for path in args.reports], policy)
         print(json.dumps(data, ensure_ascii=False, indent=2))
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, sp.SubprocessError, engine.Violation) as error:
         print(f"QA: {error}", file=sys.stderr)

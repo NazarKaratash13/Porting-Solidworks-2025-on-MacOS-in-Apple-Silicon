@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 import statistics
 import subprocess
@@ -180,13 +181,33 @@ def durations(check):
 
 
 def recorded_attempts(report, report_path):
-    for name, check in report.get("checks", {}).items():
-        if name not in load(POLICY)["checks"]:
-            return False
-        for number, attempt in enumerate(check.get("attempts", []), 1):
-            record = Path(report_path).parent / f"{name}-{number}" / "attempt.json"
-            if not record.is_file() or record.is_symlink() or load(record) != attempt:
+    checks = report.get("checks")
+    if report.get("schema") != SCHEMA or not isinstance(checks, dict):
+        return False
+    try:
+        for name, check in checks.items():
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
                 return False
+            if not isinstance(check, dict):
+                return False
+            attempts = check.get("attempts")
+            status = check.get("status")
+            if not isinstance(attempts, list) or status not in STATUS:
+                return False
+            if attempts:
+                if any(not isinstance(attempt, dict) or attempt.get("status") not in STATUS for attempt in attempts):
+                    return False
+                if summarize(attempts) != status:
+                    return False
+            elif status not in {"NOT TESTED", "UNSUPPORTED"}:
+                return False
+            for number, attempt in enumerate(attempts, 1):
+                folder = Path(report_path).parent / f"{name}-{number}"
+                record = folder / "attempt.json"
+                if folder.is_symlink() or record.is_symlink() or not record.is_file() or load(record) != attempt:
+                    return False
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
     return True
 
 
