@@ -1,8 +1,10 @@
 # Instructions for development agents
 
-This is a research recompiler, not a finished native Windows compatibility layer.
-The objective is a **measured, Wine-independent path** for supported Windows x86-64
-programs on macOS ARM64. Do not imply general SOLIDWORKS support.
+The desktop port follows **Compatibility First**. Prioritize CAD document
+integrity, engineering correctness and reproducible application workflows.
+Use the Compatibility Laboratory to retain evidence and prevent regressions.
+The experimental recompiler has a separate validation corpus and development
+track for measured Wine-independent execution on Apple Silicon.
 
 Read [development and architecture](docs/DEVELOPMENT.md) before implementing a feature.
 

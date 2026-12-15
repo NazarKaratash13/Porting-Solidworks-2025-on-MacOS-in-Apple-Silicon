@@ -24,6 +24,16 @@ def windows_case(bridge, template):
     return exercise
 
 
+def ui_case(reference, candidate, folder):
+    from tools.compat_lab.visual import inspect
+
+    result = inspect(reference, candidate, folder / "inspection")
+    if result["kind"] != "live" or result["status"] == "INCONCLUSIVE":
+        raise ValueError("PropertyManager needs a conclusive live comparison. See inspection/report.json")
+    engine.require(result["status"] == "PASSED", "ui.propertymanager-composited", str(result["counts"]))
+    return result
+
+
 def run(args, policy):
     system = "windows" if platform.system() == "Windows" else "mac" if platform.system() == "Darwin" else "portable"
     cases = {"oracle": property_checks, "sanitizers": sanitizers.run,
@@ -32,6 +42,10 @@ def run(args, policy):
              "launcher": lambda folder: command(["bash", FEX / "launcher/test-launcher.sh"], folder, "launcher",
                                                  180, cwd=engine.ROOT)}
     selected = args.only or engine.suite(args.profile, args.changed, policy)
+    if "propertymanager-ui" in selected:
+        if not (args.ui_reference and args.ui_candidate):
+            raise ValueError("PropertyManager UI comparison needs --ui-reference and --ui-candidate")
+        cases["propertymanager-ui"] = lambda folder: ui_case(args.ui_reference, args.ui_candidate, folder)
     if args.candidate_checkout and (args.profile not in {"integration", "release"}
                                     or not args.zip or not args.dmg or not args.lab):
         raise ValueError("--candidate-checkout needs a Mac package run with both candidate archives")
@@ -147,6 +161,8 @@ def main():
     run_parser.add_argument("--windows-bridge", type=Path)
     run_parser.add_argument("--windows-template", type=Path, default=Path(TEMPLATE))
     run_parser.add_argument("--windows-disposable", action="store_true")
+    run_parser.add_argument("--ui-reference", type=Path)
+    run_parser.add_argument("--ui-candidate", type=Path)
     inventory = sub.add_parser("inventory", help="Discover tested and unexplored Win32 controls in captured states")
     inventory.add_argument("reports", type=Path, nargs="+")
     cov = sub.add_parser("coverage")

@@ -122,6 +122,71 @@ static HWND find_target(const WCHAR *action)
     return wcscmp(action, L"accept") ? cancel : accept;
 }
 
+typedef struct { HWND window[2]; unsigned int count[2]; } BossControls;
+
+static BOOL CALLBACK find_boss_control(HWND hwnd, LPARAM argument)
+{
+    BossControls *found = (BossControls *)argument;
+    int id = GetDlgCtrlID(hwnd);
+    WCHAR kind[16];
+    if ((id != 4900 && id != 4903) || !GetClassNameW(hwnd, kind, ARRAYSIZE(kind)) ||
+        wcscmp(kind, L"Button") || !parent_titled(GetParent(hwnd), L"Dve sheet")) return TRUE;
+    unsigned int index = id == 4903;
+    found->window[index] = hwnd;
+    found->count[index]++;
+    return TRUE;
+}
+
+/* Keep the screenshot coordinate mapping in the same DPI context as the child rectangles. */
+static int inspect_frame(const WCHAR *argument)
+{
+    WCHAR *end;
+    DWORD owner = 0;
+    RECT rect;
+    HWND frame = (HWND)(ULONG_PTR)wcstoull(argument, &end, 10);
+    if (*end || !frame || !GetWindowThreadProcessId(frame, &owner) || owner != pid ||
+        GetAncestor(frame, GA_ROOT) != frame || !IsWindowVisible(frame) || IsIconic(frame) ||
+        !GetWindowRect(frame, &rect)) return 8;
+    printf("pm_frame hwnd=%p rect=%ld,%ld,%ld,%ld dpi=%u\n",
+           (void *)frame, rect.left, rect.top, rect.right, rect.bottom, GetDpiForWindow(frame));
+    BossControls found = {0};
+    EnumChildWindows(frame, find_boss_control, (LPARAM)&found);
+    const WCHAR *actions[] = {L"accept", L"cancel"};
+    for (unsigned int i = 0; i < ARRAYSIZE(actions); i++)
+    {
+        HWND target = found.window[i];
+        RECT target_rect, clip;
+        if (found.count[i] != 1)
+        {
+            printf("pm_control key=%ls matches=%u\n", actions[i], found.count[i]);
+            continue;
+        }
+        if (!GetWindowRect(target, &target_rect)) return 8;
+        clip = target_rect;
+        for (HWND ancestor = GetParent(target); ancestor; ancestor = GetParent(ancestor))
+        {
+            RECT parent_rect;
+            POINT top_left, bottom_right;
+            if (!GetClientRect(ancestor, &parent_rect)) return 8;
+            top_left = (POINT){parent_rect.left, parent_rect.top};
+            bottom_right = (POINT){parent_rect.right, parent_rect.bottom};
+            if (!ClientToScreen(ancestor, &top_left) || !ClientToScreen(ancestor, &bottom_right)) return 8;
+            parent_rect = (RECT){top_left.x, top_left.y, bottom_right.x, bottom_right.y};
+            IntersectRect(&clip, &clip, &parent_rect);
+            if (ancestor == frame) break;
+        }
+        POINT center = {(target_rect.left + target_rect.right) / 2, (target_rect.top + target_rect.bottom) / 2};
+        printf("pm_control key=%ls hwnd=%p id=%ld rect=%ld,%ld,%ld,%ld clip=%ld,%ld,%ld,%ld "
+               "visible=%d enabled=%d hit=%d parent=%p previous=%p style=%lx exstyle=%lx\n",
+               actions[i], (void *)target, (long)GetDlgCtrlID(target), target_rect.left, target_rect.top,
+               target_rect.right, target_rect.bottom, clip.left, clip.top, clip.right, clip.bottom,
+               IsWindowVisible(target), IsWindowEnabled(target), WindowFromPoint(center) == target,
+               (void *)GetParent(target), (void *)GetWindow(target, GW_HWNDPREV),
+               (unsigned long)GetWindowLongW(target, GWL_STYLE), (unsigned long)GetWindowLongW(target, GWL_EXSTYLE));
+    }
+    return 0;
+}
+
 static void send_mouse(DWORD flags, LONG x, LONG y)
 {
     INPUT input = {.type = INPUT_MOUSE};
@@ -167,6 +232,7 @@ int wmain(int argc, WCHAR **argv)
     if (!SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return 4;
     if (!wcscmp(argv[2], L"windows")) return !EnumWindows(print_top, 0);
     if (!pid) return 2;
+    if (argc == 4 && !wcscmp(argv[2], L"inspect")) return inspect_frame(argv[3]);
     BOOL list = !wcscmp(argv[2], L"list");
     EnumWindows(visit_top, list);
     printf("pm_state buttons=%d headers=%d zero_width_headers=%d\n", button_count, header_count, header_zero);

@@ -7,6 +7,7 @@ The desktop port and the ahead-of-time recompiler are separate projects in this 
 | macOS launcher, package validation, installer process control | [tools/solidworks-public](../tools/solidworks-public) |
 | Private desktop and preview app assembly | [tools/solidworks-macos](../tools/solidworks-macos) |
 | Wine window, COM and graphics compatibility | [docs/patches](patches) |
+| Compatibility Laboratory, evidence and visual inspection | [tools/compat_lab](../tools/compat_lab) |
 | ScreenCaptureKit frame tracking and isolated CAD automation | [tools/solidworks-bench](../tools/solidworks-bench) |
 | x86-64 PE analysis, LLVM IR lifting and ARM64 linking | [recompiler](../recompiler) |
 
@@ -23,8 +24,9 @@ Keep the original corpus binaries unchanged. For changes to the lifter, PE loade
 
 Run [macOS packaging tests](MACOS_BUILD.md) for launcher changes. For graphics changes, keep the working installation separate and use a new Wine prefix for each comparison. Reuse the same assembly, viewport settings, input trajectory, and image quality. Validate the resulting geometry and keep raw laboratory data local when it contains personal paths, proprietary files or licensed installation data.
 
-## Current research priorities
+## Compatibility First
 
-1. Reduce repeated draw submission and state binding on full-detail assemblies.
-2. Validate the ARM64 Wine/FEX graphics bridge with actual CAD documents and trace the loader wait that blocks the current trial.
-3. Expand standalone recompiler coverage through differential tests for memory, exception handling, callbacks and threads. Keep this result separate from Wine-hosted CAD.
+1. Preserve CAD documents and verify engineering results through open, edit, rebuild, save and reopen. Contract violations with observed CAD impact take priority.
+2. Grow coverage through the [Compatibility Laboratory](COMPATIBILITY_LAB_RU.md). Verify what users can see and operate alongside the Win32 state. Keep stable reference evidence for corrected defects.
+3. Track performance for equivalent outputs and workloads and investigate significant regressions. Use the existing benchmark tools to measure the cost of compatibility fixes.
+4. Keep experimental AOT work on a separate research track. Review its priority after the core compatibility scenarios and release evidence are established.

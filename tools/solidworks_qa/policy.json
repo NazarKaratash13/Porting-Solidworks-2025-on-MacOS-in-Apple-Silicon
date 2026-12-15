@@ -88,6 +88,15 @@
         "nightly"
       ],
       "required": true
+    },
+    "propertymanager-ui": {
+      "platforms": [
+        "mac",
+        "windows",
+        "portable"
+      ],
+      "profiles": [],
+      "required": false
     }
   },
   "features": {
@@ -197,6 +206,12 @@
           "sketch-pattern"
         ]
       }
+    },
+    "ui.propertymanager-boss-extrude": {
+      "checks": [
+        "propertymanager-ui"
+      ],
+      "limits": "Compositor crop of the Boss-Extrude OK and Cancel interiors in the sampled window state"
     }
   }
 }

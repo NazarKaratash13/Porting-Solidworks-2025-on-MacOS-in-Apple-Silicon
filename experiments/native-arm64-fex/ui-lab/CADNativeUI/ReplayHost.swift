@@ -22,7 +22,7 @@ func frontWindowAt(_ point: CGPoint, belongsTo pid: pid_t) -> Bool {
     return false
 }
 
-func ownWindow(_ pid: pid_t, onScreenOnly: Bool) -> (CGWindowID, CGRect)? {
+func ownWindow(_ pid: pid_t, onScreenOnly: Bool, id wanted: CGWindowID? = nil) -> (CGWindowID, CGRect)? {
     let options: CGWindowListOption = onScreenOnly ? [.optionOnScreenOnly, .excludeDesktopElements]
                                                   : [.optionAll, .excludeDesktopElements]
     let entries = CGWindowListCopyWindowInfo(options,
@@ -30,7 +30,7 @@ func ownWindow(_ pid: pid_t, onScreenOnly: Bool) -> (CGWindowID, CGRect)? {
     return entries.compactMap { row -> (CGWindowID, CGRect)? in
         guard row[kCGWindowOwnerPID as String] as? Int32 == pid,
               row[kCGWindowLayer as String] as? Int == 0,
-              let id = row[kCGWindowNumber as String] as? UInt32,
+              let id = row[kCGWindowNumber as String] as? UInt32, wanted == nil || id == wanted,
               let bounds = row[kCGWindowBounds as String] as? [String: CGFloat],
               let x = bounds["X"], let y = bounds["Y"],
               let w = bounds["Width"], let h = bounds["Height"], w > 200, h > 200 else { return nil }
@@ -46,6 +46,42 @@ case "window":
     guard let (id, bounds) = visible ?? ownWindow(pid, onScreenOnly: false) else { exit(3) }
     emit(["id": id, "x": bounds.minX, "y": bounds.minY, "width": bounds.width, "height": bounds.height,
           "on_screen": visible != nil])
+case "capture":
+    guard args.count == 4 else { exit(2) }
+    guard CGPreflightScreenCaptureAccess() else {
+        FileHandle.standardError.write(Data("Screen Recording access is unavailable\n".utf8))
+        exit(4)
+    }
+    guard !FileManager.default.fileExists(atPath: args[3]) else { exit(6) }
+    var selected = visible
+    if selected == nil, let app = NSRunningApplication(processIdentifier: pid) {
+        _ = app.activate()
+        for _ in 0..<20 {
+            usleep(250_000)
+            selected = ownWindow(pid, onScreenOnly: true)
+            if selected != nil { break }
+        }
+    }
+    guard let (id, bounds) = selected else {
+        FileHandle.standardError.write(Data("The owned CAD window is absent from the onscreen window list\n".utf8))
+        exit(5)
+    }
+    let capture = Process()
+    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    capture.arguments = ["-x", "-o", "-l", String(id), args[3]]
+    try capture.run()
+    capture.waitUntilExit()
+    guard capture.terminationStatus == 0 else {
+        FileHandle.standardError.write(Data("The macOS window capture failed\n".utf8))
+        exit(7)
+    }
+    guard let (_, afterBounds) = ownWindow(pid, onScreenOnly: false, id: id),
+          abs(afterBounds.minX - bounds.minX) <= 1, abs(afterBounds.minY - bounds.minY) <= 1,
+          abs(afterBounds.width - bounds.width) <= 1, abs(afterBounds.height - bounds.height) <= 1 else {
+        FileHandle.standardError.write(Data("The selected Cocoa window changed during capture\n".utf8))
+        exit(7)
+    }
+    emit(["id": id, "pid": pid, "bounds": [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]])
 case "click":
     guard args.count == 6, let x = Double(args[3]), let y = Double(args[4]),
           let mark = Int64(args[5]), CGPreflightPostEventAccess(),
