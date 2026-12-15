@@ -12,7 +12,7 @@ downloaded: `install` runs an installer the user got from SOLIDWORKS, in a prefi
 unpacks the Toolbox models of such an installation kit."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import errno
 import fcntl
 import hashlib
@@ -374,7 +374,8 @@ class Wine:
                         CADNATIVEUI_SW_COMPAT="1", CADNATIVEUI_MAC_COMMIT="1")
 
     def run(self, *command, **options):
-        return sp.run([self.wine, *command], env=self.env, cwd=self.env["WINEPREFIX"], stdout=sys.stderr,
+        options.setdefault("cwd", self.env["WINEPREFIX"])
+        return sp.run([self.wine, *command], env=self.env, stdout=sys.stderr,
                       stderr=sys.stderr, **options)
 
     def wait(self, timeout=None):
@@ -390,6 +391,36 @@ class Wine:
             file.flush()
             self.run("reg", "import", "C:\\" + Path(file.name).name, check=True)
         self.wait(300)
+
+
+@contextmanager
+def installer_drive(drives, folder):
+    """Reserve an unused DOS letter without replacing Wine's mounted devices.
+
+    A raw-device link such as d:: can make mountmgr restore d: when Wine
+    starts. Both names must therefore be vacant. H is reserved for the home
+    mapping made by install; Z is reserved for Wine's Unix root mapping.
+    """
+    for letter in "defgijklmnopqrstuvwxy":
+        path, device = drives / (letter + ":"), drives / (letter + "::")
+        if os.path.lexists(device):
+            continue
+        try:
+            path.symlink_to(folder, target_is_directory=True)
+        except FileExistsError:
+            continue
+        if os.path.lexists(device):
+            if path.is_symlink() and os.readlink(path) == str(folder):
+                path.unlink()
+            continue
+        try:
+            yield letter.upper() + ":"
+        finally:
+            # Do not remove a mapping that Wine or another actor replaced.
+            if path.is_symlink() and os.readlink(path) == str(folder):
+                path.unlink()
+        return
+    raise Problem("failed", "No free Windows drive letter for the installer")
 
 
 def owner(cfg, prefix):
@@ -431,17 +462,17 @@ def install(cfg, release, cache, prefix, installer, source=None):
             del env["WINEDLLOVERRIDES"]
         session.import_registry(NEW_PREFIX)
         drives = prefix / "dosdevices"
-        for letter, folder in (("z:", None), ("d:", installer.parent), ("h:", Path.home())):
+        for letter, folder in (("z:", None), ("h:", Path.home())):
             (drives / letter).unlink(missing_ok=True)
             if folder:
                 (drives / letter).symlink_to(folder, target_is_directory=True)
+        drive = stack.enter_context(installer_drive(drives, installer.parent))
         before = installed(prefix)
         tell(stage="installer")
-        guest = "D:\\" + installer.name
+        guest = drive + "\\" + installer.name
         command = (guest,) if installer.suffix.lower() == ".exe" else ("msiexec", "/i", guest)
-        result = run(*command).returncode
+        result = run(*command, cwd=installer.parent).returncode
         session.wait()  # the installer goes on in processes of its own
-        (drives / "d:").unlink(missing_ok=True)
         (drives / "h:").unlink(missing_ok=True)  # launch.py maps the drives of a session
     programs = installed(prefix)
     tell(finished=True, prefix=str(prefix), programs=programs, status=result,

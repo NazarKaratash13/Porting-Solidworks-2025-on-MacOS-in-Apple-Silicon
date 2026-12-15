@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import subprocess as sp
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -28,6 +29,92 @@ def module(version):
     start = len(header) + 40
     header += struct.pack("<8sIIIIIIHHI", b".rsrc", len(resources), 0x1000, len(resources), start, 0, 0, 0, 0, 0)
     return header + resources
+
+
+class InstallerDriveTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.drives = self.root / "dosdevices"
+        self.drives.mkdir()
+        self.media = self.root / "установщик and spaces"
+        self.media.mkdir()
+
+    def test_device_link_and_existing_drive_are_not_replaced(self):
+        (self.drives / "d::").symlink_to("/dev/example")
+        (self.drives / "e:").symlink_to("/Volumes/old")
+        with programs.installer_drive(self.drives, self.media) as drive:
+            self.assertEqual(drive, "F:")
+            self.assertEqual((self.drives / "f:").resolve(), self.media)
+            self.assertEqual(os.readlink(self.drives / "d::"), "/dev/example")
+            self.assertEqual(os.readlink(self.drives / "e:"), "/Volumes/old")
+        self.assertFalse(os.path.lexists(self.drives / "f:"))
+
+    def test_cleanup_on_error_and_preserves_a_replaced_mapping(self):
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            with programs.installer_drive(self.drives, self.media):
+                raise RuntimeError("interrupted")
+        self.assertFalse(os.path.lexists(self.drives / "d:"))
+        with programs.installer_drive(self.drives, self.media):
+            (self.drives / "d:").unlink()
+            (self.drives / "d:").symlink_to("/Volumes/new")
+        self.assertEqual(os.readlink(self.drives / "d:"), "/Volumes/new")
+
+    def test_refuses_when_no_letter_is_available(self):
+        for letter in "defgijklmnopqrstuvwxy":
+            (self.drives / (letter + "::")).symlink_to("/dev/example")
+        with self.assertRaises(programs.Problem):
+            with programs.installer_drive(self.drives, self.media):
+                self.fail("must not allocate a mapped device")
+
+    def test_independent_prefixes_can_use_the_same_letter(self):
+        other = self.root / "other-dosdevices"
+        other.mkdir()
+        with programs.installer_drive(self.drives, self.media) as first:
+            with programs.installer_drive(other, self.root) as second:
+                self.assertEqual((first, second), ("D:", "D:"))
+                self.assertEqual((self.drives / "d:").resolve(), self.media)
+                self.assertEqual((other / "d:").resolve(), self.root)
+
+    def test_installer_dispatch_uses_free_drive_and_media_working_directory(self):
+        prefix = self.root / "prefix"
+        drives = prefix / "dosdevices"
+        drives.mkdir(parents=True)
+        (prefix / "system.reg").touch()
+        (drives / "d::").symlink_to("/dev/example")
+        (drives / "d:").symlink_to("/Volumes/existing")
+        calls = []
+
+        class FakeWine:
+            def __init__(self, _cfg, _release, _cache, prefix):
+                self.env = {"WINEPREFIX": str(prefix)}
+
+            def import_registry(self, _lines):
+                pass
+
+            def wait(self, _timeout=None):
+                pass
+
+            def stop(self):
+                pass
+
+            def run(self, *args, **options):
+                calls.append((args, options))
+                self_test.assertEqual((drives / "e:").resolve(), self_test.media)
+                self_test.assertEqual(os.readlink(drives / "d:"), "/Volumes/existing")
+                return SimpleNamespace(returncode=0)
+
+        self_test = self
+        for suffix, expected in (("exe", (r"E:\setup.exe",)),
+                                 ("msi", ("msiexec", "/i", r"E:\setup.msi"))):
+            installer = self.media / ("setup." + suffix)
+            installer.touch()
+            with self.subTest(suffix=suffix), patch.object(programs, "Wine", FakeWine), \
+                 patch.object(programs, "installed", return_value=[]), \
+                 patch.object(programs.Path, "home", return_value=self.root), contextlib.redirect_stdout(io.StringIO()):
+                programs.install({}, self.root, self.root, prefix, installer)
+            self.assertEqual(calls[-1], (expected, {"cwd": self.media}))
+            self.assertFalse(os.path.lexists(drives / "e:"))
+            self.assertEqual(os.readlink(drives / "d::"), "/dev/example")
 
 
 class ProductTests(unittest.TestCase):
