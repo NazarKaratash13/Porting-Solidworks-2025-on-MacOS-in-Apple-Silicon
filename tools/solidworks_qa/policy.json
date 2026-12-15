@@ -89,6 +89,16 @@
       ],
       "required": true
     },
+    "quicklook-controller": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [
+        "integration",
+        "nightly"
+      ],
+      "required": false
+    },
     "gdi-desktop-blit": {
       "platforms": [
         "mac"
@@ -198,6 +208,12 @@
         "gdi-desktop-blit"
       ],
       "limits": "Desktop SRCCOPY return value and destination pixel on an active display"
+    },
+    "ui.quicklook-controller": {
+      "checks": [
+        "quicklook-controller"
+      ],
+      "limits": "Source controller, model pixels and invalid document only. Finder registration and packaged extension are not tested."
     },
     "graphics.nurbs": {
       "checks": [

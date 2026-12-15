@@ -8,7 +8,7 @@ import subprocess as sp
 import sys
 import tempfile
 
-from . import engine, reduce, remediation, sanitizers
+from . import engine, quicklook, reduce, remediation, sanitizers
 from .geometry import property_checks
 from .runtime import FEX, Mac, TEMPLATE, command, run_gear
 
@@ -60,6 +60,9 @@ def run(args, policy):
              "launcher": lambda folder: command(["bash", FEX / "launcher/test-launcher.sh"], folder, "launcher",
                                                  180, cwd=engine.ROOT)}
     selected = args.only or engine.suite(args.profile, args.changed, policy)
+    if system == "mac" and "quicklook-controller" in selected:
+        fixture = args.preview_fixture or args.out.resolve() / "gear-1/gear-changed.SLDPRT"
+        cases["quicklook-controller"] = lambda folder: quicklook.run(folder, fixture)
     if "gdi-desktop-blit" in selected and not (system == "mac" and args.lab and args.gdi_probe):
         raise ValueError("Desktop BitBlt QA needs an Apple Silicon lab and --gdi-probe")
     if "propertymanager-ui" in selected:
@@ -193,6 +196,7 @@ def main():
     run_parser.add_argument("--windows-bridge", type=Path)
     run_parser.add_argument("--windows-template", type=Path, default=Path(TEMPLATE))
     run_parser.add_argument("--windows-disposable", action="store_true")
+    run_parser.add_argument("--preview-fixture", type=Path, help="Private SOLIDWORKS part with complete display mesh")
     run_parser.add_argument("--gdi-probe", type=Path, help="Compiled x64 Win32 contract fixture for desktop BitBlt QA")
     run_parser.add_argument("--ui-reference", type=Path)
     run_parser.add_argument("--ui-candidate", type=Path)
