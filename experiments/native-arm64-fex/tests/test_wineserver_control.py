@@ -137,6 +137,80 @@ class WineServerControlTests(unittest.TestCase):
                     child.kill()
                     child.wait(timeout=5)
 
+    def test_isolated_lock_owner_survives_parent_descriptor_close(self):
+        self.assertEqual(self.command("-k"), 1)
+        st = self.prefix.stat()
+        lock = Path(f"/tmp/.wine-{os.getuid()}/server-{st.st_dev:x}-{st.st_ino:x}/lock")
+        ready = self.root / "fence-ready"
+        repository = Path(__file__).resolve().parents[3]
+        helper = '''import sys\nsys.path.insert(0,sys.argv[1])\nfrom pathlib import Path\nfrom tools.solidworks_qa.wine_server_fence import server_fence\nwith server_fence(sys.argv[2]):\n Path(sys.argv[3]).touch()\n sys.stdin.readline()\n'''
+        child = subprocess.Popen([sys.executable, "-c", helper, str(repository), str(self.prefix), str(ready)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 text=True)
+        try:
+            deadline = time.monotonic() + 5
+            while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(ready.is_file(), "own fence helper did not start")
+            self.assertIsNone(child.poll())
+            fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
+            os.close(fd)
+            self.assertEqual(self.command("-f", "-p", timeout=10), 2)
+            self.assertIsNone(child.poll())
+            child.stdin.write("release\n")
+            child.stdin.flush()
+            self.assertEqual(child.wait(timeout=5), 0)
+            with (self.root / "server-after-helper.log").open("wb") as log:
+                server_process = subprocess.Popen([self.server, "-f", "-p"], env=self.env,
+                                                  stdout=log, stderr=subprocess.STDOUT)
+                try:
+                    time.sleep(0.5)
+                    self.assertIsNone(server_process.poll(), "server did not start after helper released lock")
+                    self.assertEqual(self.command("-k"), 0)
+                    self.assertEqual(server_process.wait(timeout=10), 0)
+                finally:
+                    if server_process.poll() is None:
+                        server_process.kill()
+                        server_process.wait(timeout=5)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+            child.stdin.close()
+
+    def test_isolated_owner_crash_releases_the_fence(self):
+        self.assertEqual(self.command("-k"), 1)
+        ready = self.root / "fence-ready"
+        repository = Path(__file__).resolve().parents[3]
+        helper = '''import sys,time\nsys.path.insert(0,sys.argv[1])\nfrom pathlib import Path\nfrom tools.solidworks_qa.wine_server_fence import server_fence\nwith server_fence(sys.argv[2]):\n Path(sys.argv[3]).touch()\n while True: time.sleep(1)\n'''
+        child = subprocess.Popen([sys.executable, "-c", helper, str(repository), str(self.prefix), str(ready)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 5
+            while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(ready.is_file(), "own fence helper did not start")
+            self.assertIsNone(child.poll())
+            self.assertEqual(self.command("-f", "-p", timeout=10), 2)
+            child.kill()
+            self.assertEqual(child.wait(timeout=5), -signal.SIGKILL)
+            with (self.root / "server-after-crash.log").open("wb") as log:
+                server_process = subprocess.Popen([self.server, "-f", "-p"], env=self.env,
+                                                  stdout=log, stderr=subprocess.STDOUT)
+                try:
+                    time.sleep(0.5)
+                    self.assertIsNone(server_process.poll(), "server did not start after helper crash")
+                    self.assertEqual(self.command("-k"), 0)
+                    self.assertEqual(server_process.wait(timeout=10), 0)
+                finally:
+                    if server_process.poll() is None:
+                        server_process.kill()
+                        server_process.wait(timeout=5)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
     def test_fence_refuses_a_replaced_lock_file(self):
         self.assertEqual(self.command("-k"), 1)
         st = self.prefix.stat()
