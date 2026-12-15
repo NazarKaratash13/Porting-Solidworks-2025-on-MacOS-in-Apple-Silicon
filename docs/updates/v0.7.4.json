@@ -1,0 +1,11 @@
+{
+  "en": "Fixed the greyed-out RealView control reported on M1 Pro. The Maximum and Balanced presets now supply the shader profile for the Apple GPU reported by CADMetalGL. Existing custom settings are preserved.",
+  "ru": "Исправлена недоступная кнопка RealView, о которой сообщили на M1 Pro. Режимы «Максимум» и «Сбалансированный» теперь подставляют профиль шейдеров для GPU Apple, который определяет CADMetalGL. Пользовательские настройки сохраняются.",
+  "uk": "Виправлено недоступну кнопку RealView, про яку повідомили на M1 Pro. Режими «Максимум» і «Збалансований» тепер додають профіль шейдерів для GPU Apple, визначеного CADMetalGL. Налаштування користувача зберігаються.",
+  "zh-Hans": "修复了 M1 Pro 用户报告的 RealView 按钮变灰问题。“最高”和“平衡”预设现在会为 CADMetalGL 检测到的 Apple GPU 提供着色器配置，并保留现有自定义设置。",
+  "de": "Die auf dem M1 Pro gemeldete ausgegraute RealView-Schaltfläche wurde korrigiert. Die Voreinstellungen „Maximum“ und „Ausgewogen“ stellen nun das Shaderprofil für die von CADMetalGL erkannte Apple-GPU bereit. Eigene Einstellungen bleiben erhalten.",
+  "fr": "Le bouton RealView grisé signalé sur M1 Pro a été corrigé. Les préréglages Maximum et Équilibré fournissent désormais le profil de shaders pour le GPU Apple détecté par CADMetalGL. Les réglages personnalisés sont conservés.",
+  "es": "Se ha corregido el control RealView deshabilitado que se notificó en el M1 Pro. Los ajustes Máximo y Equilibrado ahora proporcionan el perfil de sombreadores para la GPU de Apple detectada por CADMetalGL. Se conservan los ajustes personalizados.",
+  "ja": "M1 Pro で報告された RealView ボタンがグレー表示になる問題を修正しました。「最大」と「バランス」は、CADMetalGL が検出した Apple GPU のシェーダープロファイルを設定します。既存のカスタム設定は保持されます。",
+  "pt-BR": "Foi corrigido o botão RealView desativado relatado no M1 Pro. As predefinições Máximo e Equilibrado agora fornecem o perfil de shaders para a GPU Apple detectada pelo CADMetalGL. As configurações personalizadas são preservadas."
+}

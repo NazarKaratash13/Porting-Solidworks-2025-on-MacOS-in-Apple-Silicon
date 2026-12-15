@@ -2,7 +2,7 @@
 
 Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной скорости, с RealView, Simulation и настоящей интеграцией с Finder. Сборка работает как ARM64 через FEX и Wine, а рисует через CADMetalGL — драйвер OpenGL поверх Metal, настроенный под CAD.
 
-**[Скачать v0.7.3](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.3)** · [Что нового (англ.)](docs/RELEASE-v0.7.3.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [English](README.md)
+**[Скачать v0.7.4](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.4)** · [Что нового (англ.)](docs/RELEASE-v0.7.4.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [English](README.md)
 
 ![MyCNC с RealView, тенями и ambient occlusion на Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
