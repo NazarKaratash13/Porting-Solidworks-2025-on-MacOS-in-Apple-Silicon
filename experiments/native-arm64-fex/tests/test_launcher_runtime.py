@@ -9,10 +9,10 @@ import tempfile
 from threading import Timer
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from launch import (NEW_UNITS, RELEASE_MODULES, SESSION_OVER, WINE_MODULES, WINE_SERVER, Registry, digest, lock, module_path,
-                    release_tree, select_language, wait_for_exit)
+                    realview_profile, release_tree, select_language, wait_for_exit)
 from launcher_runtime import (SESSION_FILE, daily_usage, publish_session, save_usage,
                               session_bridge, temporary_registry_value)
 
@@ -25,6 +25,8 @@ class FakeRegistry:
         return self.data
 
     def run(self, action, key, *args, missing=False):
+        if action == "query":
+            return str(self.data) if self.data is not None else None
         self.data = None if action == "delete" else (args[args.index("/t") + 1], args[args.index("/d") + 1])
 
 
@@ -64,6 +66,54 @@ class LauncherRuntimeTests(unittest.TestCase):
         for kind, value in [("REG_DWORD", "0x1"), ("REG_MULTI_SZ", r"en-US\0fr-FR"), ("REG_MULTI_SZ", "")]:
             with patch.object(reg, "run", return_value=f"\nHKEY_DUMMY\n    Language    {kind}    {value}\n"):
                 self.assertEqual(reg.entry("test", "Language"), (kind, value))
+
+    def test_realview_profile_uses_the_m1_pro_key_and_cleans_up_on_failure(self):
+        registry = FakeRegistry(None)
+        reg = Mock(wraps=registry)
+        key = r"HKCU\Software\SolidWorks\AllowList\Gl2Shaders\Other\M1 Pro (WineMetalGL)"
+        with self.assertRaisesRegex(RuntimeError, "launch failed"):
+            with realview_profile(reg, Path("overlay"), {"WINEMETALGL_RENDERER": "M1 Pro (WineMetalGL)"}):
+                self.assertEqual(registry.data, ("REG_DWORD", "0x32408"))
+                raise RuntimeError("launch failed")
+        self.assertIsNone(registry.data)
+        self.assertEqual(reg.run.call_args_list, [
+            call("query", key, "/v", "Workarounds", missing=True),
+            call("add", key, "/v", "Workarounds", "/t", "REG_DWORD", "/d", "0x32408", "/f"),
+            call("delete", key, "/v", "Workarounds", "/f", missing=True),
+        ])
+
+    def test_realview_profile_uses_the_driver_name_on_a_new_prefix(self):
+        registry = FakeRegistry(None)
+        reg = Mock(wraps=registry)
+        library = Mock()
+        library.wmgl_renderer_string.return_value = b"M4 (WineMetalGL)"
+        with patch("launch.CDLL", return_value=library) as load:
+            with realview_profile(reg, Path("overlay"), {}):
+                self.assertEqual(registry.data, ("REG_DWORD", "0x32408"))
+        load.assert_called_once_with("overlay/aarch64-unix/libcadmetalgl.dylib")
+        reg.entry.assert_any_call(r"HKCU\Software\SolidWorks\AllowList\Gl2Shaders\Other\M4 (WineMetalGL)",
+                                  "Workarounds")
+        self.assertIsNone(registry.data)
+
+    def test_realview_profile_preserves_manual_workarounds(self):
+        original = ("REG_DWORD", "0x100")
+        registry = FakeRegistry(original)
+        reg = Mock(wraps=registry)
+        key = r"HKCU\Software\SolidWorks\AllowList\Gl2Shaders\Other\M1 Pro (WineMetalGL)"
+        with realview_profile(reg, Path("overlay"), {"WINEMETALGL_RENDERER": "M1 Pro (WineMetalGL)"}):
+            self.assertEqual(registry.data, original)
+        reg.run.assert_called_once_with("query", key, "/v", "Workarounds", missing=True)
+        reg.entry.assert_not_called()
+
+    def test_realview_profile_skips_unknown_or_unavailable_renderers(self):
+        for env in ({}, {"WINEMETALGL_RENDERER": "AMD Radeon (WineMetalGL)"},
+                    {"WINEMETALGL_RENDERER": "M4 (WineMetalGL)", "WINEMETALGL_VENDOR": "AMD"},
+                    {"WINEMETALGL_RENDERER": "M4 (WineMetalGL)", "WINEMETALGL_DEV_MAX_VERSION": "4.6"}):
+            with self.subTest(env=env), patch("launch.CDLL", side_effect=OSError):
+                reg = Mock()
+                with realview_profile(reg, Path("overlay"), env):
+                    pass
+                self.assertEqual(reg.mock_calls, [])
 
     def test_finder_uses_only_the_live_bridge_of_the_locked_prefix(self):
         with tempfile.TemporaryDirectory() as root:

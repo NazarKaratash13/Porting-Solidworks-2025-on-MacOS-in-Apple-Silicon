@@ -2,6 +2,7 @@
 """Launch a separately installed, licensed SOLIDWORKS in the ARM64/FEX profile."""
 import argparse
 from contextlib import contextmanager, ExitStack
+from ctypes import CDLL, c_char_p
 import fcntl
 import hashlib
 import json
@@ -16,6 +17,7 @@ import tempfile
 import threading
 import time
 
+from launcher_runtime import temporary_registry_value
 from product import Product, RENDERER
 
 
@@ -517,6 +519,38 @@ def render_system(reg, product):
         reg.run("delete", options, "/v", FORCE_RENDER_SYSTEM, "/f", missing=True)
 
 
+def metal_renderer(overlay, env):
+    # Query the same renderer string as GL_RENDERER, including on the first launch of a prefix.
+    if env.get("WINEMETALGL_RENDERER"):
+        return env["WINEMETALGL_RENDERER"]
+    try:
+        renderer_string = CDLL(str(overlay / "aarch64-unix/libcadmetalgl.dylib")).wmgl_renderer_string
+        renderer_string.restype = c_char_p
+        return (renderer_string() or b"").decode("ascii")
+    except (OSError, AttributeError, UnicodeDecodeError):
+        return ""
+
+
+@contextmanager
+def realview_profile(reg, overlay, env):
+    """Supply SOLIDWORKS's per-renderer shader profile for the OpenGL 4 session."""
+    if env.get("WINEMETALGL_DEV_MAX_VERSION") or env.get("WINEMETALGL_VENDOR", VENDOR_NAME) not in ("", VENDOR_NAME):
+        yield
+        return
+    renderer = metal_renderer(overlay, env)
+    if not RENDERER.fullmatch(renderer):
+        yield
+        return
+    key = ROOT_KEY + rf"\Gl2Shaders\Other\{renderer}"
+    if reg.run("query", key, "/v", "Workarounds", missing=True) is not None:
+        yield
+        return
+    # Match the working shader profile for Apple GPUs under CADMetalGL (issue #4).
+    with temporary_registry_value(reg, key, "Workarounds", "REG_DWORD", "0x32408"):
+        print(f"RealView profile for {renderer}", flush=True)
+        yield
+
+
 @contextmanager
 def mac_document_associations(reg, prefix):
     """Session-only shell associations for MAC_DOCUMENTS: winebrowser hands them to macOS open.
@@ -670,7 +704,7 @@ def wait_for_exit(program, bridge, patience=LAST_STEPS, pause=2.0):
 
 def main():
     from launcher_runtime import (apply_locale, DESKTOP_KEY, ENGLISH_MENUS, publish_session,
-                                  record_usage, session_bridge, temporary_registry_value, UI_LANGUAGES)
+                                  record_usage, session_bridge, UI_LANGUAGES)
     from menu_icons import menu_icons
     import design_tables
 
@@ -881,6 +915,8 @@ def main():
             stack.enter_context(temporary_bundled_gecko(reg, runtime, prefix / "drive_c"))
         if not (args.initialize_adapter or native_ui):
             stack.enter_context(graphics_profile(reg, prefix / "drive_c", optional=bool(release)))
+        if release and args.render_system and not args.check_profile:
+            stack.enter_context(realview_profile(reg, overlay, env))
         try:
             if args.check_profile:
                 result = 0

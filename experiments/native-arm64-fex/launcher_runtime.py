@@ -81,7 +81,7 @@ def temporary_registry_value(reg, key, name, kind, value):
     reg.run("add", key, "/v", name, "/t", kind, "/d", value, "/f")
     try:
         if reg.entry(key, name) != desired:
-            raise RuntimeError(f"Could not apply SOLIDWORKS language preference: {name}")
+            raise RuntimeError(f"Could not apply temporary SOLIDWORKS registry value: {key} / {name}")
         yield
     finally:
         # Keep a change the user made in SOLIDWORKS during the session.
