@@ -1,4 +1,5 @@
 """A read-only summary of independently measured lab reports."""
+from collections import Counter
 from html import escape
 import json
 from hashlib import sha256
@@ -8,7 +9,8 @@ def qa_row(report):
     if report.get("schema") != 1 or not isinstance(report.get("checks"), dict):
         raise ValueError("Invalid Autonomous QA report")
     return {"platform": report["platform"], "profile": report["profile"], "commit": report["commit"],
-            "created": report.get("created"), "build": report["candidate"].get("package_version"),
+            "created": report.get("created"), "clean": report.get("clean"),
+            "build": report["candidate"].get("package_version"),
             "overlay": report["candidate"].get("overlay_manifest"),
             "checks": {name: data["status"] for name, data in report["checks"].items()}}
 
@@ -33,8 +35,22 @@ def ui_row(report):
             "controls": {key: item["state"] for key, item in report["targets"].items()}}
 
 
-def aggregate(out, qa, api, ui):
-    inputs = (("qa", qa, qa_row), ("api", api, api_row), ("ui", ui, ui_row))
+def explorer_row(report):
+    if report.get("schema") != 1 or report.get("source") != "live-cad":
+        raise ValueError("Invalid live Explorer report")
+    edges = report["command_evidence"]
+    signals = Counter()
+    for row in report.get("failure_signals", ()):
+        location = f'{row["api"]} ← {row["caller"]}+0x{row["return_rva"]:x}'
+        signals[location] += row["count"]
+    return {"cohort": report["cohort"], "transitions": len(edges),
+            "scenarios": dict(Counter(edge["outcome"] for edge in edges)),
+            "candidate_statuses": report["candidate_statuses"],
+            "failure_returns": dict(signals.most_common()), "anomalies": len(report["anomalies"])}
+
+
+def aggregate(out, qa, api, ui, explorer=()):
+    inputs = (("qa", qa, qa_row), ("api", api, api_row), ("ui", ui, ui_row), ("explorer", explorer, explorer_row))
     streams = {}
     duplicates = {}
     for name, paths, build in inputs:
@@ -62,6 +78,8 @@ def render(report):
          lambda row: f'{row["platform"]} · {row["profile"]} · {row["build"] or row["commit"][:8]}'),
         ("Windows API", report["api"], "risks",
          lambda row: f'{row["cohort"]} · {row["observation_runs"]} записанных трасс'),
+        ("Autonomous Compatibility Explorer", report.get("explorer", ()), "failure_returns",
+         lambda row: f'{row["cohort"]} · {row["transitions"]} переходов · Возвраты с ошибкой'),
         ("UI Inspector", report["ui"], "controls",
          lambda row: f'{row["application"]} · {row["scenario"]} · {row["build"] or row["revision"]}'
                      f' · {"контрольная мутация" if row["kind"] == "negative-control" else row["reference"]}'
@@ -71,6 +89,9 @@ def render(report):
         for item in items:
             inventory = ""
             values = item[key]
+            if key == "failure_returns":
+                values = {**item["scenarios"], **item["candidate_statuses"],
+                          "Аномалии проверенных сценариев": item["anomalies"], **values}
             if key == "risks":
                 values = {name: (f'{value["reviewed"]} · проверка' if value["reviewed"]
                                  else f'{value["static"]} · статический аудит') for name, value in values.items()}

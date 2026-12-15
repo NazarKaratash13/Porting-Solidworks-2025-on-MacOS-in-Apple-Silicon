@@ -19,7 +19,7 @@ def main():
     control.add_argument("--target", required=True)
     report = commands.add_parser("report", help="Build a local compatibility dashboard from saved evidence")
     report.add_argument("--out", required=True, type=Path)
-    for name in ("qa", "api", "ui"):
+    for name in ("qa", "api", "ui", "explorer"):
         report.add_argument("--" + name, action="append", default=[], type=Path)
     args = parser.parse_args()
     try:
@@ -31,7 +31,7 @@ def main():
             detected = controls.omission(args.reference, args.candidate, args.target, args.out)
             print(json.dumps({"detected": detected, "target": args.target, "kind": "negative-control"}))
             return 0 if detected else 1
-        dashboard.aggregate(args.out, args.qa, args.api, args.ui)
+        dashboard.aggregate(args.out, args.qa, args.api, args.ui, args.explorer)
         print(args.out / "dashboard.html")
     except (OSError, ValueError, TypeError, KeyError, ImportError) as error:
         print(f"Compatibility Laboratory: {error}", file=sys.stderr)
