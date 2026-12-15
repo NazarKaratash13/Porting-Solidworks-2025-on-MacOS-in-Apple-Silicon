@@ -191,6 +191,77 @@ static int wgl_probe(void)
     return opengl ? 0 : 6;
 }
 
+static const COLORREF blit_color = RGB(213, 71, 29);
+
+static LRESULT CALLBACK gdi_wndproc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
+{
+    if (message == WM_PAINT)
+    {
+        PAINTSTRUCT paint;
+        HDC dc = BeginPaint(window, &paint);
+        RECT frame, marker = {8, 8, 24, 24};
+        GetClientRect(window, &frame);
+        FillRect(dc, &frame, GetStockObject(BLACK_BRUSH));
+        HBRUSH brush = CreateSolidBrush(blit_color);
+        if (brush)
+        {
+            FillRect(dc, &marker, brush);
+            DeleteObject(brush);
+        }
+        EndPaint(window, &paint);
+        return 0;
+    }
+    return wndproc(window, message, wparam, lparam);
+}
+
+static int gdi_probe(void)
+{
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    WNDCLASSEXW wc = {.cbSize = sizeof(wc), .lpfnWndProc = gdi_wndproc,
+                     .hInstance = inst, .lpszClassName = L"ApiQABlit"};
+    if (!RegisterClassExW(&wc)) return 4;
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wc.lpszClassName,
+                                 L"GDI contract", WS_POPUP | WS_VISIBLE,
+                                 100, 100, 160, 96, NULL, NULL, inst, NULL);
+    if (!window) return 5;
+    UpdateWindow(window);
+    HDC target = GetWindowDC(window);
+    HDC screen = GetWindowDC(NULL);
+    RECT rect;
+    if (!target || !screen || !GetWindowRect(window, &rect)) return 6;
+
+    COLORREF own_source = GetPixel(target, 12, 12);
+    SetLastError(0);
+    BOOL local = BitBlt(target, 40, 8, 16, 16, target, 8, 8, SRCCOPY);
+    DWORD local_error = GetLastError();
+    COLORREF local_pixel = GetPixel(target, 44, 12);
+    result("gdi32.dll!BitBlt", "window-dc-to-same-window", local, local_error, local_pixel == blit_color,
+           local && own_source == blit_color && local_pixel == blit_color);
+
+    /* Give the compositor a chance to present the pixels just flushed into the window DIB. */
+    ULONGLONG deadline = GetTickCount64() + 350;
+    MSG message;
+    while (GetTickCount64() < deadline)
+    {
+        MsgWaitForMultipleObjectsEx(0, NULL, 16, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+    }
+    COLORREF screen_pixel = GetPixel(screen, rect.left + 12, rect.top + 12);
+    SetLastError(0);
+    BOOL desktop = BitBlt(target, 56, 8, 16, 16, screen, rect.left + 8, rect.top + 8, SRCCOPY);
+    DWORD desktop_error = GetLastError();
+    COLORREF target_pixel = GetPixel(target, 60, 12);
+    result("gdi32.dll!BitBlt", "desktop-dc-to-window", desktop, desktop_error, target_pixel == blit_color,
+           desktop && target_pixel == blit_color);
+    printf("GDI pixels expected=%08lx window=%08lx local=%08lx desktop=%08lx copied=%08lx\n",
+           blit_color, own_source, local_pixel, screen_pixel, target_pixel);
+
+    ReleaseDC(NULL, screen);
+    ReleaseDC(window, target);
+    DestroyWindow(window);
+    return 0;
+}
+
 static int windows_probe(void)
 {
     HINSTANCE inst = GetModuleHandleW(NULL);
@@ -242,5 +313,6 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc == 2 && !strcmp(argv[1], "glu")) return glu_probe();
     if (argc == 2 && !strcmp(argv[1], "wgl")) return wgl_probe();
+    if (argc == 2 && !strcmp(argv[1], "gdi")) return gdi_probe();
     return windows_probe();
 }

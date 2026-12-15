@@ -12,6 +12,13 @@
     "severity": 5,
     "test": "compare pixels with an independently sampled NURBS curve in glu_nurbs_test.c"
   },
+  "gdi32.dll!BitBlt": {
+    "summary": "Copies a rectangle of pixels from a source device context according to a raster operation.",
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt",
+    "severity": 4,
+    "test": "run the gdi fixture and verify SRCCOPY return values and destination pixels for window-local and desktop-to-window copies",
+    "limits": "Desktop readback depends on the active desktop, composition and screen-capture policy. A failed copy does not establish a visible CAD defect."
+  },
   "user32.dll!UpdateLayeredWindow": {
     "summary": "Updates content, composition and geometry for a layered window according to the requested flags.",
     "source": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-updatelayeredwindow",

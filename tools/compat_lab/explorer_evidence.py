@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import sqlite3
 
-from ..api_compat import store, trace
+from ..api_compat import catalog, store, trace
+from . import failure_signals
 from .capture import sha
 from .explorer import write
 
@@ -153,10 +154,15 @@ def collect(directory, index, out, cohort, supplements=()):
         row = db.execute("SELECT value FROM meta WHERE key=?", (f"cohort:{cohort}",)).fetchone()
         if row is None:
             raise ValueError(f"No indexed package for {cohort}")
-        indexed = json.loads(row[0])["components"]
+        profile = json.loads(row[0])
+        identity = session["identity"]
+        runtime = identity["native_manifest"]
         overlay = session["actual_overlay"]
-        if any(indexed.get(file, {}).get("sha256") != digest for file, digest in overlay.items()):
-            raise ValueError("The index and CAD session have different release overlay hashes")
+        components = overlay | identity["compat_manifest"] | {
+            name: runtime[f"{key}_sha256"] for name, (key, _) in catalog.REBUILT.items()}
+        hashes = {name: component["sha256"] for name, component in profile["components"].items()}
+        if not overlay or runtime["wine_revision"] != profile["wine_revision"] or components != hashes:
+            raise ValueError("The index and CAD session have different runtime component hashes")
         audit = list(db.execute("SELECT dll,symbol,status,detail FROM audit WHERE cohort=?", (cohort,)))
         if not audit:
             raise ValueError(f"No static audit for {cohort}")
@@ -165,16 +171,23 @@ def collect(directory, index, out, cohort, supplements=()):
         spans = phases(session)
         owned, other, by_edge, examples = observed_calls(db, run["run"], case["guest_pid"], spans)
         linked = linked_gdi_events(db, run["run"], case["guest_pid"], spans)
+        failures = failure_signals.find(db, run["run"], case["guest_pid"], spans, graph["edges"])
         selected = {f"{dll}!{name}" for dll, name in map(trace.api, refs)}
         supplemental_runs = []
         for supplement in supplements:
             metadata = read(supplement / "session.json")
-            if metadata.get("discarded_matches") or not metadata.get("source_intact") or metadata["actual_overlay"] != overlay:
+            if (metadata.get("discarded_matches") or not metadata.get("source_intact") or
+                    metadata["actual_overlay"] != overlay or metadata["identity"] != identity):
                 raise ValueError(f"{supplement.name}: incomplete capture or different overlay")
             case_extra = metadata["case"]
             refs_extra = case_extra["relay_filters"]
             extra = trace.ingest(db, supplement / "wine.log", cohort, refs_extra, max_events=250000, origin="cad")
             subspans = phases(metadata)
+            subgraph_path = supplement / "graph.json"
+            subgraph = read(subgraph_path)
+            if len(subspans) != len(subgraph["edges"]):
+                raise ValueError(f"{supplement.name}: some command phases were not recorded")
+            failures.extend(failure_signals.find(db, extra["run"], case_extra["guest_pid"], subspans, subgraph["edges"]))
             subowned, subother, by_subphase, subexamples = observed_calls(db, extra["run"], case_extra["guest_pid"], subspans)
             owned.update(subowned)
             other.update(subother)
@@ -183,6 +196,7 @@ def collect(directory, index, out, cohort, supplements=()):
             for name, calls in by_subphase.items():
                 by_edge[f'{extra["run"]}:{name}'] = calls
             supplemental_runs.append({"trace": extra, "session_sha256": sha(supplement / "session.json"),
+                                      "graph_sha256": sha(subgraph_path),
                                       "loaded_win32_trace": store.rows(db,
                                           "SELECT symbol,count(*) AS events FROM event WHERE run_id=? "
                                           "AND kind='window-layer' GROUP BY symbol ORDER BY events DESC", (extra["run"],)),
@@ -213,6 +227,7 @@ def collect(directory, index, out, cohort, supplements=()):
               "relay_callers": case["relay_callers"],
               "cad_calls": dict(owned), "candidate_statuses": dict(Counter(item["runtime_status"] for item in candidates)),
               "candidates": candidates, "command_evidence": paths, "anomalies": graph["anomalies"], "gdi_window_links": linked,
+              "failure_signals": sorted(failures, key=lambda row: (-len(row["commands"]), -row["count"], row["api"])),
               "limitations": ["A session-phase match is not a causal relationship.",
                               "The audit candidates outside relay scope remain untested.",
                               "WinEvent is not the Win32 WM_PAINT or Cocoa event stream."]}

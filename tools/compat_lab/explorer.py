@@ -387,6 +387,7 @@ def main():
     parser.add_argument("--host-capture", type=Path)
     parser.add_argument("--host-inventory", type=Path)
     parser.add_argument("--window-debug", action="store_true", help="Collect Wine window messages for one focused replay")
+    parser.add_argument("--gdi-debug", action="store_true", help="Include Wine bitmap and blitter diagnostics during command phases")
     parser.add_argument("--app", type=Path, default=Path("/Applications/SOLIDWORKS 2025.app"))
     parser.add_argument("--contexts", nargs="+", choices=("part", "sketch"), default=["part", "sketch"])
     parser.add_argument("--limit", type=int, default=14)
@@ -418,12 +419,17 @@ def main():
     always = re.compile(rb"loaddll:build_module Loaded|err:|SOLIDWORKS ARM64|closed its window but did not quit", re.I)
     if args.window_debug:
         options["wine_debug"] += ",+msg,+macdrv"
+    if args.gdi_debug:
+        options["wine_debug"] += ",+bitmap,+bitblt"
     layers = re.compile(rb":trace:(?:msg|macdrv):.*(?:WM_(?:PAINT|NCPAINT|SIZE|SHOWWINDOW)|Cocoa win|remote layer|whole_rect)")
+    graphics = re.compile(rb":(?:trace|warn|fixme|err):(?:bitmap|bitblt):")
     active = [False]
 
     class Scope:
         def search(self, line):
-            return always.search(line) or active[0] and (operation.search(line) or args.window_debug and layers.search(line))
+            return always.search(line) or active[0] and (
+                operation.search(line) or args.window_debug and layers.search(line)
+                or args.gdi_debug and graphics.search(line))
 
     status = helper["run"](runtime_args, exercise=exercise(args, helper, active), trace_options=options,
                            keep=Scope(), report_name="session.json")

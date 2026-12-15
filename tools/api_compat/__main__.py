@@ -173,7 +173,7 @@ def arguments():
     for key in ("exe","runtime","engine","output"):
         fixture.add_argument("--"+key, type=Path, required=True)
     fixture.add_argument("--seed", type=Path)
-    fixture.add_argument("--mode", action="append", choices=("glu","windows","wgl","wgl-stock"))
+    fixture.add_argument("--mode", action="append", choices=("glu","windows","wgl","wgl-stock","gdi"))
     review = commands.add_parser("record")
     review.add_argument("api")
     review.add_argument("--cohort", required=True)

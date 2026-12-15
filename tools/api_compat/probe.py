@@ -15,7 +15,7 @@ TARGETS = (
     "kernel32!GetProcAddress", "ntdll!LdrGetProcedureAddress", "opengl32!wglGetProcAddress",
     "glu32!gluNewNurbsRenderer", "user32!SetWindowPos", "user32!GetWindowRect",
     "user32!GetDpiForWindow", "dwmapi!DwmRegisterThumbnail", "dwmapi!DwmIsCompositionEnabled",
-    "dwmapi!DwmQueryThumbnailSourceSize", "uxtheme!BufferedPaintSetAlpha",
+    "dwmapi!DwmQueryThumbnailSourceSize", "uxtheme!BufferedPaintSetAlpha", "gdi32!BitBlt",
 )
 
 
@@ -119,6 +119,8 @@ def run(exe, runtime, engine, output, seed=None, modes=("glu", "windows")):
             env["WINEDEBUG"] = options["wine_debug"] + ",err+all"
             for mode in modes:
                 case_env = env | {"WINEDEBUG": env["WINEDEBUG"] + (",+macdrv,+win" if mode == "windows" else "")}
+                if mode == "gdi":
+                    case_env["WINEDEBUG"] += ",+bitblt"
                 if mode == "wgl":
                     overlay = engine / "overlay"
                     for name in ("opengl32.dll", "cadmetalgl.dll"):

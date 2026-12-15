@@ -4,8 +4,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.api_compat import image
-from tools.compat_lab import dashboard, explorer, explorer_evidence
+from tools.api_compat import image, store, trace
+from tools.compat_lab import dashboard, explorer, explorer_evidence, failure_signals
 
 
 class ExplorerTests(unittest.TestCase):
@@ -42,6 +42,33 @@ class ExplorerTests(unittest.TestCase):
         rows = explorer_evidence.projected_windows([main, child], cocoa)
         self.assertEqual(rows[1]["cocoa_ids"], [11])
         self.assertEqual(rows[1]["status"], "MATCHING_BOUNDS")
+
+    def test_failed_calls_need_a_resolved_cad_caller_and_matched_return(self):
+        with tempfile.TemporaryDirectory() as work, store.create(Path(work) / "trace.db") as db:
+            db.execute("INSERT INTO image(role,path,name) VALUES ('cad','slduiu.dll','slduiu.dll')")
+            db.execute("INSERT INTO trace_run(id,label) VALUES (1,'live')")
+            caller = {"module": "slduiu.dll", "rva": 0x8db8ba}
+            args = trace.raw_arguments("gdi32.dll", "BitBlt", "42,0,0,10,10,43,0,0,6fff00cc0020")
+            call = {"pid": "4a", "caller": caller, "arguments": args}
+            rows = [(1, "call", call), (2, "return", {"pid": "4a", "call_line": 1, "retval": 0}),
+                    (3, "call", call | {"pid": "4b"}),
+                    (4, "return", {"pid": "4b", "call_line": 3, "retval": 0}),
+                    (5, "call", call), (6, "return", {"pid": "4a", "call_line": 5, "retval": 1}),
+                    (7, "return", {"pid": "4a", "call_line": None, "retval": 0})]
+            db.executemany("INSERT INTO event(run_id,line,kind,dll,symbol,detail) "
+                           "VALUES (1,?,?,'gdi32.dll','BitBlt',?)",
+                           ((line, kind, store.dumps(detail)) for line, kind, detail in rows))
+            findings = failure_signals.find(db, 1, 0x4a, [("edge-01", 0, 7)],
+                                            [{"evidence": "edge-01", "command": "Front", "context": "part"}])
+            self.assertEqual(len(findings), 1)
+            finding = findings[0]
+            self.assertEqual(finding["status"], "OBSERVED_FAILURE_RETURN")
+            self.assertEqual(finding["commands"], {"Front": 1})
+            self.assertEqual(finding["examples"][0]["arguments"][-1], 0x00cc0020)
+
+    def test_normalizes_unsigned_dword_before_a_contract_review(self):
+        dib = trace.raw_arguments("gdi32.dll", "CreateDIBSection", "1,2,0,3,0,100000000")
+        self.assertEqual(dib[-1], {"index": 5, "type": "DWORD", "value": 0, "redacted": False})
 
     def test_legacy_ne_is_not_a_pe_parse_failure(self):
         with tempfile.TemporaryDirectory() as work:

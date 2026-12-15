@@ -24,6 +24,8 @@ SIGNATURES = {
     ("user32.dll", "BeginPaint"): ("HWND", "PAINTSTRUCT*"),
     ("user32.dll", "EndPaint"): ("HWND", "PAINTSTRUCT*"),
     ("gdi32.dll", "CreateCompatibleDC"): ("HDC",),
+    ("gdi32.dll", "CreateCompatibleBitmap"): ("HDC", "int32", "int32"),
+    ("gdi32.dll", "CreateDIBSection"): ("HDC", "BITMAPINFO*", "UINT", "void**", "HANDLE", "DWORD"),
     ("gdi32.dll", "DeleteObject"): ("HGDIOBJ",),
     ("gdi32.dll", "BitBlt"): ("HDC", "int32", "int32", "int32", "int32", "HDC", "int32", "int32", "DWORD"),
     ("gdi32.dll", "ExcludeClipRect"): ("HDC", "int32", "int32", "int32", "int32"),
@@ -55,6 +57,8 @@ def raw_arguments(library, symbol, raw):
         number = int(value, 16) if len(value) <= 18 and HEX.fullmatch(value) else None
         if number is not None and kind == "int32":
             number = (number & 0x7fffffff) - (number & 0x80000000)
+        elif number is not None and kind in {"DWORD", "UINT"}:
+            number &= 0xffffffff
         if kind == "LPCSTR_or_ordinal" and number is not None and 0 < number <= 0xffff:
             kind = "ordinal"
         result.append({"index": index, "type": kind, "value": number, "redacted": number is None})
