@@ -133,6 +133,11 @@ def run(profile, platform, folder, cases, policy, selected, identity, checkout=R
 
 
 def coverage(reports, policy):
+    unique = {}
+    for report in reports:
+        content = json.dumps(report, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        unique.setdefault(content, report)
+    reports = list(unique.values())
     result = {}
     for feature, definition in policy["features"].items():
         required = definition["checks"]

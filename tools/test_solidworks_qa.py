@@ -177,6 +177,18 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(minimize(["open", "zoom", "rebuild"], replay, 1),
                          (["open", "zoom", "rebuild"], 1, False))
 
+    def test_coverage_counts_identical_reports_once(self):
+        from copy import deepcopy
+        with tempfile.TemporaryDirectory() as work:
+            report = engine.load(self.report(Path(work) / "run", {}, 10))
+            copied = deepcopy(report)
+            result = engine.coverage([report, copied], self.policy)
+            self.assertEqual(len(result["gear"]["history"]), 1)
+            self.assertEqual(result["gear"]["status"], "PASSED")
+            copied["created"] = "9999-01-01T00:00:00Z"
+            result = engine.coverage([report, copied], self.policy)
+            self.assertEqual(len(result["gear"]["history"]), 2)
+
     def test_repeat_classification_and_coverage(self):
         self.assertEqual(engine.summarize([{"status": "FAILED", "signature": "a"},
                                            {"status": "PASSED"}]), "FLAKY")
