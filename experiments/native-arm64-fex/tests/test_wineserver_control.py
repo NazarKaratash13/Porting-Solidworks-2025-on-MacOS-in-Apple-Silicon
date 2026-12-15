@@ -13,6 +13,8 @@ import tempfile
 import time
 import unittest
 
+import programs
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from tools.solidworks_qa.wine_server_fence import FenceUnavailable, server_fence
 
@@ -48,6 +50,23 @@ class WineServerControlTests(unittest.TestCase):
                 self.assertEqual(self.command("-w"), 0)
                 self.assertEqual(child.wait(timeout=10), 0)
                 self.assertEqual(self.command("-k"), 1)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+
+    def test_program_stop_with_idle_and_running_server(self):
+        session = object.__new__(programs.Wine)
+        session.server, session.env = self.server, self.env
+        session.stop()  # A non-running server legitimately returns 1 without diagnostics.
+        with (self.root / "program-stop.log").open("wb") as log:
+            child = subprocess.Popen([self.server, "-f", "-p"], env=self.env, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                time.sleep(0.5)
+                self.assertIsNone(child.poll(), "native server did not start")
+                session.stop()
+                self.assertEqual(child.wait(timeout=10), 0)
+                session.stop()
             finally:
                 if child.poll() is None:
                     child.kill()

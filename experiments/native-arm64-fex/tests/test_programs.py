@@ -229,34 +229,77 @@ class InstallerDriveTests(unittest.TestCase):
         self.assertEqual(os.readlink(drives / "z:"), "/")
 
     def test_failed_server_stop_preserves_mappings_for_running_processes(self):
-        prefix = self.root / "prefix"
-        drives = prefix / "dosdevices"
-        drives.mkdir(parents=True)
-        (prefix / "system.reg").touch()
-        (drives / "z:").symlink_to("/")
         installer = self.media / "setup.exe"
         installer.touch()
+        failures = (OSError("server still running"), sp.TimeoutExpired("wineserver", 20))
+        for index, stop_error in enumerate(failures):
+            prefix = self.root / f"prefix-{index}"
+            drives = prefix / "dosdevices"
+            drives.mkdir(parents=True)
+            (prefix / "system.reg").touch()
+            (drives / "z:").symlink_to("/")
 
-        class FakeWine:
-            def __init__(self, _cfg, _release, _cache, prefix):
-                self.env = {"WINEPREFIX": str(prefix)}
+            class FakeWine:
+                def __init__(self, _cfg, _release, _cache, prefix):
+                    self.env = {"WINEPREFIX": str(prefix)}
 
-            def import_registry(self, _lines):
-                pass
+                def import_registry(self, _lines):
+                    pass
 
-            def stop(self):
-                raise OSError("server still running")
+                def stop(self):
+                    raise stop_error
 
-            def run(self, *args, **options):
-                raise OSError("installer launch failed")
+                def run(self, *args, **options):
+                    raise OSError("installer launch failed")
 
-        with patch.object(programs, "Wine", FakeWine), patch.object(programs, "installed", return_value=[]), \
-             patch.object(programs.Path, "home", return_value=self.root), contextlib.redirect_stdout(io.StringIO()), \
-             self.assertRaisesRegex(OSError, "server still running"):
-            programs.install({}, self.root, self.root, prefix, installer)
-        self.assertEqual((drives / "d:").resolve(), self.media)
-        self.assertEqual((drives / "h:").resolve(), self.root)
-        self.assertFalse(os.path.lexists(drives / "z:"))
+            with self.subTest(stop_error=type(stop_error).__name__), patch.object(programs, "Wine", FakeWine), \
+                 patch.object(programs, "installed", return_value=[]), \
+                 patch.object(programs.Path, "home", return_value=self.root), contextlib.redirect_stdout(io.StringIO()), \
+                 self.assertRaises(type(stop_error)):
+                programs.install({}, self.root, self.root, prefix, installer)
+            self.assertEqual((drives / "d:").resolve(), self.media)
+            self.assertEqual((drives / "h:").resolve(), self.root)
+            self.assertFalse(os.path.lexists(drives / "z:"))
+
+
+class ServerStopTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.server = self.root / "server"
+        self.wine = object.__new__(programs.Wine)
+        self.wine.server = self.server
+        self.wine.env = {"WINEPREFIX": str(self.root), "PATH": "/usr/bin:/bin"}
+
+    def script(self, body):
+        self.server.write_text("#!/bin/sh\n" + body + "\n")
+        self.server.chmod(0o700)
+
+    def test_unexpected_server_exit_is_reported(self):
+        self.script("exit 7")
+        with self.assertRaises(programs.Problem):
+            self.wine.stop()
+
+    def test_server_command_timeout_is_reported(self):
+        self.script("exec /bin/sleep 10")
+        with patch.object(programs, "SERVER_STOP_TIMEOUT", 0.25), self.assertRaises(sp.TimeoutExpired):
+            self.wine.stop()
+
+    def test_available_timeout_diagnostic_is_forwarded(self):
+        failure = sp.TimeoutExpired("wineserver", 20, stderr=b"before timeout\n")
+        with patch.object(programs.sp, "run", side_effect=failure), \
+             contextlib.redirect_stderr(io.StringIO()) as output, self.assertRaises(sp.TimeoutExpired):
+            self.wine.stop()
+        self.assertIn("before timeout", output.getvalue())
+
+    def test_server_absent_exit_does_not_count_as_failure(self):
+        self.script("exit 1")
+        self.wine.stop()
+
+    def test_server_error_message_is_reported_even_with_ambiguous_exit(self):
+        self.script("printf 'server error\\n' >&2; exit 1")
+        with contextlib.redirect_stderr(io.StringIO()) as output, self.assertRaises(programs.Problem):
+            self.wine.stop()
+        self.assertIn("server error", output.getvalue())
 
 
 class ProductTests(unittest.TestCase):

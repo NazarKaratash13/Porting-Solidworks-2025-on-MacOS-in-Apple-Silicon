@@ -39,6 +39,7 @@ from windows_image import Image
 VERSION_RESOURCE = 16
 MOVING = "moving"
 INSTALL_SPACE = 25 << 30  # the installer's files and the installation
+SERVER_STOP_TIMEOUT = 20  # pinned wineserver -k normally waits at most about 10.5 seconds
 # Wine's settings in the prefix the port is tested with: sharp text and lines on Retina displays, and no
 # Windows dialog offering Wine's own .NET and browser while the prefix is made.
 NEW_PREFIX = (
@@ -382,7 +383,20 @@ class Wine:
         sp.run([self.server, "-w"], env=self.env, check=True, timeout=timeout)
 
     def stop(self):
-        sp.run([self.server, "-k"], env=self.env, stderr=sp.DEVNULL)
+        try:
+            result = sp.run([self.server, "-k"], env=self.env, stderr=sp.PIPE, text=True, errors="replace",
+                            timeout=SERVER_STOP_TIMEOUT)
+        except sp.TimeoutExpired as error:
+            if error.stderr:
+                output = error.stderr.decode(errors="replace") if isinstance(error.stderr, bytes) else error.stderr
+                sys.stderr.write(output)
+            raise
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        # Wine returns 1 with no diagnostic when the server is absent, but 1
+        # can also mean failure; a diagnostic makes the latter explicit.
+        if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr):
+            raise Problem("failed", f"wineserver stop exited with status {result.returncode}")
 
     def import_registry(self, lines):
         with tempfile.NamedTemporaryFile("w", suffix=".reg", prefix=".setup-", encoding="ascii", newline="\r\n",
