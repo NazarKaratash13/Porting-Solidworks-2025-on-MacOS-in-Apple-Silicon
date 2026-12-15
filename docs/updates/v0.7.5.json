@@ -1,0 +1,11 @@
+{
+  "en": "RealView setup now uses the GPU name reported by CADMetalGL. The Maximum and Balanced presets can create the shader profile for new Apple GPU names without a launcher update just to recognize the name.",
+  "ru": "При настройке RealView лаунчер использует имя GPU от CADMetalGL. Режимы «Максимум» и «Сбалансированный» смогут создать профиль шейдеров при появлении нового имени GPU Apple без обновления списка чипов.",
+  "uk": "Для налаштування RealView лаунчер використовує назву GPU від CADMetalGL. Режими «Максимум» і «Збалансований» зможуть створити профіль шейдерів для нової назви GPU Apple без оновлення списку чипів.",
+  "zh-Hans": "RealView 现在使用 CADMetalGL 报告的 GPU 名称来配置。即使出现新的 Apple GPU 名称，“最高”和“平衡”预设也能创建着色器配置，无需为识别名称更新启动器。",
+  "de": "RealView verwendet nun den von CADMetalGL gemeldeten GPU-Namen. Die Voreinstellungen „Maximum“ und „Ausgewogen“ können auch für neue Apple-GPU-Namen ein Shaderprofil erstellen, ohne dass der Launcher dafür aktualisiert werden muss.",
+  "fr": "RealView utilise désormais le nom du GPU signalé par CADMetalGL. Les préréglages Maximum et Équilibré peuvent créer un profil de shaders pour un nouveau nom de GPU Apple sans mise à jour du lanceur.",
+  "es": "RealView utiliza ahora el nombre de la GPU que informa CADMetalGL. Los ajustes Máximo y Equilibrado pueden crear un perfil de sombreadores para nuevos nombres de GPU de Apple sin actualizar el lanzador.",
+  "ja": "RealView の設定に CADMetalGL が報告する GPU 名を使うようになりました。「最大」と「バランス」は、新しい Apple GPU 名でも、その名前を認識するためのランチャー更新なしでシェーダープロファイルを作成できます。",
+  "pt-BR": "O RealView agora usa o nome da GPU informado pelo CADMetalGL. As predefinições Máximo e Equilibrado podem criar o perfil de shaders para novos nomes de GPUs Apple sem exigir uma atualização do inicializador para reconhecê-los."
+}
