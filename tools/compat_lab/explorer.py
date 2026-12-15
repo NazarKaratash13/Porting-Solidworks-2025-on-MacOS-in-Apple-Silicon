@@ -45,6 +45,41 @@ def write(path, data):
     tmp.replace(path)
 
 
+def evidence_manifest(directory, edges):
+    manifest = {}
+    for edge in edges:
+        name = edge["evidence"]
+        if not isinstance(name, str) or not re.fullmatch(r"edge-[0-9]+", name):
+            raise ValueError("Invalid Explorer evidence directory")
+        folder = directory / name
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError(f"Missing Explorer evidence for {name}")
+        files = ["before.jsonl", "after.jsonl", "winevents.jsonl"]
+        if edge["status"].startswith("ANOMALY_"):
+            files.append("replay.json")
+        for key in ("cocoa", "frame"):
+            metadata = edge.get(key) or {}
+            if key == "frame" and metadata.get("status") != "OBSERVED":
+                continue
+            if not metadata:
+                continue
+            filename = metadata.get("file")
+            if filename not in {"cocoa.json", "compositor.png"}:
+                raise ValueError(f"Invalid Explorer {key} evidence filename")
+            files.append(filename)
+        for filename in files:
+            path = folder / filename
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"Missing Explorer evidence {name}/{filename}")
+            digest = sha(path)
+            if filename == "cocoa.json" and digest != edge["cocoa"]["sha256"]:
+                raise ValueError(f"Changed Explorer Cocoa evidence for {name}")
+            if filename == "compositor.png" and digest != edge["frame"]["sha256"]:
+                raise ValueError(f"Changed Explorer frame evidence for {name}")
+            manifest[f"{name}/{filename}"] = digest
+    return manifest
+
+
 def constants(library, name):
     rows = [kind for kind in library["types"] if kind["name"].casefold() == name.casefold()]
     if len(rows) != 1:
@@ -373,7 +408,10 @@ def exercise(args, helper, trace_active):
                 break
         if sketch and not stop:
             prop(model, "SketchManager").call("InsertSketch", True, timeout=8)
+        write(out / "graph.json", {"nodes": nodes, "edges": edges, "anomalies": defects})
         return {"revision": revision, "catalog_names": len(commands), "menu_entries": len(menus),
+                "catalog_sha256": sha(out / "catalog.json"), "graph_sha256": sha(out / "graph.json"),
+                "evidence_sha256": evidence_manifest(out, edges),
                 "relay_filters": list(APIS), "relay_callers": list(CALLERS),
                 "statuses": dict(Counter(row["status"] for row in edges)), "untested_names": len(commands)-len(
                     {edge["command"] for edge in edges}), "guest_pid": pid, "anomalies": len(defects), "planned": len(selected), "executed": len(edges)}

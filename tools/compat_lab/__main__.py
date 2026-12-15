@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-from . import controls, dashboard, visual
+from . import command_coverage, controls, dashboard, visual
 
 
 def main():
@@ -21,6 +21,9 @@ def main():
     report.add_argument("--out", required=True, type=Path)
     for name in ("qa", "api", "ui", "explorer"):
         report.add_argument("--" + name, action="append", default=[], type=Path)
+    coverage = commands.add_parser("command-coverage", help="Summarize observed and untested Explorer catalog entries")
+    coverage.add_argument("--run", type=Path, action="append", required=True)
+    coverage.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.action == "inspect-ui":
@@ -31,6 +34,16 @@ def main():
             detected = controls.omission(args.reference, args.candidate, args.target, args.out)
             print(json.dumps({"detected": detected, "target": args.target, "kind": "negative-control"}))
             return 0 if detected else 1
+        if args.action == "command-coverage":
+            if args.out.exists() or args.out.is_symlink():
+                raise ValueError("Refusing to overwrite an existing report")
+            result = command_coverage.summarize(args.run)
+            args.out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            serialized = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+            with args.out.open("x", encoding="utf-8") as output:
+                output.write(serialized)
+            print(json.dumps({key: group["counts"] for key, group in result["groups"].items()}))
+            return 0
         dashboard.aggregate(args.out, args.qa, args.api, args.ui, args.explorer)
         print(args.out / "dashboard.html")
     except (OSError, ValueError, TypeError, KeyError, ImportError) as error:

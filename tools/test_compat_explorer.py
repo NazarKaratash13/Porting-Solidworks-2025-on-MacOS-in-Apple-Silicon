@@ -5,10 +5,62 @@ import tempfile
 import unittest
 
 from tools.api_compat import image, store, trace
-from tools.compat_lab import dashboard, explorer, explorer_evidence, failure_signals
+from tools.compat_lab import command_coverage, dashboard, explorer, explorer_evidence, failure_signals
+from tools.compat_lab.capture import sha
+
+
+def coverage_run(root, name, outcome="VERIFIED_EFFECT", context="part", bound=True):
+    run = root / name
+    edge_dir = run / "edge-01"
+    edge_dir.mkdir(parents=True)
+    edge = {"command": "swCommands_Front", "id": 161, "evidence": "edge-01",
+            "status": outcome, "context": context}
+    for filename in ("before.jsonl", "after.jsonl", "winevents.jsonl"):
+        (edge_dir / filename).write_text(name + filename)
+    if outcome.startswith("ANOMALY_"):
+        (edge_dir / "replay.json").write_text("{}")
+    catalog = {"revision": "33.5.0", "commands": {"swCommands_Front": 161, "swCommands_Other": 162}}
+    (run / "catalog.json").write_text(json.dumps(catalog))
+    (run / "graph.json").write_text(json.dumps({"edges": [edge]}))
+    case = {"revision": "33.5.0", "catalog_names": 2, "statuses": {outcome: 1}, "planned": 1, "executed": 1}
+    if bound:
+        case.update({"catalog_sha256": sha(run / "catalog.json"), "graph_sha256": sha(run / "graph.json"),
+                     "evidence_sha256": explorer.evidence_manifest(run, [edge])})
+    session = {"status": "PASSED", "exit": 0, "source_intact": True, "discarded_matches": 0,
+               "revision": "33.5.0", "identity": {"version": "0.7.5"}, "case": case,
+               "marks": [{"phase": "edge-01-start", "line": 1}, {"phase": "edge-01-end", "line": 2}]}
+    (run / "session.json").write_text(json.dumps(session))
+    return run
 
 
 class ExplorerTests(unittest.TestCase):
+    def test_command_coverage_deduplicates_and_does_not_claim_full_functionality(self):
+        with tempfile.TemporaryDirectory() as work:
+            run = coverage_run(Path(work), "first")
+            group = next(iter(command_coverage.summarize([run, run])["groups"].values()))
+            self.assertEqual(group["counts"], {"PARTIAL": 1, "NOT TESTED": 1})
+            self.assertEqual(len(group["runs"]), 1)
+            self.assertEqual(group["runs"][0]["binding"]["evidence"], "BOUND")
+
+    def test_command_coverage_detects_changed_evidence(self):
+        with tempfile.TemporaryDirectory() as work:
+            run = coverage_run(Path(work), "first")
+            (run / "edge-01" / "before.jsonl").write_text("changed")
+            with self.assertRaisesRegex(ValueError, "evidence hash mismatch"):
+                command_coverage.summarize([run])
+
+    def test_command_coverage_keeps_old_provenance_and_contexts_separate(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            good = coverage_run(root, "good", bound=False)
+            other_context = coverage_run(root, "other", "ANOMALY_EFFECT", "sketch")
+            group = next(iter(command_coverage.summarize([good, other_context])["groups"].values()))
+            self.assertEqual(group["commands"]["swCommands_Front"]["status"], "PARTIAL")
+            self.assertEqual(group["runs"][0]["binding"]["evidence"], "LEGACY_UNBOUND")
+            same_context = coverage_run(root, "same", "ANOMALY_EFFECT")
+            group = next(iter(command_coverage.summarize([good, same_context])["groups"].values()))
+            self.assertEqual(group["commands"]["swCommands_Front"]["status"], "FLAKY")
+
     def test_selects_installed_commands_and_never_uses_an_unknown_command(self):
         names = {"swCommands_Front": 161, "swCommands_Wireframe": 334, "swCommands_Measure": 92,
                  "swCommands_DebugSomething": 980002}

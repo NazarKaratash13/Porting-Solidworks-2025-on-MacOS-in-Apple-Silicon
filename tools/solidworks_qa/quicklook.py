@@ -58,17 +58,34 @@ def system(folder, fixture, application):
     source = engine.ROOT / "tools/solidworks_qa/fixtures/quicklook_system.swift"
     command(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-framework", "Quartz", "-framework", "AppKit",
              "-framework", "ApplicationServices", str(source), "-o", str(executable)], folder, "build-system", 90)
-    with (folder / "system.log").open("wb") as log:
-        try:
-            rc = sp.run([str(executable), str(fixture)], stdout=log, stderr=sp.STDOUT, timeout=30).returncode
-        except sp.TimeoutExpired as error:
-            raise RuntimeError("System Quick Look test timed out") from error
-    output = (folder / "system.log").read_text(encoding="utf-8", errors="replace").strip()
+    def invoke(label, *args):
+        path = folder / f"{label}.log"
+        with path.open("wb") as log:
+            try:
+                rc = sp.run([str(executable), str(fixture), *args], stdout=log, stderr=sp.STDOUT,
+                            timeout=30).returncode
+            except sp.TimeoutExpired as error:
+                raise RuntimeError(f"System Quick Look {label} timed out") from error
+        return rc, path.read_text(encoding="utf-8", errors="replace").strip()
+
+    rc, output = invoke("system")
     if rc == 2:
         raise RuntimeError(output)
     engine.require(rc == 0, "quicklook.system", f"System Quick Look test failed: {output}")
+    controls = {}
+    for mode, expected in (("opaque", "occluded"), ("small", "occluded"),
+                           ("translucent", "occluded"), ("protected", "uninspectable overlap")):
+        control_rc, control_output = invoke("control-" + mode, mode)
+        engine.require(control_rc != 0, "quicklook.occlusion", f"Occlusion detector missed the {mode} control")
+        if control_rc != 2 or "CONTROL verified" not in control_output or f"UNAVAILABLE {expected}" not in control_output:
+            raise RuntimeError(f"Occlusion control {mode} was inconclusive: {control_output}")
+        controls[mode] = "DETECTED"
+    control_rc, control_output = invoke("control-transparent", "transparent")
+    if control_rc != 0 or "CONTROL verified" not in control_output:
+        raise RuntimeError(f"Transparent control was inconclusive: {control_output}")
+    controls["transparent"] = "OBSERVED"
     if engine.sha(plugin) != provider_hash or engine.sha(fixture) != fixture_hash:
         raise RuntimeError("The provider or input fixture changed during the test")
     return {"fixture_sha256": fixture_hash, "provider_sha256": provider_hash,
-            "provider": identifier, "result": output,
+            "provider": identifier, "result": output, "occlusion_controls": controls,
             "scope": "registered system preview and composited frame on the active Mac desktop"}
