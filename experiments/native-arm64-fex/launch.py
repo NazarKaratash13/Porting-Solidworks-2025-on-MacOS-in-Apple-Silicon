@@ -592,8 +592,8 @@ def mac_document_associations(reg, prefix):
 
 
 @contextmanager
-def mapped_drive(prefix, letter, target):
-    """dosdevices/<letter>: -> target for this session (an existing different mapping is an error)."""
+def mapped_drive(prefix, letter, target, preserve=None):
+    """Map a drive for this session; preserve() can retain our link after a failed teardown."""
     target = target.resolve(strict=True)
     drive = prefix / f"dosdevices/{letter.lower()}:"
     if drive.is_symlink() and drive.resolve() == target:
@@ -605,7 +605,7 @@ def mapped_drive(prefix, letter, target):
     try:
         yield
     finally:
-        if drive.is_symlink() and drive.resolve() == target:
+        if (not preserve or not preserve()) and drive.is_symlink() and drive.resolve() == target:
             drive.unlink()
 
 

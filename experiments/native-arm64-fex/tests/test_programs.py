@@ -228,6 +228,36 @@ class InstallerDriveTests(unittest.TestCase):
         self.assertEqual((drives / "h:").resolve(), self.root)
         self.assertEqual(os.readlink(drives / "z:"), "/")
 
+    def test_failed_server_stop_preserves_mappings_for_running_processes(self):
+        prefix = self.root / "prefix"
+        drives = prefix / "dosdevices"
+        drives.mkdir(parents=True)
+        (prefix / "system.reg").touch()
+        (drives / "z:").symlink_to("/")
+        installer = self.media / "setup.exe"
+        installer.touch()
+
+        class FakeWine:
+            def __init__(self, _cfg, _release, _cache, prefix):
+                self.env = {"WINEPREFIX": str(prefix)}
+
+            def import_registry(self, _lines):
+                pass
+
+            def stop(self):
+                raise OSError("server still running")
+
+            def run(self, *args, **options):
+                raise OSError("installer launch failed")
+
+        with patch.object(programs, "Wine", FakeWine), patch.object(programs, "installed", return_value=[]), \
+             patch.object(programs.Path, "home", return_value=self.root), contextlib.redirect_stdout(io.StringIO()), \
+             self.assertRaisesRegex(OSError, "server still running"):
+            programs.install({}, self.root, self.root, prefix, installer)
+        self.assertEqual((drives / "d:").resolve(), self.media)
+        self.assertEqual((drives / "h:").resolve(), self.root)
+        self.assertFalse(os.path.lexists(drives / "z:"))
+
 
 class ProductTests(unittest.TestCase):
     def test_the_tested_release_is_the_default(self):

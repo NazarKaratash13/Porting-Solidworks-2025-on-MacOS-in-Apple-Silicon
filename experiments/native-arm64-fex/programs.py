@@ -394,7 +394,7 @@ class Wine:
 
 
 @contextmanager
-def installer_drive(drives, folder):
+def installer_drive(drives, folder, preserve=None):
     """Reserve an unused DOS letter without replacing Wine's mounted devices.
 
     A raw-device link such as d:: can make mountmgr restore d: when Wine
@@ -417,14 +417,14 @@ def installer_drive(drives, folder):
             yield letter.upper() + ":"
         finally:
             # Do not remove a mapping that Wine or another actor replaced.
-            if path.is_symlink() and os.readlink(path) == str(folder):
+            if (not preserve or not preserve()) and path.is_symlink() and os.readlink(path) == str(folder):
                 path.unlink()
         return
     raise Problem("failed", "No free Windows drive letter for the installer")
 
 
 @contextmanager
-def temporarily_unmap(path):
+def temporarily_unmap(path, preserve=None):
     """Hide a symlink during a session and restore it without clobbering changes."""
     original = None
     if path.is_symlink():
@@ -435,7 +435,7 @@ def temporarily_unmap(path):
     try:
         yield
     finally:
-        if original is not None:
+        if original is not None and (not preserve or not preserve()):
             try:
                 path.symlink_to(original, target_is_directory=True)
             except FileExistsError:
@@ -473,8 +473,18 @@ def install(cfg, release, cache, prefix, installer, source=None):
         env["WINEPREFIX"] = str(prefix)
         stack.enter_context(lock(prefix / ".swv3-fex.lock"))
         mappings = stack.enter_context(ExitStack())
-        # Stop any surviving child processes before removing their drive mappings.
-        stack.callback(session.stop)
+        retain_mappings = False
+        def preserve_mappings():
+            return retain_mappings
+        def stop_before_unmapping():
+            nonlocal retain_mappings
+            try:
+                session.stop()
+            except BaseException:
+                # The children may still be using these links. Keep them intact.
+                retain_mappings = True
+                raise
+        stack.callback(stop_before_unmapping)
         tell(stage="prefix")
         if not (prefix / "system.reg").is_file():
             # mscoree and mshtml off: Wine offers to download its own .NET and browser while it makes a prefix.
@@ -486,9 +496,9 @@ def install(cfg, release, cache, prefix, installer, source=None):
         drives = prefix / "dosdevices"
         if os.path.lexists(drives / "h::"):
             raise Problem("failed", "The H: drive is assigned to a device")
-        mappings.enter_context(temporarily_unmap(drives / "z:"))
-        mappings.enter_context(mapped_drive(prefix, "h", Path.home()))
-        drive = mappings.enter_context(installer_drive(drives, installer.parent))
+        mappings.enter_context(temporarily_unmap(drives / "z:", preserve_mappings))
+        mappings.enter_context(mapped_drive(prefix, "h", Path.home(), preserve=preserve_mappings))
+        drive = mappings.enter_context(installer_drive(drives, installer.parent, preserve_mappings))
         before = installed(prefix)
         tell(stage="installer")
         guest = drive + "\\" + installer.name
