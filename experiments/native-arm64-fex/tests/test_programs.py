@@ -6,13 +6,16 @@ import os
 from pathlib import Path
 import struct
 import subprocess as sp
+import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
 
 import programs
+import launch
 from product import Product
 
 
@@ -74,6 +77,217 @@ class InstallerDriveTests(unittest.TestCase):
                 self.assertEqual((first, second), ("D:", "D:"))
                 self.assertEqual((self.drives / "d:").resolve(), self.media)
                 self.assertEqual((other / "d:").resolve(), self.root)
+
+    def test_installer_refuses_every_lock_used_by_same_prefix(self):
+        prefix = self.root / "prefix"
+        drives = prefix / "dosdevices"
+        drives.mkdir(parents=True)
+        (prefix / "system.reg").touch()
+        (drives / "z:").symlink_to("/")
+        installer = self.media / "setup.exe"
+        installer.touch()
+        external = [self.root / "first.lock", self.root / "second.lock"]
+        config = {"prefix": str(prefix), "lock": str(external[0]), "programs": [
+            {"prefix": str(prefix), "lock": str(external[1])}]}
+        real_lock = launch.lock
+
+        class FakeWine:
+            def __init__(self, _cfg, _release, _cache, prefix):
+                self.env = {"WINEPREFIX": str(prefix)}
+
+            def run(self, *args, **kwargs):
+                raise AssertionError("Wine.run called while a prefix lock is held")
+
+            def import_registry(self, *args):
+                raise AssertionError("Wine.import_registry called while a prefix lock is held")
+
+            def stop(self):
+                raise AssertionError("Wine.stop called while a prefix lock is held")
+
+        for held_path in [prefix / ".swv3-fex.lock", *external]:
+            with self.subTest(held=str(held_path)), open(held_path, "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with patch.object(programs, "Wine", FakeWine), \
+                     patch.object(launch, "lock", lambda path: real_lock(path, patience=0)), \
+                     contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+                    programs.install(config, self.root, self.root, prefix, installer)
+                self.assertEqual(os.readlink(drives / "z:"), "/")
+                self.assertFalse(os.path.lexists(drives / "d:"))
+                self.assertFalse(os.path.lexists(drives / "h:"))
+
+    def test_installer_holds_matching_locks_until_cleanup_and_ignores_other_prefix(self):
+        prefix = self.root / "prefix"
+        drives = prefix / "dosdevices"
+        drives.mkdir(parents=True)
+        (prefix / "system.reg").touch()
+        (drives / "z:").symlink_to("/")
+        installer = self.media / "setup.exe"
+        installer.touch()
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        external = self.root / "shared.lock"
+        external.touch()
+        other = self.root / "other.lock"
+        config = {"prefix": str(prefix), "lock": str(external), "programs": [
+            {"prefix": str(prefix), "lock": str(alias / external.name)},
+            {"prefix": str(self.root / "different-prefix"), "lock": str(other)}]}
+        locks = [prefix / ".swv3-fex.lock", external]
+        seen = []
+        test = self
+        real_lock = launch.lock
+
+        class FakeWine:
+            def __init__(self, _cfg, _release, _cache, prefix):
+                self.env = {"WINEPREFIX": str(prefix)}
+
+            def check(self, operation):
+                seen.append(operation)
+                for path in locks:
+                    with test.assertRaises(RuntimeError), real_lock(path, patience=0):
+                        test.fail("a launch lock was released before cleanup")
+
+            def import_registry(self, _lines):
+                self.check("registry")
+
+            def run(self, *args, **kwargs):
+                self.check("installer")
+                return SimpleNamespace(returncode=0)
+
+            def wait(self, _timeout=None):
+                self.check("wait")
+
+            def stop(self):
+                self.check("stop")
+
+        with open(other, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(launch, "lock", lambda path: real_lock(path, patience=0)), \
+                 patch.object(programs, "Wine", FakeWine), patch.object(programs, "installed", return_value=[]), \
+                 patch.object(programs.Path, "home", return_value=self.root), contextlib.redirect_stdout(io.StringIO()):
+                programs.install(config, self.root, self.root, prefix, installer)
+        self.assertEqual(seen, ["registry", "installer", "wait", "stop"])
+        self.assertEqual(os.readlink(drives / "z:"), "/")
+        for path in locks:
+            with launch.lock(path, patience=0):
+                pass
+
+    def test_refuses_distinct_hard_linked_locks_before_wine(self):
+        prefix = self.root / "prefix"
+        prefix.mkdir()
+        first, second = self.root / "first.lock", self.root / "second.lock"
+        first.touch()
+        os.link(first, second)
+        config = {"prefix": str(prefix), "lock": str(first), "programs": [
+            {"prefix": str(prefix), "lock": str(second)}]}
+        with self.assertRaisesRegex(RuntimeError, "same file"):
+            programs.prefix_lock_paths(config, prefix)
+
+    def test_configured_lock_symlink_is_not_followed(self):
+        prefix = self.root / "prefix"
+        prefix.mkdir()
+        target = self.root / "user-file"
+        target.write_text("keep")
+        link = self.root / "external.lock"
+        link.symlink_to(target)
+        config = {"prefix": str(prefix), "lock": str(link)}
+        paths = programs.prefix_lock_paths(config, prefix)
+        self.assertIn(link, paths)
+        with self.assertRaises(OSError), launch.lock(link, patience=0):
+            self.fail("must not follow a lock-file symlink")
+        self.assertEqual(target.read_text(), "keep")
+
+    def test_prefix_and_default_lock_expand_home(self):
+        prefix = self.root / "prefix"
+        prefix.mkdir()
+        with patch.dict(os.environ, {"HOME": str(self.root)}):
+            self.assertEqual(programs.prefix_lock_paths({"prefix": "~/prefix"}, prefix),
+                             [prefix / ".swv3-fex.lock"])
+
+    def test_component_copy_refuses_all_source_prefix_locks(self):
+        source = self.root / "source"
+        source.mkdir()
+        target = self.root / "target"
+        installer = self.media / "setup.exe"
+        installer.touch()
+        locks = [self.root / "first.lock", self.root / "second.lock"]
+        config = {"prefix": str(source), "lock": str(locks[0]), "programs": [
+            {"prefix": str(source), "lock": str(locks[1])}]}
+
+        class FakeWine:
+            def __init__(self, _cfg, _release, _cache, prefix):
+                self.env = {"WINEPREFIX": str(prefix)}
+
+            def run(self, *args, **kwargs):
+                raise AssertionError("Wine must not start")
+
+        for held_path in [source / ".swv3-fex.lock", *locks]:
+            with self.subTest(held=str(held_path)), open(held_path, "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with patch.object(programs, "Wine", FakeWine), \
+                     patch.object(programs, "copy_setup", side_effect=AssertionError("must not copy")), \
+                     contextlib.redirect_stdout(io.StringIO()), self.assertRaises(programs.Problem) as failure:
+                    programs.install(config, self.root, self.root, target, installer, source)
+                self.assertEqual(failure.exception.code, "busy")
+                self.assertFalse(target.exists())
+
+    def test_installer_waits_for_another_process_using_configured_lock(self):
+        prefix = self.root / "prefix"
+        drives = prefix / "dosdevices"
+        drives.mkdir(parents=True)
+        (prefix / "system.reg").touch()
+        (drives / "z:").symlink_to("/")
+        installer = self.media / "setup.exe"
+        installer.touch()
+        external = self.root / "process.lock"
+        entered = threading.Event()
+        errors = []
+
+        class FakeWine:
+            def __init__(self, _cfg, _release, _cache, prefix):
+                self.env = {"WINEPREFIX": str(prefix)}
+
+            def import_registry(self, _lines):
+                entered.set()
+
+            def run(self, *args, **kwargs):
+                return SimpleNamespace(returncode=0)
+
+            def wait(self, _timeout=None):
+                pass
+
+            def stop(self):
+                pass
+
+        blocker = sp.Popen([sys.executable, "-c", "import fcntl,sys; f=open(sys.argv[1],'w'); "
+                            "fcntl.flock(f,fcntl.LOCK_EX); print('ready',flush=True); sys.stdin.readline()",
+                            str(external)], stdin=sp.PIPE, stdout=sp.PIPE, text=True)
+        self.addCleanup(lambda: blocker.poll() is None and blocker.kill())
+        self.assertEqual(blocker.stdout.readline().strip(), "ready")
+
+        def install():
+            try:
+                programs.install({"prefix": str(prefix), "lock": str(external)}, self.root, self.root,
+                                 prefix, installer)
+            except BaseException as error:
+                errors.append(error)
+
+        with patch.object(programs, "Wine", FakeWine), patch.object(programs, "installed", return_value=[]), \
+             patch.object(programs.Path, "home", return_value=self.root), contextlib.redirect_stdout(io.StringIO()):
+            worker = threading.Thread(target=install)
+            worker.start()
+            try:
+                self.assertFalse(entered.wait(0.3), "installation entered while another process held the lock")
+            finally:
+                blocker.stdin.write("release\n")
+                blocker.stdin.flush()
+                blocker.wait(timeout=5)
+                worker.join(timeout=5)
+            self.assertFalse(worker.is_alive(), "installation did not resume after lock release")
+            self.assertFalse(errors, repr(errors))
+            self.assertTrue(entered.is_set())
+        blocker.stdin.close()
+        blocker.stdout.close()
+        self.assertEqual(os.readlink(drives / "z:"), "/")
 
     def test_installer_dispatch_uses_free_drive_and_media_working_directory(self):
         prefix = self.root / "prefix"

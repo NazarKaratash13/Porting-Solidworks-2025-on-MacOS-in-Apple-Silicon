@@ -110,7 +110,36 @@ def entries(config):
 
 
 def lock_path(entry):
-    return Path(entry["lock"]).expanduser() if entry.get("lock") else Path(entry["prefix"]) / ".swv3-fex.lock"
+    return Path(entry["lock"]).expanduser() if entry.get("lock") else Path(entry["prefix"]).expanduser() / ".swv3-fex.lock"
+
+
+def prefix_lock_paths(config, prefix):
+    """All configured launch locks for this prefix, plus the default lock.
+
+    Canonicalize parent directories and reject hard-linked lock names to avoid
+    taking the same flock twice. Do not follow the final component: lock()
+    rejects symlinks.
+    """
+    place = os.path.realpath(os.path.expanduser(str(prefix)))
+    paths = [Path(place) / ".swv3-fex.lock"]
+    for entry in entries(config):
+        value = entry.get("prefix")
+        if value and os.path.realpath(os.path.expanduser(str(value))) == place:
+            paths.append(lock_path(entry))
+    canonical = sorted({path.parent.resolve() / path.name for path in paths}, key=os.fspath)
+    result, identities = [], set()
+    for path in canonical:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        if info and stat.S_ISREG(info.st_mode):
+            identity = (info.st_dev, info.st_ino)
+            if identity in identities:
+                raise RuntimeError(f"Multiple lock paths refer to the same file: {path}")
+            identities.add(identity)
+        result.append(path)
+    return result
 
 
 def idle_lock(path):
@@ -479,13 +508,18 @@ def install(cfg, release, cache, prefix, installer, source=None):
     with ExitStack() as stack:
         if fresh and source:
             source = source.resolve(strict=True)
-            with idle_lock(lock_path(owner(cfg, source))):
+            with ExitStack() as source_locks:
+                for path in prefix_lock_paths(cfg, source):
+                    held = idle_lock(path)
+                    if held:
+                        source_locks.enter_context(held)
                 tell(stage="components")
                 copy_setup(source, prefix)
         prefix.mkdir(exist_ok=True)
         prefix = prefix.resolve()
         env["WINEPREFIX"] = str(prefix)
-        stack.enter_context(lock(prefix / ".swv3-fex.lock"))
+        for path in prefix_lock_paths(cfg, prefix):
+            stack.enter_context(lock(path))
         mappings = stack.enter_context(ExitStack())
         retain_mappings = False
         def preserve_mappings():
