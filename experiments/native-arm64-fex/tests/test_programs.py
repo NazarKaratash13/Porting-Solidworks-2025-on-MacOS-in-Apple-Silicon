@@ -82,6 +82,8 @@ class InstallerDriveTests(unittest.TestCase):
         (prefix / "system.reg").touch()
         (drives / "d::").symlink_to("/dev/example")
         (drives / "d:").symlink_to("/Volumes/existing")
+        (drives / "h:").symlink_to(self.root)
+        (drives / "z:").symlink_to("/")
         calls = []
 
         class FakeWine:
@@ -101,6 +103,8 @@ class InstallerDriveTests(unittest.TestCase):
                 calls.append((args, options))
                 self_test.assertEqual((drives / "e:").resolve(), self_test.media)
                 self_test.assertEqual(os.readlink(drives / "d:"), "/Volumes/existing")
+                self_test.assertEqual((drives / "h:").resolve(), self_test.root)
+                self_test.assertFalse(os.path.lexists(drives / "z:"))
                 return SimpleNamespace(returncode=0)
 
         self_test = self
@@ -115,6 +119,114 @@ class InstallerDriveTests(unittest.TestCase):
             self.assertEqual(calls[-1], (expected, {"cwd": self.media}))
             self.assertFalse(os.path.lexists(drives / "e:"))
             self.assertEqual(os.readlink(drives / "d::"), "/dev/example")
+            self.assertEqual((drives / "h:").resolve(), self.root)
+            self.assertEqual(os.readlink(drives / "z:"), "/")
+
+    def test_temporarily_unmap_does_not_replace_a_new_mapping(self):
+        path = self.drives / "z:"
+        path.symlink_to("/old")
+        with self.assertRaises(programs.Problem):
+            with programs.temporarily_unmap(path):
+                path.symlink_to("/new")
+        self.assertEqual(os.readlink(path), "/new")
+        path.unlink()
+        path.write_text("user data")
+        with self.assertRaises(programs.Problem):
+            with programs.temporarily_unmap(path):
+                self.fail("must not remove a regular file")
+        self.assertEqual(path.read_text(), "user data")
+
+    def test_raw_home_device_does_not_get_overwritten(self):
+        prefix = self.root / "prefix"
+        drives = prefix / "dosdevices"
+        drives.mkdir(parents=True)
+        (prefix / "system.reg").touch()
+        (drives / "h::").symlink_to("/dev/device")
+        installer = self.media / "setup.exe"
+        installer.touch()
+
+        class FakeWine:
+            def __init__(self, _cfg, _release, _cache, prefix):
+                self.env = {"WINEPREFIX": str(prefix)}
+
+            def import_registry(self, _lines):
+                pass
+
+            def stop(self):
+                pass
+
+            def run(self, *args, **options):
+                raise AssertionError("must refuse before running the installer")
+
+        with patch.object(programs, "Wine", FakeWine), contextlib.redirect_stdout(io.StringIO()), \
+             self.assertRaises(programs.Problem):
+            programs.install({}, self.root, self.root, prefix, installer)
+        self.assertEqual(os.readlink(drives / "h::"), "/dev/device")
+        self.assertFalse(os.path.lexists(drives / "h:"))
+
+    def test_existing_home_mapping_survives_refusal(self):
+        prefix = self.root / "prefix"
+        drives = prefix / "dosdevices"
+        drives.mkdir(parents=True)
+        (prefix / "system.reg").touch()
+        (drives / "h:").symlink_to("/Volumes/keep")
+        (drives / "z:").symlink_to("/")
+        installer = self.media / "setup.exe"
+        installer.touch()
+        events = []
+
+        class FakeWine:
+            def __init__(self, _cfg, _release, _cache, prefix):
+                self.env = {"WINEPREFIX": str(prefix)}
+
+            def import_registry(self, _lines):
+                pass
+
+            def stop(self):
+                events.append("stopped")
+
+            def run(self, *args, **options):
+                raise AssertionError("must refuse before running the installer")
+
+        with patch.object(programs, "Wine", FakeWine), patch.object(programs.Path, "home", return_value=self.root), \
+             contextlib.redirect_stdout(io.StringIO()), self.assertRaises((RuntimeError, programs.Problem)):
+            programs.install({}, self.root, self.root, prefix, installer)
+        self.assertEqual(events, ["stopped"])
+        self.assertEqual(os.readlink(drives / "h:"), "/Volumes/keep")
+        self.assertEqual(os.readlink(drives / "z:"), "/")
+
+    def test_failed_installer_stops_server_before_restoring_drives(self):
+        prefix = self.root / "prefix"
+        drives = prefix / "dosdevices"
+        drives.mkdir(parents=True)
+        (prefix / "system.reg").touch()
+        (drives / "h:").symlink_to(self.root)
+        (drives / "z:").symlink_to("/")
+        installer = self.media / "setup.exe"
+        installer.touch()
+        events = []
+
+        class FakeWine:
+            def __init__(self, _cfg, _release, _cache, prefix):
+                self.env = {"WINEPREFIX": str(prefix)}
+
+            def import_registry(self, _lines):
+                pass
+
+            def stop(self):
+                events.append((os.path.lexists(drives / "d:"), os.path.lexists(drives / "z:")))
+
+            def run(self, *args, **options):
+                raise OSError("installer launch failed")
+
+        with patch.object(programs, "Wine", FakeWine), patch.object(programs, "installed", return_value=[]), \
+             patch.object(programs.Path, "home", return_value=self.root), contextlib.redirect_stdout(io.StringIO()), \
+             self.assertRaisesRegex(OSError, "installer launch failed"):
+            programs.install({}, self.root, self.root, prefix, installer)
+        self.assertEqual(events, [(True, False)])
+        self.assertFalse(os.path.lexists(drives / "d:"))
+        self.assertEqual((drives / "h:").resolve(), self.root)
+        self.assertEqual(os.readlink(drives / "z:"), "/")
 
 
 class ProductTests(unittest.TestCase):

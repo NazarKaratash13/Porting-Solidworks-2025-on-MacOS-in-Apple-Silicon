@@ -423,6 +423,26 @@ def installer_drive(drives, folder):
     raise Problem("failed", "No free Windows drive letter for the installer")
 
 
+@contextmanager
+def temporarily_unmap(path):
+    """Hide a symlink during a session and restore it without clobbering changes."""
+    original = None
+    if path.is_symlink():
+        original = os.readlink(path)
+        path.unlink()
+    elif os.path.lexists(path):
+        raise Problem("failed", f"Cannot temporarily unmap {path}: not a symlink")
+    try:
+        yield
+    finally:
+        if original is not None:
+            try:
+                path.symlink_to(original, target_is_directory=True)
+            except FileExistsError:
+                if not path.is_symlink() or os.readlink(path) != original:
+                    raise Problem("failed", f"Cannot restore {path}: mapping changed")
+
+
 def owner(cfg, prefix):
     """The configuration of the program in a prefix."""
     place = os.path.realpath(prefix)
@@ -432,7 +452,7 @@ def owner(cfg, prefix):
 
 def install(cfg, release, cache, prefix, installer, source=None):
     """Run an installer in a new prefix (or again in one that was made earlier)."""
-    from launch import lock
+    from launch import lock, mapped_drive
 
     installer = installer.resolve(strict=True)
     session = Wine(cfg, release, cache, prefix)
@@ -452,6 +472,8 @@ def install(cfg, release, cache, prefix, installer, source=None):
         prefix = prefix.resolve()
         env["WINEPREFIX"] = str(prefix)
         stack.enter_context(lock(prefix / ".swv3-fex.lock"))
+        mappings = stack.enter_context(ExitStack())
+        # Stop any surviving child processes before removing their drive mappings.
         stack.callback(session.stop)
         tell(stage="prefix")
         if not (prefix / "system.reg").is_file():
@@ -462,18 +484,17 @@ def install(cfg, release, cache, prefix, installer, source=None):
             del env["WINEDLLOVERRIDES"]
         session.import_registry(NEW_PREFIX)
         drives = prefix / "dosdevices"
-        for letter, folder in (("z:", None), ("h:", Path.home())):
-            (drives / letter).unlink(missing_ok=True)
-            if folder:
-                (drives / letter).symlink_to(folder, target_is_directory=True)
-        drive = stack.enter_context(installer_drive(drives, installer.parent))
+        if os.path.lexists(drives / "h::"):
+            raise Problem("failed", "The H: drive is assigned to a device")
+        mappings.enter_context(temporarily_unmap(drives / "z:"))
+        mappings.enter_context(mapped_drive(prefix, "h", Path.home()))
+        drive = mappings.enter_context(installer_drive(drives, installer.parent))
         before = installed(prefix)
         tell(stage="installer")
         guest = drive + "\\" + installer.name
         command = (guest,) if installer.suffix.lower() == ".exe" else ("msiexec", "/i", guest)
         result = run(*command, cwd=installer.parent).returncode
         session.wait()  # the installer goes on in processes of its own
-        (drives / "h:").unlink(missing_ok=True)  # launch.py maps the drives of a session
     programs = installed(prefix)
     tell(finished=True, prefix=str(prefix), programs=programs, status=result,
          new=[item for item in programs if item not in before])
