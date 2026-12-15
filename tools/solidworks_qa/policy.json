@@ -89,6 +89,13 @@
       ],
       "required": true
     },
+    "gdi-desktop-blit": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [],
+      "required": false
+    },
     "propertymanager-ui": {
       "platforms": [
         "mac",
@@ -185,6 +192,12 @@
     "ui.undo-redo": {
       "checks": [],
       "limits": "Dedicated undo/redo sequence pending"
+    },
+    "graphics.desktop-bitblt": {
+      "checks": [
+        "gdi-desktop-blit"
+      ],
+      "limits": "Desktop SRCCOPY return value and destination pixel on an active display"
     },
     "graphics.nurbs": {
       "checks": [
