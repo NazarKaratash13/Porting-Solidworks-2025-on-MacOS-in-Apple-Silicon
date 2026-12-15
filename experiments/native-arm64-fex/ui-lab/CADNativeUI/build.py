@@ -52,7 +52,7 @@ def extract_driver(archive, target):
                 shutil.copyfileobj(original, copy)
 
 
-def compile_driver(source, tools, stock, output, provenance=False):
+def compile_driver(source, tools, stock, output, provenance=False, desktop_blit=False):
     configured = tools / "arm64x-relative"
     headers = tools.parents[1] / "runtime/metalsharp-wine-11.0-arm64/include/wine/windows"
     commands = json.loads((configured / "compile_commands.json").read_text())
@@ -99,6 +99,11 @@ def compile_driver(source, tools, stock, output, provenance=False):
         trace_patch = patch.with_name("surface-provenance.patch")
         sp.run(["git", "apply", "--check", trace_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", trace_patch], cwd=source, check=True)
+
+    if desktop_blit:
+        blit_patch = patch.with_name("winemac-desktop-blit.patch")
+        sp.run(["git", "apply", "--check", blit_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", blit_patch], cwd=source, check=True)
 
     def build_object(name):
         candidates = [ext for ext in (".m", ".c") if (source / DRIVER / (name + ext)).is_file()]
@@ -195,6 +200,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stock-test", action="store_true", help="Use the stock driver to test the tree layout")
     mode.add_argument("--provenance", action="store_true", help="Add opt-in GDI, IOSurface and input checkpoints")
+    mode.add_argument("--desktop-blit-experiment", action="store_true",
+                      help="Build the isolated, unqualified desktop readback experiment")
     args = parser.parse_args()
     local = args.lab.resolve(strict=True) / ".local"
     stock = local / SIGNED
@@ -213,7 +220,7 @@ def main():
             source = staging / "source"
             extract_driver(tools / "wine-source.tar.gz", source)
             candidate = staging / "winemac.so"
-            compile_driver(source, tools, stock, candidate, args.provenance)
+            compile_driver(source, tools, stock, candidate, args.provenance, args.desktop_blit_experiment)
         wine_tree(stock, staging / name / "Contents", "winemac.so", candidate)
         (staging / name).rename(target)
     if not args.stock_test:
@@ -226,6 +233,7 @@ def main():
             "wine_revision": REV, "stock_winemac_sha256": STOCK_DRIVER, "winemac_sha256": built,
             "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, winemac.so rebuilt",
             "entry": f"{name}/Contents/MacOS/wine",
+            **({"experiment": "winemac-desktop-blit"} if args.desktop_blit_experiment else {}),
         }, indent=2) + "\n")
     print(target)
 

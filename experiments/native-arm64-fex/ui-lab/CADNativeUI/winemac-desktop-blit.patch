@@ -1,0 +1,106 @@
+--- a/dlls/winemac.drv/gdi.c
++++ b/dlls/winemac.drv/gdi.c
+@@ -24,6 +24,9 @@
+ #endif
+ 
+ #include "config.h"
++#include <dlfcn.h>
++#include <limits.h>
++#include <stdint.h>
+ #include "macdrv.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(macdrv);
+@@ -218,12 +221,93 @@
+ }
+ 
+ 
++/* Experimental desktop readback. The normal window-surface DIB path
++ * remains first in the driver chain. This capture stays in memory. */
++static CGImageRef (*desktop_image)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
++static pthread_once_t desktop_image_once = PTHREAD_ONCE_INIT;
++
++static void init_desktop_image(void)
++{
++    desktop_image = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
++}
++
++static void free_desktop_bits(struct gdi_image_bits *bits)
++{
++    free(bits->ptr);
++}
++
++static DWORD macdrv_GetDesktopImage(PHYSDEV dev, BITMAPINFO *info,
++                                   struct gdi_image_bits *bits, struct bitblt_coords *src)
++{
++    RECT rect;
++    int64_t width, height, x, y;
++    size_t stride, size;
++    CGImageRef image;
++    CGColorSpaceRef colors;
++    CGContextRef context;
++    void *pixels;
++
++    if (!bits || !src || NtUserWindowFromDC(dev->hdc) != NtUserGetDesktopWindow())
++    {
++        dev = GET_NEXT_PHYSDEV(dev, pGetImage);
++        return dev->funcs->pGetImage(dev, info, bits, src);
++    }
++
++    rect = src->visrect;
++    width = (int64_t)rect.right - rect.left;
++    height = (int64_t)rect.bottom - rect.top;
++    x = (int64_t)src->x - rect.left;
++    y = (int64_t)src->y - rect.top;
++    if (width <= 0 || height <= 0 || width > INT_MAX / 4 || height > INT_MAX ||
++        x < INT_MIN || x > INT_MAX || y < INT_MIN || y > INT_MAX)
++        return ERROR_INVALID_PARAMETER;
++    stride = width * 4;
++    if (height > (128 * 1024 * 1024) / stride) return ERROR_NOT_ENOUGH_MEMORY;
++    size = stride * height;
++
++    pthread_once(&desktop_image_once, init_desktop_image);
++    if (!desktop_image) return ERROR_NOT_SUPPORTED;
++    if (!CGPreflightScreenCaptureAccess()) return ERROR_ACCESS_DENIED;
++    image = desktop_image(cgrect_mac_from_win(cgrect_from_rect(rect)), kCGWindowListOptionOnScreenOnly,
++                          kCGNullWindowID, kCGWindowImageDefault);
++    if (!image) return ERROR_NOT_SUPPORTED;
++
++    pixels = calloc(1, size);
++    colors = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++    context = pixels && colors ? CGBitmapContextCreate(pixels, width, height, 8, stride, colors,
++                                                       kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little) : NULL;
++    if (context)
++    {
++        CGContextSetBlendMode(context, kCGBlendModeCopy);
++        CGContextSetInterpolationQuality(context, kCGInterpolationNone);
++        CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
++        CGContextRelease(context);
++    }
++    if (colors) CGColorSpaceRelease(colors);
++    CGImageRelease(image);
++    if (!context)
++    {
++        free(pixels);
++        return ERROR_NOT_ENOUGH_MEMORY;
++    }
++
++    info->bmiHeader = (BITMAPINFOHEADER){.biSize = sizeof(info->bmiHeader), .biWidth = width,
++        .biHeight = -height, .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB, .biSizeImage = size};
++    *bits = (struct gdi_image_bits){.ptr = pixels, .is_copy = TRUE, .free = free_desktop_bits};
++    src->x = x;
++    src->y = y;
++    SetRect(&src->visrect, 0, 0, width, height);
++    TRACE("desktop readback %s (%lld x %lld)\n", wine_dbgstr_rect(&rect), (long long)width, (long long)height);
++    return ERROR_SUCCESS;
++}
++
+ static const struct user_driver_funcs macdrv_funcs =
+ {
+     .dc_funcs.pCreateCompatibleDC = macdrv_CreateCompatibleDC,
+     .dc_funcs.pCreateDC = macdrv_CreateDC,
+     .dc_funcs.pDeleteDC = macdrv_DeleteDC,
+     .dc_funcs.pGetDeviceCaps = macdrv_GetDeviceCaps,
++    .dc_funcs.pGetImage = macdrv_GetDesktopImage,
+     .dc_funcs.pGetDeviceGammaRamp = macdrv_GetDeviceGammaRamp,
+     .dc_funcs.pSetDeviceGammaRamp = macdrv_SetDeviceGammaRamp,
+     .dc_funcs.priority = GDI_PRIORITY_GRAPHICS_DRV,
