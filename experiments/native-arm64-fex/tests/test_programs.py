@@ -228,6 +228,46 @@ class InstallerDriveTests(unittest.TestCase):
         self.assertEqual((drives / "h:").resolve(), self.root)
         self.assertEqual(os.readlink(drives / "z:"), "/")
 
+    def test_nonzero_installer_status_is_not_reported_as_finished(self):
+        for index, (suffix, status) in enumerate((("exe", 67), ("msi", 194), ("exe", -9))):
+            prefix = self.root / f"prefix-{index}"
+            drives = prefix / "dosdevices"
+            drives.mkdir(parents=True)
+            (prefix / "system.reg").touch()
+            (drives / "z:").symlink_to("/")
+            installer = self.media / f"setup-{index}.{suffix}"
+            installer.touch()
+            events = []
+
+            class FakeWine:
+                def __init__(self, _cfg, _release, _cache, prefix):
+                    self.env = {"WINEPREFIX": str(prefix)}
+
+                def import_registry(self, _lines):
+                    pass
+
+                def run(self, *args, **options):
+                    return SimpleNamespace(returncode=status)
+
+                def wait(self, _timeout=None):
+                    events.append("wait")
+
+                def stop(self):
+                    events.append("stop")
+
+            output = io.StringIO()
+            with self.subTest(suffix=suffix, status=status), patch.object(programs, "Wine", FakeWine), \
+                 patch.object(programs, "installed", return_value=[]) as scan, \
+                 patch.object(programs.Path, "home", return_value=self.root), contextlib.redirect_stdout(output), \
+                 self.assertRaises(programs.Problem) as failure:
+                programs.install({}, self.root, self.root, prefix, installer)
+            self.assertIn(str(status), failure.exception.detail)
+            self.assertEqual(events, ["wait", "stop"])
+            self.assertEqual(scan.call_count, 1)
+            self.assertNotIn('"finished": true', output.getvalue())
+            self.assertFalse(os.path.lexists(drives / "d:"))
+            self.assertEqual(os.readlink(drives / "z:"), "/")
+
     def test_failed_server_stop_preserves_mappings_for_running_processes(self):
         installer = self.media / "setup.exe"
         installer.touch()

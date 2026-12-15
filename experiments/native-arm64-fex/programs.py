@@ -519,6 +519,9 @@ def install(cfg, release, cache, prefix, installer, source=None):
         command = (guest,) if installer.suffix.lower() == ".exe" else ("msiexec", "/i", guest)
         result = run(*command, cwd=installer.parent).returncode
         session.wait()  # the installer goes on in processes of its own
+        if result:
+            raise Problem("failed", f"Installer process returned status {result}; installation is unverified. "
+                          "Windows exit codes may be truncated; inspect the installer log before retrying.")
     programs = installed(prefix)
     tell(finished=True, prefix=str(prefix), programs=programs, status=result,
          new=[item for item in programs if item not in before])
