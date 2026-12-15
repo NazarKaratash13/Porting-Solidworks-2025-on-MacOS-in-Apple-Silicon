@@ -60,6 +60,9 @@ def run(args, policy):
              "launcher": lambda folder: command(["bash", FEX / "launcher/test-launcher.sh"], folder, "launcher",
                                                  180, cwd=engine.ROOT)}
     selected = args.only or engine.suite(args.profile, args.changed, policy)
+    if system == "mac" and "quicklook-system" in selected:
+        fixture = args.preview_fixture or args.out.resolve() / "gear-1/gear-changed.SLDPRT"
+        cases["quicklook-system"] = lambda folder: quicklook.system(folder, fixture, args.app)
     if system == "mac" and "quicklook-controller" in selected:
         fixture = args.preview_fixture or args.out.resolve() / "gear-1/gear-changed.SLDPRT"
         cases["quicklook-controller"] = lambda folder: quicklook.run(folder, fixture)

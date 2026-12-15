@@ -89,6 +89,13 @@
       ],
       "required": true
     },
+    "quicklook-system": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [],
+      "required": false
+    },
     "quicklook-controller": {
       "platforms": [
         "mac"
@@ -208,6 +215,12 @@
         "gdi-desktop-blit"
       ],
       "limits": "Desktop SRCCOPY return value and destination pixel on an active display"
+    },
+    "ui.quicklook-system": {
+      "checks": [
+        "quicklook-system"
+      ],
+      "limits": "Registered provider on the active desktop. Requires accessibility and screen capture permissions; includes model view changes."
     },
     "ui.quicklook-controller": {
       "checks": [
