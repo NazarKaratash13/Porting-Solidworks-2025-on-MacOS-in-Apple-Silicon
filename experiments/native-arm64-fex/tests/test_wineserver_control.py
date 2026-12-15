@@ -13,6 +13,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools.solidworks_qa.wine_server_fence import FenceUnavailable, server_fence
+
 
 REQUIRED = ("SERVER_QA_BINARY", "SERVER_QA_TMPDIR")
 
@@ -73,3 +76,76 @@ class WineServerControlTests(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=5)
+
+    def test_server_cannot_start_while_prefix_lock_is_held(self):
+        self.assertEqual(self.command("-k"), 1)
+        with server_fence(self.prefix):
+            # The candidate is the server process only; no guest code runs.
+            self.assertEqual(self.command("-f", "-p", timeout=10), 2)
+
+        with (self.root / "server-after-unlock.log").open("wb") as log:
+            child = subprocess.Popen([self.server, "-f", "-p"], env=self.env, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                time.sleep(0.5)
+                self.assertIsNone(child.poll(), "native server did not start after unlock")
+                self.assertEqual(self.command("-k"), 0)
+                self.assertEqual(self.command("-w"), 0)
+                self.assertEqual(child.wait(timeout=10), 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+
+    def test_running_server_refuses_the_fence(self):
+        with (self.root / "server-busy.log").open("wb") as log:
+            child = subprocess.Popen([self.server, "-f", "-p"], env=self.env, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                time.sleep(0.5)
+                self.assertIsNone(child.poll(), "native server did not start")
+                with self.assertRaises(FenceUnavailable):
+                    with server_fence(self.prefix):
+                        self.fail("must not acquire a live server's lock")
+                self.assertIsNone(child.poll())
+                self.assertEqual(self.command("-k"), 0)
+                self.assertEqual(child.wait(timeout=10), 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+
+    def test_closing_another_descriptor_can_release_process_lock(self):
+        self.assertEqual(self.command("-k"), 1)
+        st = self.prefix.stat()
+        lock = Path(f"/tmp/.wine-{os.getuid()}/server-{st.st_dev:x}-{st.st_ino:x}/lock")
+        with (self.root / "server-after-close.log").open("wb") as log:
+            child = None
+            try:
+                with server_fence(self.prefix):
+                    # POSIX record locks belong to the process, and closing an
+                    # unrelated descriptor for the same inode releases them.
+                    fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW)
+                    os.close(fd)
+                    child = subprocess.Popen([self.server, "-f", "-p"], env=self.env,
+                                             stdout=log, stderr=subprocess.STDOUT)
+                    time.sleep(0.5)
+                    self.assertIsNone(child.poll(), "server did not start after lock was lost")
+                # Do not signal through wineserver -k while a fence might still be held.
+                self.assertEqual(self.command("-k"), 0)
+                self.assertEqual(child.wait(timeout=10), 0)
+            finally:
+                if child is not None and child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+
+    def test_fence_refuses_a_replaced_lock_file(self):
+        self.assertEqual(self.command("-k"), 1)
+        st = self.prefix.stat()
+        lock = Path(f"/tmp/.wine-{os.getuid()}/server-{st.st_dev:x}-{st.st_ino:x}/lock")
+        target = self.root / "must-not-be-opened"
+        target.write_text("intact")
+        lock.unlink()
+        lock.symlink_to(target)
+        with self.assertRaises(FenceUnavailable):
+            with server_fence(self.prefix):
+                self.fail("must not follow a lock-file symlink")
+        self.assertEqual(target.read_text(), "intact")
