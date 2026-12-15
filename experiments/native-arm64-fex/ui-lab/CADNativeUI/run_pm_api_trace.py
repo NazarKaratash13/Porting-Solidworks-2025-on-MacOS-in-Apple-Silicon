@@ -74,7 +74,7 @@ def build_launcher(engine, temp, graphics, trace, wine_debug=TRACE):
         instrumentation += "\n                process_env['SWV3_WMGL_DIAGNOSTICS'] = '1'"
     path = temp / "qa-diagnostic-launch.py"
     path.write_text(raw.replace(anchor, anchor + instrumentation))
-    return [sys.executable, path, "--graphics", graphics, "--sw-language", "english"]
+    return [sys.executable, "-B", path, "--graphics", graphics, "--sw-language", "english"]
 
 
 def features(model):

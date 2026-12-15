@@ -176,7 +176,7 @@ class Mac:
             work.mkdir()
             shutil.copyfile(self.bridge, work / "SwBridge.exe")
             with (folder / "launcher.log").open("wb") as log:
-                with sp.Popen([sys.executable, self.engine / "launch.py", "--config", config,
+                with sp.Popen([sys.executable, "-B", self.engine / "launch.py", "--config", config,
                                "--graphics", "maximum", "--sw-language", "english"], stdout=log,
                               stderr=sp.STDOUT, env=env, cwd=prefix.parent) as launcher:
                     try:
