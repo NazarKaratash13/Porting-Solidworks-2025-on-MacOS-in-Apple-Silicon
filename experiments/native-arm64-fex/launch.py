@@ -543,12 +543,15 @@ def realview_profile(reg, overlay, env):
         yield
         return
     key = ROOT_KEY + rf"\Gl2Shaders\Other\{renderer}"
-    if reg.run("query", key, "/v", "Workarounds", missing=True) is not None:
-        yield
-        return
-    # Match the working shader profile for Apple GPUs under CADMetalGL (issue #4).
-    with temporary_registry_value(reg, key, "Workarounds", "REG_DWORD", "0x32408"):
-        print(f"RealView profile for {renderer}", flush=True)
+    with ExitStack() as profile:
+        # A fresh prefix needs the vendor profile as well. Normally graphics_profile has
+        # already supplied it, after SOLIDWORKS recorded this adapter on an earlier run.
+        if reg.run("query", VENDOR, "/v", "Workarounds", missing=True) is None:
+            profile.enter_context(temporary_registry_value(reg, VENDOR, "Workarounds", "REG_DWORD", "0x0"))
+        if reg.run("query", key, "/v", "Workarounds", missing=True) is None:
+            # Match the working shader profile for CADMetalGL (issue #4).
+            profile.enter_context(temporary_registry_value(reg, key, "Workarounds", "REG_DWORD", "0x32408"))
+            print(f"RealView profile for {renderer}", flush=True)
         yield
 
 
