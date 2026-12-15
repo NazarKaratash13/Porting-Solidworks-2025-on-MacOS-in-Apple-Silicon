@@ -688,7 +688,18 @@ def main():
     return 0
 
 
+termination_requested = False
+
+
+def terminate_once(_signum, _frame):
+    """Cancel once; repeated UI termination must not interrupt cleanup."""
+    global termination_requested
+    if not termination_requested:
+        termination_requested = True
+        raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
     os.umask(0o077)
-    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    signal.signal(signal.SIGTERM, terminate_once)
     raise SystemExit(main())
