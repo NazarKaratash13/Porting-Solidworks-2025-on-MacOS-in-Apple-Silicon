@@ -34,6 +34,24 @@ def ui_case(reference, candidate, folder):
     return result
 
 
+def gdi_blit_case(adapter, executable, folder):
+    from tools.api_compat import probe
+
+    output = folder / "contract"
+    probe.run(executable, adapter.runtime, adapter.engine, output, adapter.seed, ("gdi",))
+    with (output / "gdi.log").open(encoding="utf-8", errors="replace") as log:
+        rows = [json.loads(line[8:]) for line in log if line.startswith("QA_JSON ")]
+    results = [row for row in rows if row.get("kind") == "contract" and row.get("api") == "gdi32.dll!BitBlt"]
+    expected = {"window-dc-to-same-window", "desktop-dc-to-window"}
+    if len(results) != len(expected) or {row["test"] for row in results} != expected:
+        raise ValueError("BitBlt fixture did not produce both contract results")
+    engine.write(folder / "contract-results.json", {"observations": results})
+    for result in results:
+        engine.require(result["passed"] is True, "graphics.bitblt." + result["test"],
+                       f'{result["test"]} returned {result["retval"]}, matching pixel {result["output_changed"]}')
+    return {"observations": results}
+
+
 def run(args, policy):
     system = "windows" if platform.system() == "Windows" else "mac" if platform.system() == "Darwin" else "portable"
     cases = {"oracle": property_checks, "sanitizers": sanitizers.run,
@@ -42,6 +60,8 @@ def run(args, policy):
              "launcher": lambda folder: command(["bash", FEX / "launcher/test-launcher.sh"], folder, "launcher",
                                                  180, cwd=engine.ROOT)}
     selected = args.only or engine.suite(args.profile, args.changed, policy)
+    if "gdi-desktop-blit" in selected and not (system == "mac" and args.lab and args.gdi_probe):
+        raise ValueError("Desktop BitBlt QA needs an Apple Silicon lab and --gdi-probe")
     if "propertymanager-ui" in selected:
         if not (args.ui_reference and args.ui_candidate):
             raise ValueError("PropertyManager UI comparison needs --ui-reference and --ui-candidate")
@@ -60,12 +80,15 @@ def run(args, policy):
         raise ValueError("Release QA needs Apple Silicon, --lab, --runtime, --zip and --dmg")
     with ExitStack() as stack:
         identity = {}
-        if system == "mac" and args.lab and {"gear", "glu"}.intersection(selected):
+        if system == "mac" and args.lab and {"gear", "glu", "gdi-desktop-blit"}.intersection(selected):
             if args.runtime is None:
                 raise ValueError("--runtime is required for the Mac laboratory")
             adapter = Mac(args.lab, args.slot, args.runtime, args.app, [args.zip, args.dmg] if args.zip else [])
             identity = stack.enter_context(adapter.package())
             cases.update(gear=lambda folder: adapter.gear(folder, extended=args.profile == "nightly"), glu=adapter.glu)
+            if "gdi-desktop-blit" in selected:
+                fixture = args.gdi_probe.resolve(strict=True)
+                cases["gdi-desktop-blit"] = lambda folder: gdi_blit_case(adapter, fixture, folder)
         if system == "windows" and args.windows_bridge:
             if not args.windows_disposable:
                 raise ValueError("Use a disposable Windows desktop with an empty CAD session")
@@ -170,6 +193,7 @@ def main():
     run_parser.add_argument("--windows-bridge", type=Path)
     run_parser.add_argument("--windows-template", type=Path, default=Path(TEMPLATE))
     run_parser.add_argument("--windows-disposable", action="store_true")
+    run_parser.add_argument("--gdi-probe", type=Path, help="Compiled x64 Win32 contract fixture for desktop BitBlt QA")
     run_parser.add_argument("--ui-reference", type=Path)
     run_parser.add_argument("--ui-candidate", type=Path)
     inventory = sub.add_parser("inventory", help="Discover tested and unexplored Win32 controls in captured states")
