@@ -82,16 +82,16 @@ class LauncherRuntimeTests(unittest.TestCase):
             call("delete", key, "/v", "Workarounds", "/f", missing=True),
         ])
 
-    def test_realview_profile_uses_the_driver_name_on_a_new_prefix(self):
+    def test_realview_profile_uses_an_unfamiliar_driver_name_on_a_new_prefix(self):
         registry = FakeRegistry(None)
         reg = Mock(wraps=registry)
         library = Mock()
-        library.wmgl_renderer_string.return_value = b"M4 (WineMetalGL)"
+        library.wmgl_renderer_string.return_value = "A99 Édition (WineMetalGL)".encode()
         with patch("launch.CDLL", return_value=library) as load:
             with realview_profile(reg, Path("overlay"), {}):
                 self.assertEqual(registry.data, ("REG_DWORD", "0x32408"))
         load.assert_called_once_with("overlay/aarch64-unix/libcadmetalgl.dylib")
-        reg.entry.assert_any_call(r"HKCU\Software\SolidWorks\AllowList\Gl2Shaders\Other\M4 (WineMetalGL)",
+        reg.entry.assert_any_call(r"HKCU\Software\SolidWorks\AllowList\Gl2Shaders\Other\A99 Édition (WineMetalGL)",
                                   "Workarounds")
         self.assertIsNone(registry.data)
 
@@ -105,8 +105,9 @@ class LauncherRuntimeTests(unittest.TestCase):
         reg.run.assert_called_once_with("query", key, "/v", "Workarounds", missing=True)
         reg.entry.assert_not_called()
 
-    def test_realview_profile_skips_unknown_or_unavailable_renderers(self):
-        for env in ({}, {"WINEMETALGL_RENDERER": "AMD Radeon (WineMetalGL)"},
+    def test_realview_profile_skips_invalid_or_unavailable_renderers(self):
+        for env in ({}, {"WINEMETALGL_RENDERER": r"invalid\renderer (WineMetalGL)"},
+                    {"WINEMETALGL_RENDERER": "invalid\nrenderer"}, {"WINEMETALGL_RENDERER": " "},
                     {"WINEMETALGL_RENDERER": "M4 (WineMetalGL)", "WINEMETALGL_VENDOR": "AMD"},
                     {"WINEMETALGL_RENDERER": "M4 (WineMetalGL)", "WINEMETALGL_DEV_MAX_VERSION": "4.6"}):
             with self.subTest(env=env), patch("launch.CDLL", side_effect=OSError):

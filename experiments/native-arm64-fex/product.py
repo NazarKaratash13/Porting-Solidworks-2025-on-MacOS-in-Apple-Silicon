@@ -3,7 +3,6 @@
 Everything that differs between the versions is here; launch.py and the launcher take it from the
 configuration ("year", "program"), which programs.py fills in from the installed SLDWORKS.exe."""
 from pathlib import Path, PurePosixPath
-import re
 
 YEARS = range(2019, 2028)
 TESTED = 2025
@@ -32,8 +31,3 @@ class Product:
     def guest(self):
         """The Windows path of the program."""
         return "C:\\" + "\\".join(PurePosixPath(self.program).parts[1:])
-
-
-# The device name Metal gives an Apple chip, as CADMetalGL reports it to SOLIDWORKS: "M4 (WineMetalGL)",
-# "M3 Pro (WineMetalGL)".
-RENDERER = re.compile(r"M\d+(?: (?:Pro|Max|Ultra))? \(WineMetalGL\)")

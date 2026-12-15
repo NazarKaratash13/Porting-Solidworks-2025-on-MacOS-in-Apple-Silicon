@@ -12,7 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 import programs
-from product import Product, RENDERER
+from product import Product
 
 
 def module(version):
@@ -48,12 +48,6 @@ class ProductTests(unittest.TestCase):
                     {"program": "drive_c/windows/notepad.exe"}, {"program": "/Applications/SLDWORKS.exe"}):
             with self.subTest(cfg=cfg), self.assertRaises(RuntimeError):
                 Product(cfg)
-
-    def test_every_apple_chip_is_a_known_adapter(self):
-        for name in ("M1", "M2 Pro", "M3 Max", "M4", "M5 Ultra"):
-            self.assertTrue(RENDERER.fullmatch(f"{name} (WineMetalGL)"))
-        for name in ("", "Intel", "M4", "AMD Radeon (WineMetalGL)"):
-            self.assertIsNone(RENDERER.fullmatch(name))
 
 
 class ProgramTests(unittest.TestCase):

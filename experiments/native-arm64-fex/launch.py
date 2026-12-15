@@ -18,7 +18,7 @@ import threading
 import time
 
 from launcher_runtime import temporary_registry_value
-from product import Product, RENDERER
+from product import Product
 
 
 ROOT_KEY = r"HKCU\Software\SolidWorks\AllowList"
@@ -179,12 +179,12 @@ class Registry:
 def graphics_profile(reg, drive, optional=False):
     """Workarounds=0 for the WineMetalGL adapter SOLIDWORKS recorded in this prefix.
 
-    SOLIDWORKS records the adapter when it first draws. Until then, and for an adapter that is not an
-    Apple chip through WineMetalGL, an `optional` profile is left out: the session starts without it."""
+    SOLIDWORKS records the adapter when it first draws. When the prefix has no WineMetalGL
+    adapter recorded yet, an optional profile is left out and the session still starts."""
     vendor, renderer = (reg.value(CURRENT, name, missing=True) for name in ("Vendor", "Renderer"))
-    if vendor != VENDOR_NAME or not RENDERER.fullmatch(renderer or ""):
+    if vendor != VENDOR_NAME or not (renderer or "").endswith(f" ({VENDOR_NAME})"):
         if not optional:
-            raise RuntimeError("The prefix has not observed a WineMetalGL adapter of an Apple chip; no profile changed")
+            raise RuntimeError("The prefix has not observed a WineMetalGL adapter; no profile changed")
         print(f"No graphics profile: SOLIDWORKS recorded the adapter {renderer or 'nowhere yet'}", flush=True)
         yield
         return
@@ -526,7 +526,7 @@ def metal_renderer(overlay, env):
     try:
         renderer_string = CDLL(str(overlay / "aarch64-unix/libcadmetalgl.dylib")).wmgl_renderer_string
         renderer_string.restype = c_char_p
-        return (renderer_string() or b"").decode("ascii")
+        return (renderer_string() or b"").decode("utf-8")
     except (OSError, AttributeError, UnicodeDecodeError):
         return ""
 
@@ -538,7 +538,8 @@ def realview_profile(reg, overlay, env):
         yield
         return
     renderer = metal_renderer(overlay, env)
-    if not RENDERER.fullmatch(renderer):
+    # Use the driver name verbatim. It must fit in one registry key component.
+    if not renderer.strip() or not renderer.isprintable() or "\\" in renderer:
         yield
         return
     key = ROOT_KEY + rf"\Gl2Shaders\Other\{renderer}"
