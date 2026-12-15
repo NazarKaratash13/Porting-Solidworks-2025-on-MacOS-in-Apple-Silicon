@@ -17,7 +17,7 @@ Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed
 - **Finder panels for every save,** in every interface language. Menu bar commands have their SOLIDWORKS icons.
 - **SOLIDWORKS starts about a minute sooner.**
 
-[v0.7.1](docs/RELEASE-v0.7.1.md): signed updates that keep your settings and can go back. [v0.7.2](docs/RELEASE-v0.7.2.md): Equation Driven Curves work; the engine brings a `glu32` with a NURBS renderer. [v0.7.3](docs/RELEASE-v0.7.3.md): opening an assembly no longer stops SOLIDWORKS with *Unhandled page fault on execute access*.
+[v0.7.1](docs/RELEASE-v0.7.1.md): signed updates that keep your settings and can go back. [v0.7.2](docs/RELEASE-v0.7.2.md): Equation Driven Curves work; the engine brings a `glu32` with a NURBS renderer. [v0.7.3](docs/RELEASE-v0.7.3.md): fixes FEX executable-page tracking and a Wine window drawing deadlock that could interrupt assembly loading.
 
 Between v0.6.0 and v0.6.4: [launcher updates and activity](docs/RELEASE-v0.6.1.md), [less memory](docs/RELEASE-v0.6.2.md), [faster zoom](docs/RELEASE-v0.6.3.md), [shaded views twice as fast](docs/RELEASE-v0.6.4.md).
 

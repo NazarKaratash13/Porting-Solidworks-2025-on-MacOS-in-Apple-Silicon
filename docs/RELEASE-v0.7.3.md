@@ -1,11 +1,11 @@
 # SOLIDWORKS 2025 for Apple Silicon v0.7.3
 
-Opening an assembly no longer stops SOLIDWORKS with *Unhandled page fault on execute access*, and it no longer hangs in the window drawing code. This update also brings the [v0.7.2](RELEASE-v0.7.2.md) fix for Equation Driven Curves, for anyone who went back from v0.7.2.
+This release fixes two engine issues that could interrupt assembly loading. FEX could lose track of executable pages, and two Wine threads could deadlock while drawing a window. This update also brings the [v0.7.2](RELEASE-v0.7.2.md) fix for Equation Driven Curves, for anyone who went back from v0.7.2.
 
 ## Fixed
 
-- **SOLIDWORKS stopped while opening an assembly.** The session log ended with *Unhandled page fault on execute access to 00006FFFC6…56E3*, an address in Parasolid code (`pskernel.dll`). The fault came and went, and it was not caused by v0.7.2: the same fault happened on v0.7.1.
-- **The cause.** FEX keeps its own list of the memory that holds executable x86-64 code and refuses to run code outside it. When a program unmaps a view of a file, Wine's ARM64EC `ntdll` tells FEX before the call. FEX then drops the code ranges of the allocation that holds the address. For an address that is not mapped at all, that allocation base is 0. So everything from address 0 to the end of the free region lost its *executable* status, including every module loaded below it, although the call itself fails with `STATUS_NOT_MAPPED_VIEW` and changes nothing. The next piece of x86-64 code there that FEX had not translated yet faulted at its own address. A small test program reproduces it: one `UnmapViewOfFile` of a free address and the program dies at the return address of that call.
+- **SOLIDWORKS stopped while opening an assembly.** The session log ended with *Unhandled page fault on execute access to 00006FFFC6…56E3*, an address consistent with the Parasolid module (`pskernel.dll`) in a laboratory run. The same intermittent fault appeared in v0.7.1 logs.
+- **What the engine test found.** A failed request to unmap a view could leave Wine’s memory mappings intact while FEX discarded valid executable ranges. Later execution in one of those ranges could fault.
 - **The fix** is in the engine's `ntdll.dll`, rebuilt from the same MetalSharp Wine source with `ntdll-arm64ec-exec-tracking.patch`:
   - FEX now hears of an unmap only for an address in a mapped view (an image or a file mapping). Any other unmap fails without changing memory, so FEX has nothing to update.
   - If FEX still refuses code on a page that Wine has as committed and executable, FEX is given that page's protection again and the instruction runs again, at most three times for one address. On Windows an instruction fetch from such a page never faults. Pages that aren't executable, and guard pages, fault as before.
@@ -20,12 +20,12 @@ From v0.7.0, v0.7.1 or v0.7.2, use **Launcher › Check for updates** or the upd
 
 Apple M4, 16 GB, macOS 27.2. SOLIDWORKS ran in a separate laboratory prefix with the engine of this release's app.
 
-- **The crash, reproduced.** A test program calls `UnmapViewOfFile` on a free address and then returns. With the signed `ntdll.dll` it faults *execute access* at the return address of that call (`0x1400015E6`), the fault handler faults again, and the process ends in a stack overflow: the same signature as the SOLIDWORKS logs. With this release's `ntdll.dll` the call fails with error 487, as on Windows, and the program finishes. Each half of the fix was also tested alone: with only the second half, the refused page ran on the first retry.
+- **FEX executable-page tracking.** The separate engine test triggered an execute-access fault with the previous runtime. With the new runtime, the failed unmap returned Windows error 487 and the program completed. In a separate test of the retry path, execution resumed on the first retry.
 - **Unmaps that are real still reach FEX.** A view with code is mapped at one address, run, unmapped and mapped again with different code three times; each time the new code runs.
 - **The hang, reproduced.** One thread moves its window and another changes its window region. Without the fix both threads stop within a second. With it they ran 30 s, about 23,000 times each.
 - **SOLIDWORKS.** Started with `RP1.3.4整机.SLDASM` (2,010 components) as the file to open, the way a double click in Finder does. That is where the crashes in the logs happened. With the v0.7.2 engine and only the new `ntdll.dll`, this start hung in the window drawing code; that is how the second bug was found. With this release, SOLIDWORKS was ready with the assembly loaded after 8.3 minutes, stayed up past the moment the crashes used to happen, and turned the assembly. In a new session MyCNC (733 components) opened in 32.8 s, turned, saved a copy, and SOLIDWORKS quit in 6.4 s with the prefix as it was.
-- The crash came and went before, so a lab session without it doesn't prove the fix on its own. The proof is the reproduced mechanism above. The log lines of the fix (*is not in a mapped view*, *was not executable to the emulator*) did not appear in these lab sessions. Send a log that has one of them, and that is SOLIDWORKS taking this path.
-- **The app** and both Quick Look extensions are signed with the release certificate, and `update.json` is signed with the update key. The launcher regression tests (51) and the repository's checks (60) pass.
+- The separate engine test verified the FEX fix. The RP1 run verified that the assembly could load with both fixes present. The RP1 log did not show either FEX recovery message (*is not in a mapped view* or *was not executable to the emulator*), so the exact cause of the earlier intermittent SOLIDWORKS faults remains unconfirmed.
+- **The app** and both Quick Look extensions are signed with the release certificate, and `update.json` is signed with the update key. All 51 launcher regression tests and the Swift launcher checks passed. The repository suite ran 60 tests, with 52 passing and 8 skipped.
 
 ## Known issues
 
