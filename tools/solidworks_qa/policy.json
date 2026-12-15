@@ -1,0 +1,202 @@
+{
+  "checks": {
+    "oracle": {
+      "platforms": [
+        "mac",
+        "windows",
+        "portable"
+      ],
+      "profiles": [
+        "quick",
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "always": true,
+      "required": true
+    },
+    "portable": {
+      "platforms": [
+        "mac",
+        "portable"
+      ],
+      "profiles": [
+        "quick",
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "paths": [
+        "tools/",
+        "recompiler/",
+        "experiments/",
+        ".github/"
+      ],
+      "required": true
+    },
+    "launcher": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [
+        "quick",
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "paths": [
+        "experiments/native-arm64-fex/",
+        ".github/"
+      ],
+      "required": true
+    },
+    "glu": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "required": true
+    },
+    "gear": {
+      "platforms": [
+        "mac",
+        "windows"
+      ],
+      "profiles": [
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "repeat": {
+        "release": 3,
+        "nightly": 5
+      },
+      "required": true,
+      "max_regression": 0.2
+    },
+    "sanitizers": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "required": true
+    }
+  },
+  "features": {
+    "gear.global-variables-and-equations": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "document",
+          "parameter-rebuild",
+          "changed-geometry"
+        ]
+      }
+    },
+    "gear.construction-circles-and-splines": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "sketch"
+        ]
+      }
+    },
+    "gear.rotation-and-mirror": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "sketch"
+        ]
+      }
+    },
+    "gear.extrude-cut-and-pattern": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "features",
+          "geometry"
+        ]
+      }
+    },
+    "gear.save-reopen-rebuild": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "initial-save-open",
+          "original-reopened",
+          "parameter-rebuild",
+          "changed-save-open",
+          "changed-reopened"
+        ]
+      }
+    },
+    "gear.visual-redraw": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "ui"
+        ]
+      }
+    },
+    "ui.command-inventory": {
+      "checks": [
+        "gear"
+      ],
+      "limits": "Win32-visible controls in the sampled states",
+      "stages": {
+        "gear": [
+          "ui"
+        ]
+      }
+    },
+    "ui.dpi-and-document-switch": {
+      "checks": [],
+      "limits": "Dedicated user interface scenario pending"
+    },
+    "ui.undo-redo": {
+      "checks": [],
+      "limits": "Dedicated undo/redo sequence pending"
+    },
+    "graphics.nurbs": {
+      "checks": [
+        "glu"
+      ]
+    },
+    "native.memory-mapping": {
+      "checks": [
+        "sanitizers"
+      ],
+      "limits": "Native recompiler fixture; Wine and CAD are excluded"
+    },
+    "gear.circular-sketch-pattern": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "sketch-pattern"
+        ]
+      }
+    }
+  }
+}
