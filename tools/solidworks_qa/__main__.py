@@ -71,6 +71,15 @@ def run(args, policy):
                 raise ValueError("Use a disposable Windows desktop with an empty CAD session")
             identity = {"bridge": engine.sha(args.windows_bridge), "template": engine.sha(args.windows_template)}
             cases["gear"] = windows_case(args.windows_bridge, args.windows_template)
+        if "propertymanager-ui" in selected:
+            capture = engine.load(args.ui_candidate)
+            build = capture.get("build") or {}
+            overlay = build.get("overlay")
+            if identity.get("overlay_manifest") and identity["overlay_manifest"] != overlay:
+                raise ValueError("The live UI evidence and the QA package have different overlay hashes")
+            if not identity:
+                identity = {"package_version": build.get("package_version"), "overlay_manifest": overlay,
+                            "ui_candidate_sha256": engine.sha(args.ui_candidate)}
         report = engine.run(args.profile, system, args.out.resolve(), cases, policy, selected, identity,
                             checkout=args.candidate_checkout or engine.ROOT, attempts_override=args.attempts)
     if any(item["status"] in {"FAILED", "PARTIAL", "FLAKY"} for item in report["checks"].values()):
