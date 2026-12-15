@@ -151,10 +151,22 @@ def coverage(reports, policy):
                     stage_attempts = []
                     for attempt in report["checks"][name]["attempts"]:
                         statuses = [attempt.get("steps", {}).get(step) for step in steps]
-                        status = ("FAILED" if "FAILED" in statuses
-                                  else "PASSED" if all(item == "PASSED" for item in statuses)
-                                  else "PARTIAL" if any(statuses) else "NOT TESTED")
-                        stage_attempts.append({"status": status})
+                        overall = attempt.get("status")
+                        if "FAILED" in statuses:
+                            status = "FAILED"
+                        elif "FLAKY" in statuses:
+                            status = "FLAKY"
+                        elif overall == "PASSED" and statuses and all(item == "PASSED" for item in statuses):
+                            status = "PASSED"
+                        elif overall == "FLAKY" and any(item in ("PASSED", "PARTIAL") for item in statuses):
+                            status = "FLAKY"
+                        elif overall in {"PASSED", "FAILED", "PARTIAL"} and any(
+                                item in ("PASSED", "PARTIAL") for item in statuses):
+                            status = "PARTIAL"
+                        else:
+                            status = "NOT TESTED"
+                        stage_attempts.append({"status": status,
+                                               "signature": attempt.get("signature") if status == "FAILED" else None})
                     observed[name] = summarize(stage_attempts)
             states = set(observed.values())
             if "FAILED" in states:
@@ -264,4 +276,16 @@ def gate(report_path, baseline_path, archives, commit, policy):
                 failures.append(f"{name}: missing valid performance samples")
             elif statistics.median(new) > statistics.median(old) * (1 + rule["max_regression"]):
                 failures.append(f"{name}: rebuild time regressed beyond {rule['max_regression']:.0%}")
+    required_features = [name for name, definition in policy.get("features", {}).items()
+                         if definition.get("release_required")]
+    if required_features:
+        try:
+            features = coverage([report], policy)
+        except (KeyError, TypeError, ValueError):
+            failures.append("Cannot validate required feature coverage")
+        else:
+            for name in required_features:
+                state = features[name]["status"]
+                if state != "PASSED":
+                    failures.append(f"{name}: required feature is {state}")
     return failures

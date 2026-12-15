@@ -42,6 +42,65 @@ class PolicyTests(unittest.TestCase):
                                            "max_regression": .20}},
                        "features": {"gear": {"checks": ["gear"]}, "missing": {"checks": []}}}
 
+    def test_release_policy_exposes_unimplemented_installer_and_packaged_preview(self):
+        policy = engine.load(engine.POLICY)
+        for check in ("installer-e2e", "preview-packaged"):
+            self.assertTrue(policy["checks"][check]["required"])
+            self.assertIn(check, engine.suite("release", [], policy))
+        for feature in ("installation.solidworks-2026", "installation.independent-updates", "ui.preview-packaged"):
+            self.assertTrue(policy["features"][feature]["release_required"])
+            self.assertEqual(engine.coverage([], policy)[feature]["status"], "NOT TESTED")
+        with tempfile.TemporaryDirectory() as work:
+            report = engine.run("release", "mac", Path(work) / "run", {}, policy,
+                                ["installer-e2e", "preview-packaged"], {})
+            self.assertEqual(report["checks"]["installer-e2e"]["status"], "NOT TESTED")
+            self.assertEqual(report["checks"]["preview-packaged"]["status"], "NOT TESTED")
+            coverage = engine.coverage([report], policy)
+            for feature in ("installation.solidworks-2026", "installation.independent-updates", "ui.preview-packaged"):
+                self.assertEqual(coverage[feature]["status"], "NOT TESTED")
+
+    def test_gate_requires_each_mandatory_feature_stage(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            archives = [root / "v1.dmg", root / "v1.zip"]
+            for archive in archives:
+                archive.write_bytes(b"candidate")
+            hashes = {path.name: engine.sha(path) for path in archives}
+            baseline = self.report(root / "baseline", {"old": "digest"}, 10)
+            candidate = self.report(root / "candidate", hashes, 11)
+            policy = {"checks": {**self.policy["checks"], "installer-e2e": {"required": True}},
+                      "features": {"installation.test": {"checks": ["installer-e2e"], "release_required": True,
+                          "stages": {"installer-e2e": ["install", "launch", "update"]}}}}
+            report = engine.load(candidate)
+            attempt = {"status": "PASSED", "steps": {"install": "PASSED", "launch": "PASSED"}}
+            report["checks"]["installer-e2e"] = {"status": "PASSED", "attempts": [attempt]}
+            directory = candidate.parent / "installer-e2e-1"
+            directory.mkdir()
+            engine.write(directory / "attempt.json", attempt)
+            report["evidence"] = engine.evidence(candidate.parent)
+            engine.write(candidate, report)
+            failures = engine.gate(candidate, baseline, archives, "commit", policy)
+            self.assertTrue(any("installation.test" in failure for failure in failures), failures)
+            attempt["steps"]["update"] = "PASSED"
+            engine.write(directory / "attempt.json", attempt)
+            report["evidence"] = engine.evidence(candidate.parent)
+            engine.write(candidate, report)
+            self.assertEqual(engine.gate(candidate, baseline, archives, "commit", policy), [])
+
+    def test_feature_stages_cannot_turn_a_failed_attempt_into_a_pass(self):
+        policy = {"features": {"installation.test": {"checks": ["installer-e2e"],
+                    "stages": {"installer-e2e": ["install"]}}}}
+        report = {"created": engine.now(), "commit": "commit", "platform": "mac",
+                  "checks": {"installer-e2e": {"status": "FAILED", "attempts": [
+                      {"status": "FAILED", "steps": {"install": "PASSED"}}]}}}
+        self.assertEqual(engine.coverage([report], policy)["installation.test"]["status"], "PARTIAL")
+        report["checks"]["installer-e2e"]["attempts"][0]["steps"]["install"] = "FAILED"
+        self.assertEqual(engine.coverage([report], policy)["installation.test"]["status"], "FAILED")
+        report["checks"]["installer-e2e"]["attempts"][0]["steps"]["install"] = "NOT TESTED"
+        self.assertEqual(engine.coverage([report], policy)["installation.test"]["status"], "NOT TESTED")
+        report["checks"]["installer-e2e"]["attempts"][0]["steps"]["install"] = "FLAKY"
+        self.assertEqual(engine.coverage([report], policy)["installation.test"]["status"], "FLAKY")
+
     def report(self, root, package, sample, status="PASSED"):
         root.mkdir()
         (root / "trace.txt").write_text("raw evidence")

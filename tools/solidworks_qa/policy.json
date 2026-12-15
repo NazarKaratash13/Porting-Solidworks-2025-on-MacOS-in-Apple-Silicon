@@ -89,6 +89,18 @@
       ],
       "required": true
     },
+    "installer-e2e": {
+      "platforms": ["mac"],
+      "profiles": ["release"],
+      "required": true,
+      "limits": "No runner yet: real SOLIDWORKS installation and use in disposable prefixes are required."
+    },
+    "preview-packaged": {
+      "platforms": ["mac"],
+      "profiles": ["release"],
+      "required": true,
+      "limits": "No runner yet: system preview must be bound to the exact candidate package."
+    },
     "quicklook-system": {
       "platforms": [
         "mac"
@@ -124,6 +136,24 @@
     }
   },
   "features": {
+    "installation.solidworks-2026": {
+      "checks": ["installer-e2e"],
+      "release_required": true,
+      "limits": "Licensed 2026 media, successful setup and functional launch are not yet verified.",
+      "stages": {"installer-e2e": ["media", "install", "launch", "document"]}
+    },
+    "installation.independent-updates": {
+      "checks": ["installer-e2e"],
+      "release_required": true,
+      "limits": "Isolation, repeated launches and independent updates require real versions and disposable prefixes.",
+      "stages": {"installer-e2e": ["prefix-isolation", "launch-both", "update-2025", "update-2026"]}
+    },
+    "ui.preview-packaged": {
+      "checks": ["preview-packaged"],
+      "release_required": true,
+      "limits": "A registered system provider must match the candidate package and show a real model.",
+      "stages": {"preview-packaged": ["candidate-binding", "registration", "model-frame", "interaction"]}
+    },
     "gear.global-variables-and-equations": {
       "checks": [
         "gear"
