@@ -47,8 +47,14 @@ def inspect(directory):
     manifest = evidence_manifest(directory, edges)
     if case.get("evidence_sha256") is not None and case["evidence_sha256"] != manifest:
         raise ValueError(f"{directory.name}: transition evidence hash mismatch")
+    binding = {key: "BOUND" if recorded[key] is not None else "LEGACY_UNBOUND" for key in recorded}
+    binding["evidence"] = "BOUND" if case.get("evidence_sha256") is not None else "LEGACY_UNBOUND"
+    fixture = case.get("fixture_sha256")
+    comparable = (all(value == "BOUND" for value in binding.values()) and isinstance(fixture, str)
+                  and re.fullmatch(r"[0-9a-f]{64}", fixture))
     seen_edges = set()
     observations = []
+    history = []
     for edge in edges:
         name, identifier = edge["command"], edge["evidence"]
         if (name not in commands or commands[name] != edge["id"] or not isinstance(identifier, str)
@@ -57,10 +63,19 @@ def inspect(directory):
         seen_edges.add(identifier)
         prefix = identifier + "/"
         evidence = {path[len(prefix):]: digest for path, digest in manifest.items() if path.startswith(prefix)}
+        scenario = None
+        source = edge.get("from")
+        nodes = graph.get("nodes", {})
+        if (comparable and edge.get("family") in {"orientation", "display"} and "expected" in edge
+                and edge["status"] in {"VERIFIED_EFFECT", "ANOMALY_EFFECT"}
+                and isinstance(nodes, dict) and isinstance(source, str) and source in nodes
+                and hashlib.sha256(json.dumps(nodes[source], sort_keys=True).encode()).hexdigest()[:14] == source):
+            key = {"fixture_sha256": fixture, "context": edge["context"], "command": name,
+                   "family": edge["family"], "expected": edge["expected"], "source": source, "history": history}
+            scenario = hashlib.sha256(json.dumps(key, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         observations.append({"command": name, "context": edge["context"], "outcome": edge["status"],
-                             "edge": identifier, "evidence": evidence})
-    binding = {key: "BOUND" if recorded[key] is not None else "LEGACY_UNBOUND" for key in recorded}
-    binding["evidence"] = "BOUND" if case.get("evidence_sha256") is not None else "LEGACY_UNBOUND"
+                             "edge": identifier, "evidence": evidence, "scenario_sha256": scenario})
+        history.append({key: edge.get(key) for key in ("context", "command", "family", "status", "expected")})
     return {"session_sha256": sha(session_file), "identity": session["identity"], "revision": session["revision"],
             "catalog_sha256": actual["catalog"], "graph_sha256": actual["graph"], "binding": binding,
             "commands": commands, "observations": observations}
@@ -95,11 +110,11 @@ def summarize(directories):
         for item in group["commands"].values():
             outcomes = defaultdict(lambda: {"ok": set(), "anomaly": set()})
             for observation in item["observations"]:
-                outcome, context, run = observation["outcome"], observation["context"], observation["session_sha256"]
-                if outcome == "VERIFIED_EFFECT":
-                    outcomes[context]["ok"].add(run)
-                elif outcome.startswith("ANOMALY_"):
-                    outcomes[context]["anomaly"].add(run)
+                outcome, scenario, run = observation["outcome"], observation["scenario_sha256"], observation["session_sha256"]
+                if scenario and outcome == "VERIFIED_EFFECT":
+                    outcomes[scenario]["ok"].add(run)
+                elif scenario and outcome == "ANOMALY_EFFECT":
+                    outcomes[scenario]["anomaly"].add(run)
             if any(success_run != anomaly_run for context in outcomes.values()
                    for success_run in context["ok"] for anomaly_run in context["anomaly"]):
                 item["status"] = "FLAKY"
@@ -109,9 +124,10 @@ def summarize(directories):
             else:
                 item["status"] = "NOT TESTED"
         group["counts"] = dict(Counter(item["status"] for item in group["commands"].values()))
-    return {"schema": 1, "groups": groups,
+    return {"schema": 2, "groups": groups,
             "limitations": ["Enumeration names include aliases and are not a count of complete CAD features.",
                             "A transition does not establish full functional coverage.",
                             "Legacy runs without bound catalog and graph hashes retain unverified provenance.",
                             "Recorded hashes detect later changes but do not authenticate their producer.",
+                            "FLAKY requires matching recorded fixture, command history, source state and effect oracle; it remains a candidate for review.",
                             "Anomalies require independent reproduction and review."]}

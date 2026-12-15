@@ -1,4 +1,5 @@
 """Tests for command selection and evidence classification, with no licensed inputs."""
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -9,23 +10,28 @@ from tools.compat_lab import command_coverage, dashboard, explorer, explorer_evi
 from tools.compat_lab.capture import sha
 
 
-def coverage_run(root, name, outcome="VERIFIED_EFFECT", context="part", bound=True):
+def coverage_run(root, name, outcome="VERIFIED_EFFECT", context="part", bound=True,
+                 fixture="a" * 64, expected=1):
     run = root / name
     edge_dir = run / "edge-01"
     edge_dir.mkdir(parents=True)
-    edge = {"command": "swCommands_Front", "id": 161, "evidence": "edge-01",
-            "status": outcome, "context": context}
+    state = {"context": context, "command": None, "visible_top": []}
+    state_id = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()[:14]
+    edge = {"command": "swCommands_Front", "id": 161, "evidence": "edge-01", "from": state_id,
+            "family": "orientation", "expected": expected, "status": outcome, "context": context}
     for filename in ("before.jsonl", "after.jsonl", "winevents.jsonl"):
         (edge_dir / filename).write_text(name + filename)
     if outcome.startswith("ANOMALY_"):
         (edge_dir / "replay.json").write_text("{}")
     catalog = {"revision": "33.5.0", "commands": {"swCommands_Front": 161, "swCommands_Other": 162}}
     (run / "catalog.json").write_text(json.dumps(catalog))
-    (run / "graph.json").write_text(json.dumps({"edges": [edge]}))
+    (run / "graph.json").write_text(json.dumps({"nodes": {state_id: state}, "edges": [edge]}))
     case = {"revision": "33.5.0", "catalog_names": 2, "statuses": {outcome: 1}, "planned": 1, "executed": 1}
     if bound:
         case.update({"catalog_sha256": sha(run / "catalog.json"), "graph_sha256": sha(run / "graph.json"),
                      "evidence_sha256": explorer.evidence_manifest(run, [edge])})
+        if fixture is not None:
+            case["fixture_sha256"] = fixture
     session = {"status": "PASSED", "exit": 0, "source_intact": True, "discarded_matches": 0,
                "revision": "33.5.0", "identity": {"version": "0.7.5"}, "case": case,
                "marks": [{"phase": "edge-01-start", "line": 1}, {"phase": "edge-01-end", "line": 2}]}
@@ -59,7 +65,45 @@ class ExplorerTests(unittest.TestCase):
             self.assertEqual(group["runs"][0]["binding"]["evidence"], "LEGACY_UNBOUND")
             same_context = coverage_run(root, "same", "ANOMALY_EFFECT")
             group = next(iter(command_coverage.summarize([good, same_context])["groups"].values()))
+            self.assertEqual(group["commands"]["swCommands_Front"]["status"], "PARTIAL")
+            good_bound = coverage_run(root, "good-bound")
+            group = next(iter(command_coverage.summarize([good_bound, same_context])["groups"].values()))
             self.assertEqual(group["commands"]["swCommands_Front"]["status"], "FLAKY")
+
+    def test_command_coverage_requires_comparable_oracles_and_fixtures(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            good = coverage_run(root, "good")
+            cases = [coverage_run(root, "geometry", "ANOMALY_GEOMETRY"),
+                     coverage_run(root, "different-model", "ANOMALY_EFFECT", fixture="b" * 64),
+                     coverage_run(root, "different-oracle", "ANOMALY_EFFECT", expected=2),
+                     coverage_run(root, "old-bound", "ANOMALY_EFFECT", fixture=None)]
+            for other in cases:
+                group = next(iter(command_coverage.summarize([good, other])["groups"].values()))
+                self.assertEqual(group["commands"]["swCommands_Front"]["status"], "PARTIAL")
+
+    def test_command_coverage_does_not_mix_different_action_histories(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            good = coverage_run(root, "good")
+            other = coverage_run(root, "other", "ANOMALY_EFFECT")
+            folder = other / "edge-02"
+            folder.mkdir()
+            for name in ("before.jsonl", "after.jsonl", "winevents.jsonl"):
+                (folder / name).write_text(name)
+            graph_path, session_path = other / "graph.json", other / "session.json"
+            graph, session = json.loads(graph_path.read_text()), json.loads(session_path.read_text())
+            previous = {"command": "swCommands_Other", "id": 162, "evidence": "edge-02",
+                        "status": "OBSERVED_UI", "context": "part", "family": "panel"}
+            graph["edges"].insert(0, previous)
+            graph_path.write_text(json.dumps(graph))
+            case = session["case"]
+            case.update({"planned": 2, "executed": 2, "statuses": {"OBSERVED_UI": 1, "ANOMALY_EFFECT": 1},
+                         "graph_sha256": sha(graph_path), "evidence_sha256": explorer.evidence_manifest(other, graph["edges"])})
+            session["marks"] += [{"phase": "edge-02-start", "line": 0}, {"phase": "edge-02-end", "line": 1}]
+            session_path.write_text(json.dumps(session))
+            group = next(iter(command_coverage.summarize([good, other])["groups"].values()))
+            self.assertEqual(group["commands"]["swCommands_Front"]["status"], "PARTIAL")
 
     def test_selects_installed_commands_and_never_uses_an_unknown_command(self):
         names = {"swCommands_Front": 161, "swCommands_Wireframe": 334, "swCommands_Measure": 92,

@@ -409,7 +409,7 @@ def exercise(args, helper, trace_active):
         if sketch and not stop:
             prop(model, "SketchManager").call("InsertSketch", True, timeout=8)
         write(out / "graph.json", {"nodes": nodes, "edges": edges, "anomalies": defects})
-        return {"revision": revision, "catalog_names": len(commands), "menu_entries": len(menus),
+        return {"revision": revision, "fixture_sha256": fixture, "catalog_names": len(commands), "menu_entries": len(menus),
                 "catalog_sha256": sha(out / "catalog.json"), "graph_sha256": sha(out / "graph.json"),
                 "evidence_sha256": evidence_manifest(out, edges),
                 "relay_filters": list(APIS), "relay_callers": list(CALLERS),
