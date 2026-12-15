@@ -65,21 +65,46 @@ def shared_roots(prefix):
     return [base / rel for rel in candidates if (base / rel).is_dir()]
 
 
+def inventory(db, role, files, hints=False):
+    """Count readable PE, unsupported legacy inputs, and failures separately."""
+    stats = {"files": 0, "pe_parsed": 0, "legacy_ne": 0, "errors": 0}
+    for path in files:
+        if not path.is_file():
+            continue
+        stats["files"] += 1
+        try:
+            legacy = image.is_legacy_ne(path)
+        except OSError:
+            legacy = False
+        if legacy:
+            db.execute("INSERT INTO image(role,path,name,machine,error) VALUES (?,?,?,?,?)",
+                       (role, str(path), path.name.casefold(), "ne", "Unsupported legacy NE executable"))
+            stats["legacy_ne"] += 1
+        elif store.scan_image(db, path, role, hints):
+            stats["pe_parsed"] += 1
+        else:
+            stats["errors"] += 1
+        if role == "cad" and stats["files"] % 250 == 0:
+            print(f"Inventoried {stats['files']} CAD files ({stats['errors']} unreadable)", file=sys.stderr, flush=True)
+    return stats
+
+
 def extend(db, roots, hints=False):
     from .resolve import metadata
     data = metadata(db, "scan")
     known = {row[0] for row in db.execute("SELECT path FROM image WHERE role='cad'")}
     paths = sorted({path.resolve() for root in roots for path in image.paths(root)} - set(map(Path, known)))
-    good = sum(store.scan_image(db, path, "cad", hints) for path in paths)
+    added = inventory(db, "cad", paths, hints)
     data["roots"] = sorted(set(data["roots"]) | {str(root.resolve()) for root in roots})
     stats = data["statistics"]["cad"]
-    stats["files"] += len(paths)
-    stats["errors"] += len(paths) - good
+    stats.setdefault("pe_parsed", stats["files"] - stats["errors"])
+    for key, value in added.items():
+        stats[key] = stats.get(key, 0) + value
     store.set_meta(db, "scan", data)
     if paths:
         db.execute("DELETE FROM audit")
         db.execute("DELETE FROM meta WHERE key LIKE 'audit:%'")
-    return {"added": len(paths), "parsed": good, "audit_invalidated": bool(paths), "inventory": stats}
+    return {"added": len(paths), "parsed": added["pe_parsed"], "audit_invalidated": bool(paths), "inventory": stats}
 
 
 def sxs_controls(db, prefix):
@@ -98,15 +123,7 @@ def scan(db, roots, prefix, runtime, engines, hints):
         raise ValueError("Expected the pinned MetalSharp-Wine runtime bundle")
 
     def add(role, files, add_hints=False):
-        count = bad = 0
-        for path in files:
-            if not path.is_file():
-                continue
-            count += 1
-            bad += not store.scan_image(db, path, role, add_hints)
-            if role == "cad" and count % 250 == 0:
-                print(f"Inventoried {count} CAD images ({bad} unreadable)", file=sys.stderr, flush=True)
-        stats[role] = {"files": count, "errors": bad}
+        stats[role] = inventory(db, role, files, add_hints)
 
     configs = {name: package_files(engine, runtime) for name, engine in engines.items()}
     roots = list(dict.fromkeys([*roots, *(shared_roots(prefix) if prefix else [])]))

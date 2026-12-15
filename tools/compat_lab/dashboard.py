@@ -1,12 +1,7 @@
 """A read-only summary of independently measured lab reports."""
 from html import escape
 import json
-
-from .capture import sha
-
-
-def read(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+from hashlib import sha256
 
 
 def qa_row(report):
@@ -40,12 +35,21 @@ def ui_row(report):
 
 def aggregate(out, qa, api, ui):
     inputs = (("qa", qa, qa_row), ("api", api, api_row), ("ui", ui, ui_row))
-    streams = {name: [build(read(path)) | {"sha256": sha(path)} for path in paths]
-               for name, paths, build in inputs}
+    streams = {}
+    duplicates = {}
+    for name, paths, build in inputs:
+        unique = {}
+        for path in paths:
+            content = path.read_bytes()
+            digest = sha256(content).hexdigest()
+            if digest not in unique:
+                unique[digest] = build(json.loads(content)) | {"sha256": digest}
+        streams[name] = list(unique.values())
+        duplicates[name] = len(paths) - len(unique)
     if not any(streams.values()):
         raise ValueError("Supply at least one lab report")
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    report = {"schema": 1, "priority": "Compatibility First", **streams}
+    report = {"schema": 1, "priority": "Compatibility First", "duplicates_removed": duplicates, **streams}
     (out / "dashboard.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     (out / "dashboard.html").write_text(render(report), encoding="utf-8")
     return report

@@ -38,6 +38,57 @@ func ownWindow(_ pid: pid_t, onScreenOnly: Bool, id wanted: CGWindowID? = nil) -
     }.max { $0.1.width * $0.1.height < $1.1.width * $1.1.height }
 }
 
+func readAX(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    return AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success ? value : nil
+}
+
+func menuRows(_ pid: pid_t) -> [String: Any] {
+    guard AXIsProcessTrusted() else { return ["status": "UNAVAILABLE", "reason": "Accessibility permission"] }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.6)
+    guard let bar = readAX(app, kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() else {
+        return ["status": "UNAVAILABLE", "reason": "The process exposes no accessible native menu"]
+    }
+    var quota = 350
+    let applicationMenus: Set<String> = ["file", "edit", "view", "insert", "tools", "window", "help"]
+    let menuBar = bar as! AXUIElement
+    let roots = (readAX(menuBar, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter {
+        applicationMenus.contains((readAX($0, kAXTitleAttribute) as? String ?? "").lowercased())
+    }
+    func walk(_ item: AXUIElement, _ depth: Int) -> [String: Any] {
+        quota -= 1
+        let title = readAX(item, kAXTitleAttribute) as? String ?? ""
+        var record: [String: Any] = ["role": readAX(item, kAXRoleAttribute) as? String ?? "", "title": title]
+        if title.lowercased().contains("recent") { return record }
+        if let enabled = readAX(item, kAXEnabledAttribute) as? Bool { record["enabled"] = enabled }
+        if depth < 6, let children = readAX(item, kAXChildrenAttribute) as? [AXUIElement] {
+            var descendants: [[String: Any]] = []
+            for child in children where quota > 0 { descendants.append(walk(child, depth + 1)) }
+            record["children"] = descendants
+        }
+        return record
+    }
+    var menus: [[String: Any]] = []
+    for item in roots where quota > 0 { menus.append(walk(item, 0)) }
+    return ["status": menus.isEmpty ? "UNAVAILABLE" : "OBSERVED", "menus": menus, "truncated": quota == 0]
+}
+
+func cocoaWindows(_ pid: pid_t) -> [[String: Any]] {
+    let rows = CGWindowListCopyWindowInfo([.optionAll,.excludeDesktopElements],
+                                         kCGNullWindowID) as? [[String: Any]] ?? []
+    return rows.compactMap { row in
+        guard row[kCGWindowOwnerPID as String] as? Int32 == pid,
+              let id = row[kCGWindowNumber as String] as? UInt32,
+              let layer = row[kCGWindowLayer as String] as? Int,
+              let bounds = row[kCGWindowBounds as String] as? [String: CGFloat],
+              let x = bounds["X"], let y = bounds["Y"], let w = bounds["Width"], let h = bounds["Height"]
+        else { return nil }
+        return ["id": id, "layer": layer, "bounds": [x,y,x+w,y+h],
+                "on_screen": row[kCGWindowIsOnscreen as String] as? Bool ?? false]
+    }
+}
+
 let args = CommandLine.arguments
 guard args.count >= 3, let pid = Int32(args[2]) else { exit(3) }
 let visible = ownWindow(pid, onScreenOnly: true)
@@ -46,6 +97,8 @@ case "window":
     guard let (id, bounds) = visible ?? ownWindow(pid, onScreenOnly: false) else { exit(3) }
     emit(["id": id, "x": bounds.minX, "y": bounds.minY, "width": bounds.width, "height": bounds.height,
           "on_screen": visible != nil])
+case "inspect":
+    emit(["pid": pid, "windows": cocoaWindows(pid), "menu": menuRows(pid)])
 case "capture":
     guard args.count == 4 else { exit(2) }
     guard CGPreflightScreenCaptureAccess() else {

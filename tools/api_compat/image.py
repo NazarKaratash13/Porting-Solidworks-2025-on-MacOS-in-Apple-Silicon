@@ -105,6 +105,19 @@ def managed_imports(path):
             obj.close()
 
 
+def is_legacy_ne(path):
+    """Recognize the 16-bit New Executable format without treating malformed PE as NE."""
+    with path.open("rb") as stream:
+        header = stream.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            return False
+        offset = int.from_bytes(header[60:64], "little")
+        if offset < 64 or offset > path.stat().st_size - 64:
+            return False
+        stream.seek(offset)
+        return stream.read(2) == b"NE"
+
+
 def inspect(path, include_imports=True, hints=False):
     sections = [0, 1, 2, 13, 14] if include_imports else [0]
     with open_pe(path, sections) as obj:

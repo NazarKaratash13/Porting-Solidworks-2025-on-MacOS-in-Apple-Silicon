@@ -40,15 +40,16 @@ def wait_until(fn, timeout, message):
 
 
 class Transcript:
-    def __init__(self, path):
+    def __init__(self, path, keep=KEEP):
         self.path = path
+        self.keep = keep
         self.lock = threading.Lock()
         self.bytes = self.lines = self.omitted = 0
 
     def drain(self, stream):
         with self.path.open("xb") as file:
             for line in stream:
-                if not KEEP.search(line):
+                if not self.keep.search(line):
                     continue
                 with self.lock:
                     if self.bytes + len(line) > BUDGET:
@@ -63,13 +64,13 @@ class Transcript:
             return {"phase": phase, "line": self.lines, "monotonic_ns": time.monotonic_ns()}
 
 
-def build_launcher(engine, temp, graphics, trace):
+def build_launcher(engine, temp, graphics, trace, wine_debug=TRACE):
     raw = (engine / "launch.py").read_text()
     anchor = "                process_env = env.copy()"
     check(raw.count(anchor) == 1, "The release launcher no longer has the expected process scope")
     instrumentation = ""
     if trace:
-        instrumentation += f"\n                process_env['WINEDEBUG'] = {TRACE!r}"
+        instrumentation += f"\n                process_env['WINEDEBUG'] = {wine_debug!r}"
         instrumentation += "\n                process_env['SWV3_WMGL_DIAGNOSTICS'] = '1'"
     path = temp / "qa-diagnostic-launch.py"
     path.write_text(raw.replace(anchor, anchor + instrumentation))
@@ -258,7 +259,7 @@ def close_owned_launcher(proc, bridge=None):
             return proc.wait(timeout=10)
 
 
-def run(args):
+def run(args, *, exercise=None, trace_options=None, keep=KEEP, report_name="propertymanager.json"):
     sys.path[:0] = [str(ROOT), str(args.qa_checkout.resolve(strict=True))]
     from tools.solidworks_qa import runtime as qa
     from tools.solidworks_qa.engine import sha, write
@@ -289,10 +290,14 @@ def run(args):
                     return sp.run([adapter.wine, str(DOC.parent / "PmInput.exe"), str(pid), *arguments],
                                   env=env, text=True, capture_output=True, timeout=15)
             if args.trace:
-                register = [adapter.wine, "reg", "add", r"HKCU\Software\Wine\Debug", "/v", "RelayInclude",
-                            "/t", "REG_SZ", "/d", RELAY, "/f"]
+                values = {"RelayInclude": (trace_options or {}).get("RelayInclude", RELAY)}
+                if trace_options and "RelayFromInclude" in trace_options:
+                    values["RelayFromInclude"] = trace_options["RelayFromInclude"]
                 with (out / "relay-setup.log").open("wb") as stream:
-                    sp.run(register, env=env, cwd=work, stdout=stream, stderr=sp.STDOUT, check=True, timeout=35)
+                    for key, value in values.items():
+                        register = [adapter.wine, "reg", "add", r"HKCU\Software\Wine\Debug", "/v", key,
+                                    "/t", "REG_SZ", "/d", value, "/f"]
+                        sp.run(register, env=env, cwd=work, stdout=stream, stderr=sp.STDOUT, check=True, timeout=35)
                 sp.run([adapter.server, "-w"], env=env, check=True, timeout=30)
             config = prefix.parent / "config.json"
             overlay = args.overlay.resolve(strict=True) if args.overlay else adapter.engine / "overlay"
@@ -310,10 +315,11 @@ def run(args):
                            "shutdown_helper": str(adapter.engine / "compat/WpfShutdownProfiler.dll"),
                            "shutdown_helper_sha256": adapter.compat["WpfShutdownProfiler.dll"],
                            "menu_icons": False, "design_tables": {"enabled": False}, **sidecars, **compat})
-            command = build_launcher(adapter.engine, prefix.parent, args.graphics, args.trace)
+            command = build_launcher(adapter.engine, prefix.parent, args.graphics, args.trace,
+                                     (trace_options or {}).get("wine_debug", TRACE))
             proc = sp.Popen([*command, "--config", config, str(DOC)], cwd=prefix.parent, env=env,
                             stdout=sp.PIPE, stderr=sp.STDOUT)
-            log = Transcript(out / "wine.log")
+            log = Transcript(out / "wine.log", keep)
             observer = threading.Thread(target=log.drain, args=(proc.stdout,), daemon=True)
             observer.start()
             mark = lambda phase: report["marks"].append(log.mark(phase))
@@ -348,7 +354,10 @@ def run(args):
                                  "graphics": args.graphics})
                         except (OSError, ValueError, RuntimeError, sp.SubprocessError) as error:
                             report["ui_error"] = str(error)
-                report["case"] = scenario(bridge, model, out, work, mark, args.action, input_guest, inspect)
+                if exercise:
+                    report["case"] = exercise(bridge, model, out, work, mark, session["pid"], adapter.wine, env)
+                else:
+                    report["case"] = scenario(bridge, model, out, work, mark, args.action, input_guest, inspect)
                 if args.resource_monitor_stall:
                     report["resource_monitor"] = stall_owned_cad(session, proc, bridge, mark)
                 app.call("CloseDoc", model.call("GetTitle", timeout=10), timeout=12)
@@ -377,7 +386,7 @@ def run(args):
             observation["functional_status"] = report["status"]
             write(out / "capture.json", observation)
             report["ui_capture"] = "capture.json"
-        write(out / "propertymanager.json", report)
+        write(out / report_name, report)
     print(json.dumps({key: report[key] for key in ("status", "exit", "case", "error", "ui_error", "log_lines") if key in report}))
     return 0 if report["status"] == "PASSED" else 1
 

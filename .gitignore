@@ -43,7 +43,8 @@ work/*
 work/corpus/*.zip
 
 
-# Local caches (xwin downloads, lifter object cache)
+# Local tool configuration and caches
+.serena/
 .xwin-cache/
 recompiler/.cache/
 
