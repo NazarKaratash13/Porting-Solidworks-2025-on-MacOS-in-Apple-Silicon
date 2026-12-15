@@ -494,6 +494,10 @@ def install(cfg, release, cache, prefix, installer, source=None):
             nonlocal retain_mappings
             try:
                 session.stop()
+            except KeyboardInterrupt as error:
+                retain_mappings = True
+                raise Problem("failed", f"Wine shutdown was interrupted; any temporary drive mappings were retained "
+                              f"in {prefix}") from error
             except BaseException:
                 # The children may still be using these links. Keep them intact.
                 retain_mappings = True

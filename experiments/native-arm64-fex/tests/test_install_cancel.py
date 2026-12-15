@@ -34,7 +34,7 @@ class InstallCancellationTests(unittest.TestCase):
         self.bin.mkdir()
         self.wine = self.bin / "wine"
         self.server = self.bin / "wineserver"
-        self.script(self.wine, '''import os,sys,time\nfrom pathlib import Path\np=Path(os.environ["WINEPREFIX"])\nif sys.argv[1:2]==["reg"]: sys.exit(0)\nparent=os.getppid()\n(p/"ready").touch()\nwhile os.getppid()==parent and not (p/"fake-wine-stop").exists(): time.sleep(0.02)\n(p/"fake-wine-exited").touch()\n''')
+        self.script(self.wine, '''import os,sys,time\nfrom pathlib import Path\np=Path(os.environ["WINEPREFIX"])\nif sys.argv[1:2]==["reg"]: sys.exit(0)\nparent=os.getppid()\n(p/"ready").touch()\nif (p/"exit-early").exists(): sys.exit(0)\nwhile os.getppid()==parent and not (p/"fake-wine-stop").exists(): time.sleep(0.02)\n(p/"fake-wine-exited").touch()\n''')
         self.script(self.server, '''import os,signal,sys,time\nfrom pathlib import Path\np=Path(os.environ["WINEPREFIX"])\nif sys.argv[1:2]==["-w"]: sys.exit(0)\nif sys.argv[1:2]!=["-k"]: sys.exit(2)\nif signal.getsignal(signal.SIGTERM)==signal.SIG_IGN: (p/"inherited-ignored").touch()\n(p/"stopping").touch()\ntime.sleep(0.8)\nif (p/"fail-stop").exists():\n print("fake server failed",file=sys.stderr)\n sys.exit(7)\n(p/"fake-wine-stop").touch()\n(p/"stopped").touch()\n''')
 
     def script(self, path, body):
@@ -47,7 +47,7 @@ class InstallCancellationTests(unittest.TestCase):
             time.sleep(0.02)
         self.assertTrue(path.exists(), f"test process did not reach {path.name}")
 
-    def run_cancel(self, repeat, fail_stop=False):
+    def run_cancel(self, repeat, fail_stop=False, during_stop=False):
         # Only the Wine runtime resolver is replaced. programs.py executes as
         # __main__, including the real CLI SIGTERM handler and normal cleanup.
         harness = '''import runpy,sys\nfrom pathlib import Path\nsys.path.insert(0,sys.argv[1])\nimport launch\nwine=Path(sys.argv[2])\nlaunch.release_runtime=lambda *args:(wine,None,None)\nprogram=Path(sys.argv[1])/"programs.py"\nsys.argv=[str(program),"install","--config",sys.argv[3],"--release",sys.argv[4],"--cache",sys.argv[4],"--prefix",sys.argv[5],"--installer",sys.argv[6]]\nrunpy.run_path(str(program),run_name="__main__")\n'''
@@ -56,11 +56,15 @@ class InstallCancellationTests(unittest.TestCase):
         env["TMPDIR"] = str(self.root)
         if fail_stop:
             (self.prefix / "fail-stop").touch()
+        if during_stop:
+            (self.prefix / "exit-early").touch()
         child = subprocess.Popen([sys.executable, "-c", harness, str(NATIVE), str(self.wine), str(self.config),
                                   str(self.root), str(self.prefix), str(self.fixture)], env=env,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             self.wait_for(self.prefix / "ready", child)
+            if during_stop:
+                self.wait_for(self.prefix / "stopping", child)
             child.terminate()
             if repeat:
                 self.wait_for(self.prefix / "stopping", child)
@@ -69,10 +73,13 @@ class InstallCancellationTests(unittest.TestCase):
             self.assertEqual(child.returncode, 1, stderr)
             messages = [json.loads(line) for line in stdout.splitlines()]
             self.assertFalse((self.prefix / "inherited-ignored").exists(), "cleanup child inherited SIGTERM ignored")
-            if fail_stop:
+            if fail_stop or during_stop:
                 self.assertEqual(messages[-1]["error"], "failed")
-                self.assertIn("status 7", messages[-1]["detail"])
-                self.assertIn("fake server failed", stderr)
+                if fail_stop:
+                    self.assertIn("status 7", messages[-1]["detail"])
+                    self.assertIn("fake server failed", stderr)
+                else:
+                    self.assertIn("interrupted", messages[-1]["detail"])
                 self.assertEqual((self.prefix / "dosdevices/d:").resolve(), self.media)
                 self.assertEqual((self.prefix / "dosdevices/h:").resolve(), self.home)
                 self.assertFalse(os.path.lexists(self.prefix / "dosdevices/z:"))
@@ -95,3 +102,6 @@ class InstallCancellationTests(unittest.TestCase):
 
     def test_failed_stop_is_reported_and_keeps_mappings(self):
         self.run_cancel(repeat=True, fail_stop=True)
+
+    def test_first_termination_during_stop_reports_incomplete_cleanup(self):
+        self.run_cancel(repeat=False, during_stop=True)
