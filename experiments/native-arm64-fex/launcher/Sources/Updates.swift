@@ -20,9 +20,9 @@ struct ReleaseVersion: Comparable {
     init?(_ version: String) {
         let fields = version.split(separator: ".", omittingEmptySubsequences: false)
         let values = fields.compactMap { Int($0) }
-        guard fields.count == 3, values.count == 3,
+        guard (3...4).contains(fields.count), values.count == fields.count,
               zip(fields, values).allSatisfy({ String($0.1) == $0.0 && $0.1 >= 0 }) else { return nil }
-        parts = values
+        parts = values.count == 3 ? values + [0] : values
     }
 
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.parts.lexicographicallyPrecedes(rhs.parts) }
@@ -113,8 +113,8 @@ struct UpdateRelease: Equatable {
     }
 
     func isNewer(than current: String) -> Bool {
-        guard let offered = ReleaseVersion(version) else { return false }
-        return ReleaseVersion(current).map { offered > $0 } ?? true
+        guard let offered = ReleaseVersion(version), let installed = ReleaseVersion(current) else { return false }
+        return offered > installed
     }
 
     /// The notes in `language` (as "pt-BR" or "pt"), else in English.
