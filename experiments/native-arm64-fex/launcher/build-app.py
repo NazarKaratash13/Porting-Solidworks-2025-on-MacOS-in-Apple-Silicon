@@ -29,6 +29,8 @@ import shutil
 import subprocess as sp
 import tempfile
 
+from bundle_python import install_python
+
 HERE = Path(__file__).resolve().parent
 FEX = HERE.parent
 REPO = FEX.parent.parent
@@ -45,7 +47,7 @@ EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com
             "com.autodesk.dwg": ["dwg"]}
 ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
           "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
-          "ansys_student.py")
+          "ansys_student.py", "setup_media.py", "setup_webview.py", "runtime.lock.json")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
 RELEASE = json.loads((HERE / "release.json").read_text())
 PROJECT = f"https://github.com/{RELEASE['repository']}"
@@ -117,7 +119,12 @@ def main():
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     parser.add_argument("--identity", help="code-signing identity; ad hoc without it")
     parser.add_argument("--keychain", type=Path, help="the keychain that holds --identity")
+    parser.add_argument("--python-archive", type=Path, help="Cached copy of the exact pinned CPython archive")
+    parser.add_argument("--without-bundled-python", action="store_true", help="For local developer builds using system Python")
+    parser.add_argument("--developer-id", action="store_true", help="Use hardened runtime and a secure timestamp")
     args = parser.parse_args()
+    if args.developer_id and not args.identity:
+        parser.error("--developer-id requires a Developer ID Application identity")
     output = args.output.absolute()
     if output.suffix != ".app" or output.exists():
         parser.error("Give a new .app path")
@@ -227,19 +234,23 @@ def main():
         identity = ["--sign", args.identity] if args.identity else ["--sign", "-"]
         if args.keychain:
             identity += ["--keychain", args.keychain.resolve(strict=True)]
+        signing = identity + (["--options", "runtime", "--timestamp"] if args.developer_id else ["--timestamp=none"])
+        if not args.without_bundled_python:
+            install_python(contents / "Resources", args.python_archive, signing)
+
         helpers = contents / "Helpers"
         helpers.mkdir()
         ansys = helpers / "AnsysRunner"
         sp.run(["xcrun", "--sdk", "macosx", "clang++", "-arch", "arm64", "-mmacosx-version-min=14.0",
                 "-std=c++20", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-framework", "Foundation",
                 *sorted((HERE / "AnsysNative").glob("*.mm")), "-o", ansys], check=True)
-        sp.run(["codesign", "--force", *identity, "--timestamp=none", ansys], check=True)
+        sp.run(["codesign", "--force", *signing, ansys], check=True)
         if args.identity:
             # The extensions keep their sandbox entitlements and take the app's certificate.
             for name in ("SOLIDWORKSThumbnail.appex", "SOLIDWORKSPreview.appex"):
-                sp.run(["codesign", "--force", *identity, "--preserve-metadata=entitlements", "--timestamp=none",
+                sp.run(["codesign", "--force", *signing, "--preserve-metadata=entitlements",
                         contents / "PlugIns" / name], check=True)
-        sp.run(["codesign", "--force", *identity, "--timestamp=none", app], check=True)
+        sp.run(["codesign", "--force", *signing, app], check=True)
         sp.run(["codesign", "--verify", "--strict", "--deep", app], check=True)
         app.rename(output)
     print(output)

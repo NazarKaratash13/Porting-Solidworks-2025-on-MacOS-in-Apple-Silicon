@@ -59,13 +59,13 @@ Double-clicking a file opens it in SOLIDWORKS, or in the copy that's already run
 
 ## Get started
 
-1. Download the DMG from [Releases](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/latest) and drag **SOLIDWORKS 2025** to Applications.
-2. Install a native **arm64 Python 3.11 or later**, for example with `brew install python` or the macOS universal2 installer from [python.org](https://www.python.org/downloads/macos/). Verify that `python3 -c 'import platform, sys; print(platform.machine(), sys.version.split()[0])'` reports `arm64` and 3.11 or later.
-3. Install the pinned [MetalSharp Wine v11.0 runtime](experiments/native-arm64-fex/runtime.lock.json). Install licensed SOLIDWORKS 2025 SP5 in a dedicated [ARM64/FEX prefix](experiments/native-arm64-fex/README.md#launch).
-4. Open the launcher. If macOS blocks the ad-hoc-signed download, verify it is from the official release, then use **System Settings → Privacy & Security → Open Anyway** after the first launch attempt. [Apple’s instructions](https://support.apple.com/en-us/102445)
-5. Select the runtime and prefix and click **Launch SOLIDWORKS**. Grant access to Documents if the prefix is there. Confirm the file association if you want SOLIDWORKS to open its documents from Finder.
+The first-run wizard below is available in the local 0.7.5.29 release candidate. For older packages, use the instructions attached to that release.
 
-You need an Apple Silicon Mac and macOS 14 or later. v0.7.0 was tested on an Apple M4 with 16 GB running macOS 27.2. The app holds the launcher, the graphics driver, the Wine modules and the Finder extensions. It contains no SOLIDWORKS files, license, Wine runtime or Windows components.
+1. Open the launcher on an Apple Silicon Mac with macOS 14 or later and choose **Install SOLIDWORKS**.
+2. Get the licensed **SOLIDWORKS 2025 SP5** media from [SOLIDWORKS downloads](https://www.solidworks.com/support/downloads). In the Windows Installation Manager choose **Download and share all files**. Copy the complete folder to the Mac or mount the ISO, then select the folder or its top-level setup.exe in the launcher. [SOLIDWORKS download guide](https://help.solidworks.com/2025/english/SolidWorks/install_guide/t_download_software_.htm?id=36.0.0.2)
+3. Choose **Download Wine**, or select an existing MetalSharp Wine runtime. The launcher includes its own Python.
+4. Choose **Open Installation Manager**. The launcher creates a separate Wine prefix and prepares Microsoft WebView2. Finish installation and activation in the vendor wizard using your license. The launcher adds SOLIDWORKS to Programs when it finds the installed executable.
+5. If you already have a compatible prefix, choose **Use an existing installation**.
 
 The launcher updates itself: a new version shows under the version tags, with its notes. Updates are signed, change only the app, copy your settings first and can be undone in *Settings › Updates* ([how updates work](docs/UPDATES.md)). Close SOLIDWORKS before installing an update. **Report an issue** makes a ZIP file with your description, a screenshot and a redacted log for you to review and send yourself. **SOLIDWORKS activity** shows your total time and a daily calendar stored on this Mac. The **SOLIDWORKS language** picker applies the selected installed language on the next CAD launch. Automatic mode follows the first installed match in the macOS language list.
 

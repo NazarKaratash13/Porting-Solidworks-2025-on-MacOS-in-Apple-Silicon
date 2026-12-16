@@ -493,11 +493,34 @@ def owner(cfg, prefix):
                 {"prefix": str(prefix)})
 
 
-def install(cfg, release, cache, prefix, installer, source=None):
+def protect_profile_folders(prefix):
+    """Wine creates links from Desktop/Documents/etc. to the Mac during wineboot."""
+    users = prefix / "drive_c/users"
+    folders = ("Desktop", "Documents", "Downloads", "Music", "Pictures", "Videos", "Templates")
+    if not users.is_dir() or users.is_symlink():
+        raise Problem("failed", "Wine did not create an isolated Windows profile.")
+    for profile in users.iterdir():
+        if profile.is_symlink() or not profile.is_dir():
+            continue
+        for name in folders:
+            folder = profile / name
+            if folder.is_symlink() and not folder.resolve().is_relative_to(prefix):
+                folder.unlink()
+                folder.mkdir()
+
+
+def install(cfg, release, cache, prefix, installer, source=None, *, new_prefix=False, kit_year=None):
     """Run an installer in a new prefix (or again in one that was made earlier)."""
     from launch import lock, mapped_drive
 
     installer = installer.resolve(strict=True)
+    prefix = prefix.parent.resolve() / prefix.name
+    if new_prefix:
+        for directory in prefix.parents:
+            if (directory / "system.reg").is_file() and (directory / "drive_c").is_dir():
+                raise Problem("inside", "Choose a location outside other Wine prefixes.")
+        if prefix == installer.parent or installer.is_relative_to(prefix):
+            raise Problem("inside", "Choose a location outside the installer media.")
     session = Wine(cfg, release, cache, prefix)
     run, env = session.run, session.env
 
@@ -505,7 +528,18 @@ def install(cfg, release, cache, prefix, installer, source=None):
     prefix.parent.mkdir(parents=True, exist_ok=True)
     if fresh and shutil.disk_usage(prefix.parent).free < INSTALL_SPACE:
         raise Problem("space", str(INSTALL_SPACE))
+    if new_prefix and source:
+        raise Problem("inside", "A clean installation must use a fresh Windows environment.")
+    if new_prefix and not fresh:
+        raise Problem("exists", str(prefix))
     with ExitStack() as stack:
+        if new_prefix:
+            # mkdir is the reservation. A concurrent setup or dangling link cannot
+            # turn this request into changes to an existing installation.
+            try:
+                prefix.mkdir()
+            except FileExistsError as error:
+                raise Problem("exists", str(prefix)) from error
         if fresh and source:
             source = source.resolve(strict=True)
             with ExitStack() as source_locks:
@@ -546,10 +580,20 @@ def install(cfg, release, cache, prefix, installer, source=None):
             del env["WINEDLLOVERRIDES"]
         session.import_registry(NEW_PREFIX)
         drives = prefix / "dosdevices"
-        if os.path.lexists(drives / "h::"):
-            raise Problem("failed", "The H: drive is assigned to a device")
         mappings.enter_context(temporarily_unmap(drives / "z:", preserve_mappings))
-        mappings.enter_context(mapped_drive(prefix, "h", Path.home(), preserve=preserve_mappings))
+        if new_prefix:
+            protect_profile_folders(prefix)
+        else:
+            if os.path.lexists(drives / "h::"):
+                raise Problem("failed", "The H: drive is assigned to a device")
+            mappings.enter_context(mapped_drive(prefix, "h", Path.home(), preserve=preserve_mappings))
+        if new_prefix and kit_year == 2025:
+            from setup_webview import prepare
+            tell(stage="webView")
+            try:
+                prepare(session, prefix, cache / "prerequisites")
+            except (OSError, ValueError, RuntimeError, sp.SubprocessError) as error:
+                raise Problem("webViewPrerequisite", str(error)) from error
         drive = mappings.enter_context(installer_drive(drives, installer.parent, preserve_mappings))
         before = installed(prefix)
         tell(stage="installer")
@@ -557,12 +601,16 @@ def install(cfg, release, cache, prefix, installer, source=None):
         command = (guest,) if installer.suffix.lower() == ".exe" else ("msiexec", "/i", guest)
         result = run(*command, cwd=installer.parent).returncode
         session.wait()  # the installer goes on in processes of its own
+        if kit_year is not None:
+            from setup_media import vendor_failure
+            if (result or not any(item["year"] == kit_year for item in installed(prefix))) and (failure := vendor_failure(prefix)):
+                raise Problem(*failure)
         if result:
             raise Problem("failed", f"Installer process returned status {result}; installation is unverified. "
                           "Windows exit codes may be truncated; inspect the installer log before retrying.")
     programs = installed(prefix)
-    tell(finished=True, prefix=str(prefix), programs=programs, status=result,
-         new=[item for item in programs if item not in before])
+    new = [item for item in programs if item not in before]
+    tell(finished=True, prefix=str(prefix), programs=programs, status=result, new=new)
 
 
 # Toolbox
@@ -675,12 +723,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("scan").add_argument("prefixes", nargs="+", type=Path)
+    media = commands.add_parser("inspect-media")
+    media.add_argument("selection", type=Path)
+    media.add_argument("--kit-year", type=int, required=True)
     item = commands.add_parser("install")
     item.add_argument("--config", type=Path, required=True)
     item.add_argument("--release", type=Path, required=True, help="The CADNativeUI modules of the launcher")
     item.add_argument("--cache", type=Path, required=True, help="Where launch.py keeps its Wine trees")
     item.add_argument("--prefix", type=Path, required=True)
     item.add_argument("--installer", type=Path, required=True)
+    item.add_argument("--kit-year", type=int, help="Require a complete SOLIDWORKS media tree for this release")
+    item.add_argument("--new-prefix", action="store_true", help="Refuse an already existing target")
     item.add_argument("--from", dest="source", type=Path)
     item = commands.add_parser("toolbox")
     item.add_argument("--config", type=Path, required=True)
@@ -696,7 +749,14 @@ def main():
     commands.add_parser("recover").add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.command == "scan":
+        from setup_media import MediaError, inspect
+        if args.command == "inspect-media":
+            try:
+                media = inspect(args.selection, args.kit_year)
+            except MediaError as error:
+                raise Problem("media", str(error)) from error
+            tell(finished=True, path=str(media.setup), service_pack=media.service_pack)
+        elif args.command == "scan":
             tell(finished=True, prefixes=[{"prefix": str(path), "programs": [
                 program | {"toolbox": toolbox_ready(path, program)} for program in installed(path)]} for path in args.prefixes])
         elif args.command == "move":
@@ -706,8 +766,14 @@ def main():
         elif args.command == "toolbox":
             toolbox(json.loads(args.config.read_text()), args.release, args.cache, args.prefix, args.source)
         else:
+            installer = args.installer
+            if args.kit_year is not None:
+                try:
+                    installer = inspect(installer, args.kit_year).setup
+                except MediaError as error:
+                    raise Problem("media", str(error)) from error
             install(json.loads(args.config.read_text()), args.release, args.cache, args.prefix.absolute(),
-                    args.installer, args.source)
+                    installer, args.source, new_prefix=args.new_prefix, kit_year=args.kit_year)
     except KeyboardInterrupt:
         tell(error="cancelled")
         return 1

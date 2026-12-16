@@ -66,6 +66,13 @@ python3 build-app.py "SOLIDWORKS 2025.app" --overlay overlay-dir --compat compat
 
 The script compiles the launcher, the two guest bridges (`x86_64-w64-mingw32-gcc`) and the Quick Look extensions. It writes the document types and the update settings of `release.json` into `Info.plist`, copies the license notices and signs the bundle ad hoc, or with `--identity` and `--keychain` with the release certificate (`release-keys.sh`).
 
+The build bundles an ARM64 CPython 3.11 runtime pinned by SHA-256. Pass
+`--python-archive` to reuse the verified archive. For a public release, build
+with `--identity "Developer ID Application: …" --developer-id`, then run
+`package-app.sh APP OUTPUT --notary-profile KEYCHAIN_PROFILE` to submit and
+staple both the app and the DMG. Without a Developer ID, the default package is
+for local testing.
+
 For an isolated launcher trial, pass `--no-finder-registration` to skip automatic changes to the default Finder associations. Finder's **Open With** still works. With `SOLIDWORKS_LAUNCHER_TEST=/some/folder` in the environment the launcher keeps its settings and logs in that folder instead of your library; after an update it reopens with both. A test copy shares the UserDefaults of `org.swv3.arm64-fex` unless its bundle ID is changed.
 
 Run the launcher tests with `bash test-launcher.sh`. GitHub Actions builds this app, verifies its code signature and creates the DMG and ZIP. CI recompiles the Swift launcher, the Quick Look extensions and the guest bridge. It uses the checksummed overlay and Wine modules of the pinned release as inputs. Update the release pin and SHA-256 in `.github/workflows/macos-package.yml` when shipping rebuilt compatibility modules.

@@ -12,6 +12,7 @@ enum PanelKey: CaseIterable {
     case chooseInstaller, installer, installFolder, componentsFrom, componentsNote, install, addInstalled, programNotFound
     case stageComponents, stagePrefix, stageInstaller, installedNothing
     case moveQuestion, moveNote, stageCopy, stageVerify, stageClean, moveLeft
+    case problemInstallMedia, problemWebView, problemWebViewPrerequisite, stageWebView
     case problemBusy, problemWorking, problemVerify, problemCopy, problemMissing, problemExists, problemInside
     case problemPlace, problemDisk, problemWrite, problemSpace, problemFailed, problemConfig
     case reportNote, reportWhat, reportPlaceholder, reportScreenshot, reportCapture, reportPicture, reportScreenshotNote
@@ -148,6 +149,10 @@ let panelStrings: [PanelKey: [String]] = [
     .editCopy: ["Copy", "Копировать", "Копіювати", "拷贝", "Kopieren", "Copier", "Copiar", "コピー", "Copiar"],
     .editPaste: ["Paste", "Вставить", "Вставити", "粘贴", "Einsetzen", "Coller", "Pegar", "ペースト", "Colar"],
     .editSelectAll: ["Select All", "Выделить всё", "Вибрати все", "全选", "Alles auswählen", "Tout sélectionner", "Seleccionar todo", "すべてを選択", "Selecionar tudo"],
+    .stageWebView: ["Preparing Microsoft WebView2…", "Подготавливаю Microsoft WebView2…", "Підготовка Microsoft WebView2…", "正在准备 Microsoft WebView2…", "Microsoft WebView2 wird vorbereitet …", "Préparation de Microsoft WebView2…", "Preparando Microsoft WebView2…", "Microsoft WebView2 を準備中…", "Preparando o Microsoft WebView2…"],
+    .problemWebViewPrerequisite: ["Microsoft WebView2 setup failed.", "Не удалось подготовить Microsoft WebView2.", "Не вдалося підготувати Microsoft WebView2.", "无法准备 Microsoft WebView2。", "Microsoft WebView2 konnte nicht eingerichtet werden.", "La préparation de Microsoft WebView2 a échoué.", "No se pudo preparar Microsoft WebView2.", "Microsoft WebView2 の準備に失敗しました。", "Falha na preparação do Microsoft WebView2."],
+    .problemInstallMedia: ["Check the SOLIDWORKS installation media.", "Проверьте комплект установки SOLIDWORKS.", "Перевірте комплект встановлення SOLIDWORKS.", "请检查 SOLIDWORKS 安装介质。", "Das SOLIDWORKS-Installationsmedium prüfen.", "Vérifiez les fichiers d’installation de SOLIDWORKS.", "Comprueba los archivos de instalación de SOLIDWORKS.", "SOLIDWORKS のインストール メディアを確認してください。", "Verifique a mídia de instalação do SOLIDWORKS."],
+    .problemWebView: ["Installation Manager could not start WebView2 in this environment.", "В этой среде Installation Manager не смог запустить WebView2.", "У цьому середовищі Installation Manager не зміг запустити WebView2.", "安装管理器无法在此环境中启动 WebView2。", "Der Installations-Manager konnte WebView2 in dieser Umgebung nicht starten.", "Le gestionnaire d’installation n’a pas pu démarrer WebView2 dans cet environnement.", "El gestor de instalación no pudo iniciar WebView2 en este entorno.", "この環境でインストール マネージャーが WebView2 を起動できませんでした。", "O gerenciador de instalação não conseguiu iniciar o WebView2 neste ambiente."],
     .previousFile: ["Previous file", "Предыдущий файл", "Попередній файл", "上一个文件", "Vorherige Datei", "Fichier précédent", "Archivo anterior", "前のファイル", "Arquivo anterior"],
     .nextFile: ["Next file", "Следующий файл", "Наступний файл", "下一个文件", "Nächste Datei", "Fichier suivant", "Archivo siguiente", "次のファイル", "Próximo arquivo"],
     .searchRecent: ["Search files", "Поиск файлов", "Пошук файлів", "搜索文件", "Dateisuche", "Rechercher un fichier", "Buscar archivos", "ファイルを検索", "Buscar arquivos"],

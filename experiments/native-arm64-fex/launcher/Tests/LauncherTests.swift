@@ -24,7 +24,7 @@ struct LauncherTests {
 
         // Python must not write bytecode into the signed bundle (it would break its seal).
         precondition(Engine.engineArguments("/engine/launch.py", ["--config", "c", "--open-in-running", "a b.sldprt"])
-                     == ["-B", "/engine/launch.py", "--config", "c", "--open-in-running", "a b.sldprt"])
+                     == ["-E", "-s", "-B", "/engine/launch.py", "--config", "c", "--open-in-running", "a b.sldprt"])
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)

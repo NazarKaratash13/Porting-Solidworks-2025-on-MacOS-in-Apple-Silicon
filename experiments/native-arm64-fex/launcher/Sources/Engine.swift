@@ -179,6 +179,13 @@ final class Engine: ObservableObject {
         }
     }
 
+    func saveRuntime(_ app: URL) throws {
+        let app = app.resolvingSymlinksInPath()
+        guard SetupRuntime.usable(app) else { throw LaunchError(t(.setupNeeded)) }
+        try updateConfig { $0["runtime_app"] = app.path }
+        manager.refresh()
+    }
+
     func saveSetup(runtime: URL, prefix: URL) throws {
         let runtime = runtime.resolvingSymlinksInPath().path, prefix = prefix.resolvingSymlinksInPath().path
         try updateConfig { config in
@@ -593,24 +600,42 @@ final class Engine: ObservableObject {
     }
 
     /// A native arm64 Python 3.11 or later, which launch.py requires (looked up once).
-    nonisolated static func python() -> URL? { pythonPath }
+    nonisolated private static let pythonResolver = PythonResolver()
 
-    nonisolated static let pythonPath: URL? = findPython()
+    nonisolated static func python() -> URL? {
+        pythonResolver.find { findPython() }
+    }
+
+    private final class PythonResolver: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: URL?
+
+        func find(_ lookup: () -> URL?) -> URL? {
+            lock.lock()
+            defer { lock.unlock() }
+            if let value, FileManager.default.isExecutableFile(atPath: value.path) { return value }
+            value = lookup()
+            return value
+        }
+    }
 
     /// The arguments that start launch.py from the bundle. `-B` keeps Python from writing
     /// __pycache__ into Contents/Resources/engine: the code signature does not list such a
     /// file, so after the first launch `codesign --verify` of the installed app would fail.
     nonisolated static func engineArguments(_ script: String, _ rest: [String]) -> [String] {
-        ["-B", script] + rest
+        ["-E", "-s", "-B", script] + rest
     }
 
     nonisolated private static func findPython() -> URL? {
-        var candidates = ["/opt/homebrew/bin/python3"]
+        var candidates = Bundle.main.resourceURL.map {
+            [$0.appendingPathComponent("python/bin/python3.11").path]
+        } ?? []
+        candidates.append("/opt/homebrew/bin/python3")
         candidates += (11...16).reversed().map { "/opt/homebrew/opt/python@3.\($0)/bin/python3.\($0)" }
         candidates += ["/usr/local/bin/python3", "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
                        "/usr/bin/python3"]
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
-            let answer = run(path, ["-c", "import platform,sys;print(sys.version_info>=(3,11) and platform.machine()=='arm64')"])
+            let answer = run(path, ["-I", "-B", "-c", "import platform,sys;print(sys.version_info>=(3,11) and platform.machine()=='arm64')"])
             if answer.hasPrefix("True") { return URL(fileURLWithPath: path) }
         }
         return nil

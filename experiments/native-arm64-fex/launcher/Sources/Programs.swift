@@ -103,6 +103,7 @@ struct ToolMessage: Decodable {
     var path: String?
     var left: String?
     var prefix: String?
+    var service_pack: String?
     var programs: [FoundProgram]?
     var new: [FoundProgram]?
     var prefixes: [Scan]?
@@ -244,19 +245,30 @@ final class ProgramManager: ObservableObject {
     static func place(for year: Int, in folder: URL) -> URL {
         let names = ["SOLIDWORKS \(year)"] + (2...99).map { "SOLIDWORKS \(year) (\($0))" }
         return names.map { folder.appendingPathComponent($0, isDirectory: true) }
-            .first { !FileManager.default.fileExists(atPath: $0.path) }!
+            .first { !FileManager.default.fileExists(atPath: $0.path) }
+            ?? folder.appendingPathComponent("SOLIDWORKS \(year)-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    func inspectMedia(_ selection: URL, year: Int) async -> ToolMessage? {
+        await tool(["inspect-media", selection.path, "--kit-year", String(year)], record: false, returnError: true)
     }
 
     /// Runs an installer the user downloaded from SOLIDWORKS in a prefix of its own.
-    func install(year: Int, installer: URL, folder: URL, components: InstalledProgram?) async {
-        guard engine.readyToManage, work == nil else { return }
+    func startInstall(year: Int, installer: URL, folder: URL) -> Bool {
+        guard engine.readyToManage, work == nil, !engine.ansys.busy else { return false }
         let prefix = Self.place(for: year, in: folder)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Reserve the operation before changing views. The Programs screen starts
+        // a background ANSYS status check when it appears.
         work = .installing(year, stage: "prefix")
-        var arguments = ["install", "--config", engine.userConfig.path,
+        Task { await install(year: year, installer: installer, prefix: prefix) }
+        return true
+    }
+
+    private func install(year: Int, installer: URL, prefix: URL) async {
+        let arguments = ["install", "--config", engine.userConfig.path,
                          "--release", engine.engineDir.appendingPathComponent("cadnativeui").path,
-                         "--cache", engine.runtimeCache.path, "--prefix", prefix.path, "--installer", installer.path]
-        if let components { arguments += ["--from", components.prefix] }
+                         "--cache", engine.runtimeCache.path, "--prefix", prefix.path, "--installer", installer.path,
+                         "--kit-year", String(year), "--new-prefix"]
         let answer = await tool(arguments) { message in
             if let stage = message.stage { self.work = .installing(year, stage: stage) }
         }
@@ -311,13 +323,13 @@ final class ProgramManager: ObservableObject {
 
     static func text(for code: String) -> PanelKey {
         ["busy": .problemBusy, "verify": .problemVerify, "copy": .problemCopy, "missing": .problemMissing,
-         "exists": .problemExists, "inside": .problemInside, "place": .problemPlace, "disk": .problemDisk,
+         "exists": .problemExists, "inside": .problemInside, "media": .problemInstallMedia, "webView": .problemWebView, "webViewPrerequisite": .problemWebViewPrerequisite, "place": .problemPlace, "disk": .problemDisk,
          "write": .problemWrite, "space": .problemSpace, "toolboxKit": .problemToolboxKit,
          "toolboxYear": .problemToolboxYear, "toolboxData": .problemToolboxData][code] ?? .problemFailed
     }
 
     /// The last message of the tool; nil after a problem, which the user has then been told.
-    private func tool(_ arguments: [String], record: Bool = true, progress: ((ToolMessage) -> Void)? = nil) async -> ToolMessage? {
+    private func tool(_ arguments: [String], record: Bool = true, returnError: Bool = false, progress: ((ToolMessage) -> Void)? = nil) async -> ToolMessage? {
         guard let python = Engine.python() else {
             engine.alert = engine.t(.errorNoPython)
             return nil
@@ -342,7 +354,7 @@ final class ProgramManager: ObservableObject {
             engine.alert = error.localizedDescription
         }
         if record { self.process = nil }
-        if last?.finished == true { return last }
+        if last?.finished == true || returnError { return last }
         if record, last?.error != "cancelled" {
             let detail = last?.detail ?? ""
             engine.alert = engine.t(Self.text(for: last?.error ?? ""))

@@ -1,12 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 
+if [[ "$#" -ne 2 && "$#" -ne 4 ]] || [[ "$#" -eq 4 && "$3" != --notary-profile ]]; then
+    printf 'Usage: %s APP OUTPUT [--notary-profile KEYCHAIN_PROFILE]\n' "$0" >&2
+    exit 2
+fi
+profile="${4:-}"
 app="$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
 output="$(cd "$2" && pwd -P)"
 plist="$app/Contents/Info.plist"
 test "$(plutil -extract CFBundleIdentifier raw "$plist")" = org.swv3.arm64-fex
 version=$(plutil -extract CFBundleShortVersionString raw "$plist")
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
 stem="SOLIDWORKS-2025-AppleSilicon-v$version"
 test ! -e "$output/$stem.zip" && test ! -e "$output/$stem.dmg"
 codesign --verify --deep --strict "$app"
@@ -18,8 +23,21 @@ ditto "$app" "$stage/payload/SOLIDWORKS 2025.app"
 ln -s /Applications "$stage/payload/Applications"
 ditto -c -k --keepParent "$stage/payload/SOLIDWORKS 2025.app" "$stage/$stem.zip"
 unzip -tq "$stage/$stem.zip"
+if [[ -n "$profile" ]]; then
+    codesign -dv --verbose=4 "$app" 2>&1 | /usr/bin/grep '^Authority=Developer ID Application:' >/dev/null
+    xcrun notarytool submit "$stage/$stem.zip" --keychain-profile "$profile" --wait
+    xcrun stapler staple "$stage/payload/SOLIDWORKS 2025.app"
+    xcrun stapler validate "$stage/payload/SOLIDWORKS 2025.app"
+    ditto -c -k --keepParent "$stage/payload/SOLIDWORKS 2025.app" "$stage/$stem.zip"
+    unzip -tq "$stage/$stem.zip"
+fi
 hdiutil create -quiet -fs APFS -format UDZO -volname "SOLIDWORKS 2025" \
     -srcfolder "$stage/payload" "$stage/$stem.dmg"
 hdiutil verify -quiet "$stage/$stem.dmg"
+if [[ -n "$profile" ]]; then
+    xcrun notarytool submit "$stage/$stem.dmg" --keychain-profile "$profile" --wait
+    xcrun stapler staple "$stage/$stem.dmg"
+    xcrun stapler validate "$stage/$stem.dmg"
+fi
 (cd "$stage" && shasum -a 256 "$stem.dmg" "$stem.zip" > SHA256SUMS.txt)
 mv "$stage/$stem.zip" "$stage/$stem.dmg" "$stage/SHA256SUMS.txt" "$output/"

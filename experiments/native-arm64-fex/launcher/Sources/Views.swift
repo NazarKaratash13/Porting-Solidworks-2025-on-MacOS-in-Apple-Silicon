@@ -119,7 +119,7 @@ struct LauncherView: View {
         .onDrop(of: [.fileURL], isTargeted: $dropping, perform: drop)
         .preferredColorScheme(.dark)
         .environment(\.locale, Locale(identifier: engine.language.rawValue))
-        .sheet(isPresented: $showSetup) { SetupView(engine: engine, isPresented: $showSetup) }
+        .sheet(isPresented: $showSetup) { SetupView(engine: engine, isPresented: $showSetup) { page = .programs } }
         .sheet(isPresented: $showActivity) { ActivityView(engine: engine) }
         .sheet(isPresented: $showReport) { ReportView(engine: engine) }
         .onAppear { if engine.state == .setup { showSetup = true } }
@@ -515,11 +515,22 @@ struct LauncherView: View {
 struct SetupView: View {
     @ObservedObject var engine: Engine
     @Binding var isPresented: Bool
+    var didStart: () -> Void = {}
+    @State private var importing = false
     @State private var runtime: URL?
     @State private var prefix: URL?
     @State private var error: String?
 
     var body: some View {
+        if engine.state == .setup && !importing {
+            InstallSheet(engine: engine, manager: engine.manager, version: .init(year: ProgramConfig.tested),
+                         chooseExisting: { importing = true }, didStart: didStart)
+        } else {
+            importView
+        }
+    }
+
+    private var importView: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(engine.t(.setupTitle)).font(.title2.bold())
             Text(engine.t(.setupBody)).font(.callout).foregroundStyle(.secondary)
@@ -544,10 +555,9 @@ struct SetupView: View {
         .padding(24)
         .frame(width: 520)
         .onAppear {
-            if let config = engine.loadConfig() {
-                runtime = URL(fileURLWithPath: config["runtime_app"] as! String)
-                prefix = URL(fileURLWithPath: config["prefix"] as! String)
-            }
+            let config = engine.readConfig()
+            runtime = SetupRuntime.locate(configured: config["runtime_app"] as? String, support: engine.support)
+            if let path = config["prefix"] as? String { prefix = URL(fileURLWithPath: path) }
         }
     }
 
