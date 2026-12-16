@@ -2,7 +2,7 @@ import AppKit
 import Darwin
 
 /// Published by the supervisor while it holds this prefix's launch lock.
-struct CADSession: Decodable {
+struct CADSession: Decodable, Equatable {
     let owner: pid_t
     let pid: pid_t
     let started: TimeInterval
@@ -37,6 +37,21 @@ struct CADSession: Decodable {
                   let width = bounds["Width"] as? Double, let height = bounds["Height"] as? Double else { return false }
             return width >= 400 && height >= 250
         }
+    }
+
+    /// The bridge registers its message window after attaching to the COM frame.
+    /// Its explicit "not ready" response is safe to retry. An ambiguous timeout
+    /// might already have delivered WM_COPYDATA, so never retry other errors.
+    func deliverOpen(current: () -> CADSession?, send: () -> Int32,
+                     retryDelay: Duration = .seconds(2), timeout: Duration = .seconds(120)) async -> Int32? {
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while ContinuousClock.now < deadline {
+            guard !Task.isCancelled, current() == self else { return nil }
+            let status = send()
+            guard status == 5 else { return status }
+            do { try await Task.sleep(for: retryDelay) } catch { return nil }
+        }
+        return 5
     }
 
     /// Use the same lock as launch.py to close the gap between the last check and replacement.

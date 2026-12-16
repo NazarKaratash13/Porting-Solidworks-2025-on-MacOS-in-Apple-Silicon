@@ -68,7 +68,7 @@ final class Engine: ObservableObject {
     private var listRefresh: Task<Void, Never>?
     private var queued: [String] = []
     private var setupDocuments: [URL] = []
-    private var forwarding = false
+    private var forwarding: CADSession?
     var onRunning: (() -> Void)?
     var onEnded: ((Bool) -> Void)?
 
@@ -365,6 +365,7 @@ final class Engine: ObservableObject {
     private func ended(status: Int32, log: URL) {
         windowTimer?.invalidate()
         process = nil
+        forwarding = nil
         queued.removeAll()
         lastExitStatus = status == 0 ? nil : status
         lastLog = log
@@ -401,6 +402,7 @@ final class Engine: ObservableObject {
                 let session = self.liveSession
                 if self.process == nil && session == nil {
                     timer.invalidate()
+                    self.forwarding = nil
                     self.queued.removeAll()
                     self.state = .ready
                     self.onEnded?(true)
@@ -409,8 +411,10 @@ final class Engine: ObservableObject {
                 if case .starting = self.state, session?.hasWindow == true {
                     self.state = .running
                     self.onRunning?()
-                    self.forwardQueued()
                 }
+                // A window on another Space can be absent from the onscreen list
+                // for the whole session. Delivery depends on the bridge, not focus.
+                if let session { self.forwardQueued(session) }
                 if self.process != nil && self.state == .running { timer.invalidate() }
             }
         }
@@ -467,20 +471,19 @@ final class Engine: ObservableObject {
         }
     }
 
-    /// Only retry the explicit "bridge not ready" result, so a failed acknowledgement
-    /// does not cause the same documents to be submitted twice.
-    private func forwardQueued() {
-        guard state == .running, !forwarding, !queued.isEmpty,
+    private func forwardQueued(_ observed: CADSession? = nil) {
+        guard isBusy, forwarding == nil, !queued.isEmpty,
+              let prefix = loadConfig()?["prefix"] as? String,
+              let target = observed ?? CADSession.read(prefix: prefix),
               let python = Engine.python() else { return }
         let paths = queued
         queued.removeAll()
-        forwarding = true
+        forwarding = target
         let script = engineDir.appendingPathComponent("launch.py").path
         let config = sessionConfig.path
         Task {
             let status = await Task.detached {
-                let deadline = ContinuousClock.now.advanced(by: .seconds(120))
-                while ContinuousClock.now < deadline {
+                await target.deliverOpen(current: { CADSession.read(prefix: prefix) }) {
                     let relay = Process()
                     relay.executableURL = python
                     relay.arguments = Engine.engineArguments(script, ["--config", config, "--open-in-running"] + paths)
@@ -488,14 +491,21 @@ final class Engine: ObservableObject {
                     relay.standardError = FileHandle.nullDevice
                     guard (try? relay.run()) != nil else { return Int32(1) }
                     relay.waitUntilExit()
-                    if relay.terminationStatus != 5 { return relay.terminationStatus }
-                    try? await Task.sleep(for: .seconds(2))
+                    return relay.terminationStatus
                 }
-                return Int32(5)
             }.value
-            forwarding = false
-            if status == 0 { showSolidworks() } else { alert = t(.finderOpenFailed) }
-            forwardQueued()
+            guard forwarding == target else { return }
+            forwarding = nil
+            guard let status, liveSession == target else { return }
+            if status == 0 {
+                // Receipt confirms a running COM host, not a successfully loaded document.
+                // Keep the launcher accessible if there is no visible CAD window yet.
+                if case .starting = state { state = .running }
+                showSolidworks()
+            } else {
+                alert = t(.finderOpenFailed)
+            }
+            forwardQueued(target)
         }
     }
 

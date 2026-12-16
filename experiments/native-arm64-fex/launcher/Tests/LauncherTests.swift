@@ -17,6 +17,7 @@ struct LauncherTests {
         try previewRevisions()
         try launcherIcons()
         sizeRefresh()
+        await documentDelivery()
         try designTables()
 
         precondition(NewUnits.template.arguments.isEmpty && NewUnits.mmgs.arguments == ["--new-units", "mmgs"])
@@ -348,6 +349,34 @@ struct LauncherTests {
         precondition(selection.current(in: recent())?.previewID != replaced.previewID)
         try FileManager.default.removeItem(at: url)
         precondition(selection.current(in: recent())?.name == "Bearing")
+    }
+
+    static func documentDelivery() async {
+        let target = CADSession(owner: 2, pid: 3, started: 100)
+        let replacement = CADSession(owner: 2, pid: 3, started: 200)
+        var sends = 0
+        // No visible window is required. Only the bridge-not-ready result may retry.
+        let accepted = await target.deliverOpen(current: { target }, send: {
+            sends += 1
+            return sends == 1 ? 5 : 0
+        }, retryDelay: .zero)
+        precondition(accepted == 0 && sends == 2)
+        sends = 0
+        let uncertain = await target.deliverOpen(current: { target }, send: {
+            sends += 1
+            return 6
+        }, retryDelay: .zero)
+        precondition(uncertain == 6 && sends == 1)
+        sends = 0
+        let stale = await target.deliverOpen(current: { sends == 0 ? target : replacement }, send: {
+            sends += 1
+            return 5
+        }, retryDelay: .zero)
+        precondition(stale == nil && sends == 1)
+        let ended = await target.deliverOpen(current: { nil }, send: { preconditionFailure("Missing session") })
+        precondition(ended == nil)
+        let expired = await target.deliverOpen(current: { target }, send: { preconditionFailure("Timeout") }, timeout: .zero)
+        precondition(expired == 5)
     }
 
     static func sizeRefresh() {
