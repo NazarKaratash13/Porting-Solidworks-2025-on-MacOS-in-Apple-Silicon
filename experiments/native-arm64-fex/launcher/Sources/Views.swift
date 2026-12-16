@@ -40,6 +40,17 @@ struct Tag: View {
     }
 }
 
+/// The system sidebar material, so the sidebar matches native macOS apps.
+struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        return view
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
 struct Card<Content: View>: View {
     let title: String
     let symbol: String
@@ -48,10 +59,15 @@ struct Card<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Label(title, systemImage: symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .symbolRenderingMode(.hierarchical)
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(coral)
+                    .frame(width: 28, height: 28)
+                    .background(accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(title).font(.system(size: 14, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                 if let badge { Tag(badge) }
             }
             content
@@ -101,7 +117,10 @@ struct LauncherView: View {
                 case .recent: RecentView(engine: engine, choose: openDocument, selection: $recent)
                 case .tables: TablesView(engine: engine)
                 case .programs: ProgramsView(engine: engine, manager: engine.manager, ansys: engine.ansys, ansysRequest: ansysRequest)
-                case .settings: ScrollView { settings.padding(.bottom, 20) }.scrollIndicators(.never)
+                case .settings: ScrollView {
+                    settings.frame(maxWidth: 720).padding(.bottom, 20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.scrollIndicators(.never)
                 }
             }
             .padding(.top, 32)
@@ -158,8 +177,8 @@ struct LauncherView: View {
                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? .white : Color(white: 0.77))
                     .padding(.horizontal, 11)
-                    .frame(height: 36)
-                    .background(selected ? .white.opacity(0.095) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                    .frame(height: 38)
+                    .background(selected ? accent.opacity(0.24) : .clear, in: RoundedRectangle(cornerRadius: 9))
                     .contentShape(RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(SurfaceButton())
@@ -210,23 +229,32 @@ struct LauncherView: View {
                 }
             }
             launchButton.padding(.top, 17)
-            status.padding(.top, 10).padding(.leading, 5)
-            Divider().padding(.vertical, 19)
-            navigation
-            Divider().padding(.vertical, 16)
-            ansysShortcut
-            if let release = updates.release, !updates.skipped, updates.phase == .idle {
-                Button { updates.sheet = .offer(release) } label: {
-                    Label(String(format: engine.t(.updateAvailable), release.version), systemImage: "arrow.down.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1).minimumScaleFactor(0.82)
-                        .padding(.horizontal, 9).frame(height: 30)
-                        .background(accent.opacity(0.23), in: RoundedRectangle(cornerRadius: 8))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    status.padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.top, 10)
+                    Divider().padding(.vertical, 19)
+                    navigation
+                    Divider().padding(.vertical, 16)
+                    ansysShortcut
+                    if let release = updates.release, !updates.skipped, updates.phase == .idle {
+                        Button { updates.sheet = .offer(release) } label: {
+                            Label(String(format: engine.t(.updateAvailable), release.version), systemImage: "arrow.down.circle.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1).minimumScaleFactor(0.82)
+                                .padding(.horizontal, 9).frame(height: 30)
+                                .background(accent.opacity(0.23), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 14)
+                    }
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 14)
             }
-            Spacer(minLength: 14)
+            .scrollBounceBehavior(.basedOnSize)
             Divider()
             ViewThatFits(in: .horizontal) {
                 footer(labels: true)
@@ -242,9 +270,7 @@ struct LauncherView: View {
         .padding(.top, 38)
         .padding(.bottom, 20)
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(LinearGradient(colors: [Color(red: 0.145, green: 0.135, blue: 0.165),
-                                            Color(red: 0.102, green: 0.108, blue: 0.134)],
-                                   startPoint: .top, endPoint: .center))
+        .background { SidebarMaterial().ignoresSafeArea() }
     }
 
     private var ansysShortcut: some View {
@@ -258,6 +284,7 @@ struct LauncherView: View {
                     .foregroundStyle(amber)
                     .frame(width: 19)
                 Text(verbatim: "ANSYS Student").font(.system(size: 13, weight: .medium))
+                    .lineLimit(1).minimumScaleFactor(0.82)
                 Spacer(minLength: 0)
                 Text(verbatim: "Beta").font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(amber)
@@ -405,7 +432,7 @@ struct LauncherView: View {
             .lineLimit(1).minimumScaleFactor(0.77)
             .padding(.horizontal, 7)
             .frame(maxWidth: .infinity)
-            .frame(height: 42)
+            .frame(height: 48)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(LinearGradient(colors: [Color(red: 0.90, green: 0.17, blue: 0.22), accentDeep], startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -423,8 +450,14 @@ struct LauncherView: View {
 
     // MARK: Settings
 
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text).font(.system(size: 17, weight: .semibold))
+            .accessibilityAddTraits(.isHeader)
+    }
+
     private var settings: some View {
         VStack(alignment: .leading, spacing: 14) {
+            sectionTitle("SOLIDWORKS")
             Card(title: engine.t(.graphics), symbol: "cube.transparent") {
                 Picker("", selection: $engine.graphics) {
                     ForEach(GraphicsPreset.allCases) { Text(engine.t($0.title)).tag($0) }
@@ -461,6 +494,7 @@ struct LauncherView: View {
                 .frame(maxWidth: 260, alignment: .leading)
                 Text(engine.t(.languageUsage)).font(.system(size: 12)).foregroundStyle(.secondary)
             }
+            sectionTitle(engine.t(.launcherTools)).padding(.top, 12)
             Card(title: engine.t(.interfaceLanguage), symbol: "globe") {
                 Picker("", selection: $engine.languageChoice) {
                     Text(engine.t(.systemLanguage) + " · " + UILanguage.system.nativeName).tag("system")
