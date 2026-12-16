@@ -61,7 +61,7 @@ Then build the app:
 
 ```sh
 python3 build-app.py "SOLIDWORKS 2025.app" --overlay overlay-dir --compat compat-dir \
-  --cadnativeui cadnativeui-dir --version 0.7.0
+  --cadnativeui cadnativeui-dir --version 0.7.5.29
 ```
 
 The script compiles the launcher, the two guest bridges (`x86_64-w64-mingw32-gcc`) and the Quick Look extensions. It writes the document types and the update settings of `release.json` into `Info.plist`, copies the license notices and signs the bundle ad hoc, or with `--identity` and `--keychain` with the release certificate (`release-keys.sh`).
@@ -79,7 +79,7 @@ Run the launcher tests with `bash test-launcher.sh`. GitHub Actions builds this 
 
 ## ANSYS Student beta
 
-Use the **ANSYS Student** sidebar shortcut or open **Programs → ANSYS Student 2027 R1 → Choose ZIP…** and select the original Windows x64 Student archive. **Install** is enabled if there is space for the extracted media and the installation reserve. Follow the vendor's installer and keep its default destination. **Launch Workbench** becomes available when the executable is found in the ANSYS prefix. The launcher can start SOLIDWORKS while the ANSYS process is active because they use separate prefixes and Wine servers.
+Use the **ANSYS Student** sidebar shortcut or open **Programs → ANSYS Student 2027 R1 → Choose ZIP…** and select the original Windows x64 Student archive. **Install** is enabled if there is space for the extracted media and the installation reserve. Follow the vendor's installer and keep its default destination. **Launch Workbench** becomes available when the executable is found in the ANSYS prefix. The two applications use separate prefixes. Testing reached the ANSYS installer window. A complete ANSYS installation, Workbench launch and concurrent use with SOLIDWORKS still need verification.
 
 If the installation does not fit, **Check wizard** uses just the ANSYS setup files in an independent test prefix. This can verify the window's startup. Workbench and dependency packages are excluded from this test. Wine and installer logs are under `ansys-student-271` in the launcher's support directory. The beta build uses a conservative 60 GB reserve beyond extracted media. A review build can enforce a project storage limit with `SWAnsysStorageLimit` and `SWAnsysStorageRoots` in its property list.
 

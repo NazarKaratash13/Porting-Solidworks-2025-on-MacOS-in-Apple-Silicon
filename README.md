@@ -59,13 +59,14 @@ Double-clicking a file opens it in SOLIDWORKS, or in the copy that's already run
 
 ## Get started
 
-The first-run wizard below is available in the local 0.7.5.29 release candidate. For older packages, use the instructions attached to that release.
+1. Download the DMG from [v0.7.5.29](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.5.29) on an Apple Silicon Mac with macOS 14 or later. Open the DMG, drag the launcher to Applications, then open it and choose **Install SOLIDWORKS**.
+2. Get the complete licensed **SOLIDWORKS 2025 SP5** kit from [SOLIDWORKS downloads](https://www.solidworks.com/support/downloads). In Installation Manager on Windows, choose **Download and share all files**. Copy the full folder to the Mac or mount the ISO, then select the folder or its top-level setup.exe. [Official download guide](https://help.solidworks.com/2025/english/SolidWorks/install_guide/t_download_software_.htm?id=36.0.0.2)
+3. Choose **Download Wine**, or select an existing MetalSharp Wine app. Python is included.
+4. Choose **Open Installation Manager**. The launcher creates an isolated Wine prefix and prepares WebView2. Complete the vendor installation and activation with your license. The program appears in **Programs** when the launcher finds the installed executable.
 
-1. Open the launcher on an Apple Silicon Mac with macOS 14 or later and choose **Install SOLIDWORKS**.
-2. Get the licensed **SOLIDWORKS 2025 SP5** media from [SOLIDWORKS downloads](https://www.solidworks.com/support/downloads). In the Windows Installation Manager choose **Download and share all files**. Copy the complete folder to the Mac or mount the ISO, then select the folder or its top-level setup.exe in the launcher. [SOLIDWORKS download guide](https://help.solidworks.com/2025/english/SolidWorks/install_guide/t_download_software_.htm?id=36.0.0.2)
-3. Choose **Download Wine**, or select an existing MetalSharp Wine runtime. The launcher includes its own Python.
-4. Choose **Open Installation Manager**. The launcher creates a separate Wine prefix and prepares Microsoft WebView2. Finish installation and activation in the vendor wizard using your license. The launcher adds SOLIDWORKS to Programs when it finds the installed executable.
-5. If you already have a compatible prefix, choose **Use an existing installation**.
+You can also choose **Use an existing installation** to import a compatible prefix. This preview uses ad hoc signing and requires a manual installation from GitHub.
+
+**ANSYS Student 2027 R1 is experimental.** The installer window opened in testing. A complete installation and a working Workbench session still need verification. The ANSYS launcher controls may fail on this build.
 
 The launcher updates itself: a new version shows under the version tags, with its notes. Updates are signed, change only the app, copy your settings first and can be undone in *Settings › Updates* ([how updates work](docs/UPDATES.md)). Close SOLIDWORKS before installing an update. **Report an issue** makes a ZIP file with your description, a screenshot and a redacted log for you to review and send yourself. **SOLIDWORKS activity** shows your total time and a daily calendar stored on this Mac. The **SOLIDWORKS language** picker applies the selected installed language on the next CAD launch. Automatic mode follows the first installed match in the macOS language list.
 
