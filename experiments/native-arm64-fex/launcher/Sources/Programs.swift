@@ -110,6 +110,17 @@ struct ToolMessage: Decodable {
     var fraction: Double? { bytes.flatMap { bytes in total.map { Double(bytes) / Double(max($0, 1)) } } }
 }
 
+/// Only for display. Install and move operations still check actual disk capacity.
+struct SizeRefresh {
+    private var last: (paths: Set<String>, time: ContinuousClock.Instant)?
+
+    mutating func begin(_ paths: Set<String>, force: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+        if !force, let last, last.paths == paths, now - last.time < .seconds(60) { return false }
+        last = (paths, now)
+        return true
+    }
+}
+
 /// Installs, moves and switches the programs of the launcher.
 @MainActor
 final class ProgramManager: ObservableObject {
@@ -132,6 +143,8 @@ final class ProgramManager: ObservableObject {
     private unowned let engine: Engine
     private var process: Process?
     private var sizing: Task<Void, Never>?
+    private var sizeRefresh = SizeRefresh()
+    private var scanInProgress = false
 
     init(engine: Engine) {
         self.engine = engine
@@ -140,47 +153,51 @@ final class ProgramManager: ObservableObject {
 
     var activeProgram: InstalledProgram? { programs.first { $0.id == active } }
 
-    func refresh(sizes measure: Bool = false) {
+    func refresh(sizes measure: Bool = false, reuseSizes: Bool = false) {
         let config = engine.readConfig()
+        engine.refreshYear(config)
         programs = ProgramConfig.programs(config)
         active = ProgramConfig.active(config)
         runtime = config["runtime_app"] as? String
         workspace = (config["local_workspace"] as? String).map { ($0 as NSString).expandingTildeInPath }
-        let paths = programs.map(\.prefix) + [runtime, workspace].compactMap { $0 }
+        let paths = Set(programs.map(\.prefix) + [runtime, workspace].compactMap { $0 })
         Task.detached {
             let gone = Set(paths.filter { !FileManager.default.fileExists(atPath: $0) })
             await MainActor.run { self.missing = gone }
         }
-        guard measure, work == nil else { return }
+        guard measure, work == nil, sizeRefresh.begin(paths, force: !reuseSizes) else { return }
         sizing?.cancel()
         sizing = Task {
-            for path in paths where !Task.isCancelled {
+            for path in paths.sorted() where !Task.isCancelled {
                 let size = await Task.detached(priority: .utility) { () -> Int64? in
                     Engine.run("/usr/bin/du", ["-sk", path]).split(separator: "\t").first.flatMap { Int64($0) }.map { $0 * 1024 }
                 }.value
-                sizes[path] = size
+                guard !Task.isCancelled else { return }
+                if sizes[path] != size { sizes[path] = size }
             }
         }
     }
 
     /// Versions already installed in the known prefixes, which earlier launchers did not record.
     func scan() async {
+        guard !scanInProgress, work == nil, !programs.isEmpty else { return }
+        scanInProgress = true
+        defer { scanInProgress = false }
+        // The first Python lookup runs an interpreter. Do it off the main thread.
+        _ = await Task.detached(priority: .utility) { Engine.python() }.value
         let known = programs
         guard !known.isEmpty, work == nil,
               let answer = await tool(["scan"] + Set(known.map(\.prefix)).sorted(), record: false),
-              let found = answer.prefixes else { return }
+              let found = answer.prefixes, work == nil, programs == known else { return }
         for scan in found {
             for program in scan.programs { toolbox[scan.prefix + "/" + program.program] = program.toolbox }
         }
+        guard let main = known.first(where: { $0.id == InstalledProgram.main }),
+              let match = found.first(where: { $0.prefix == main.prefix })?.programs.first(where: { $0.program == main.program }),
+              main.year != match.year || main.version != match.version else { return }
         try? engine.updateConfig { config in
-            for scan in found {
-                for program in scan.programs {
-                    if known.contains(where: { $0.id == InstalledProgram.main && $0.prefix == scan.prefix && $0.program == program.program }) {
-                        config["year"] = program.year
-                        config["version"] = program.version
-                    }
-                }
-            }
+            config["year"] = match.year
+            config["version"] = match.version
         }
         refresh()
     }

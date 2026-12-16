@@ -2,7 +2,30 @@ import AppKit
 import SwiftUI
 
 let accent = Color(red: 0.79, green: 0.16, blue: 0.23)
-let accentDeep = Color(red: 0.66, green: 0.10, blue: 0.18)
+let accentDeep = Color(red: 0.69, green: 0.055, blue: 0.16)
+let coral = Color(red: 1.0, green: 0.39, blue: 0.42)
+let amber = Color(red: 1.0, green: 0.74, blue: 0.22)
+
+/// Subtle pointer feedback without animation or a timer when the window is idle.
+struct SurfaceButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Feedback(label: configuration.label, pressed: configuration.isPressed)
+    }
+
+    private struct Feedback: View {
+        let label: ButtonStyleConfiguration.Label
+        let pressed: Bool
+        @State private var hovering = false
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            label
+                .background(.white.opacity(hovering && enabled ? 0.065 : 0), in: RoundedRectangle(cornerRadius: 9))
+                .opacity(!enabled ? 0.48 : pressed ? 0.7 : 1)
+                .onHover { hovering = $0 }
+        }
+    }
+}
 
 struct Tag: View {
     let text: String
@@ -27,16 +50,15 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Label(title, systemImage: symbol)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
+                    .font(.system(size: 14, weight: .semibold))
+                    .symbolRenderingMode(.hierarchical)
                 if let badge { Tag(badge) }
             }
             content
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.06)))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.047)))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.09)))
     }
 }
@@ -44,7 +66,7 @@ struct Card<Content: View>: View {
 enum Page: String, CaseIterable {
     case recent, tables, programs, settings
     var symbol: String {
-        switch self { case .recent: "clock"; case .tables: "tablecells"; case .programs: "shippingbox"; case .settings: "gearshape" }
+        switch self { case .recent: "clock.arrow.circlepath"; case .tables: "tablecells"; case .programs: "square.grid.2x2"; case .settings: "gearshape" }
     }
 }
 
@@ -54,6 +76,8 @@ struct LauncherView: View {
     @ObservedObject var engine: Engine
     let openDocument: () -> Void
     @AppStorage("page") private var page = Page.recent
+    @State private var recent = RecentSelection()
+    @State private var ansysRequest = 0
     @State private var showSetup = false
     @State private var showActivity = false
     @State private var showReport = false
@@ -64,26 +88,29 @@ struct LauncherView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 246)
+                .frame(width: 238)
             Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
             VStack(alignment: .leading, spacing: 16) {
-                Text(title(page))
-                    .font(.system(size: 28, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
+                if page != .recent {
+                    Text(title(page))
+                        .font(.system(size: 25, weight: .semibold))
+                        .frame(height: 34)
+                        .accessibilityAddTraits(.isHeader)
+                }
                 switch page {
-                case .recent: RecentView(engine: engine, choose: openDocument)
+                case .recent: RecentView(engine: engine, choose: openDocument, selection: $recent)
                 case .tables: TablesView(engine: engine)
-                case .programs: ProgramsView(engine: engine, manager: engine.manager, ansys: engine.ansys)
+                case .programs: ProgramsView(engine: engine, manager: engine.manager, ansys: engine.ansys, ansysRequest: ansysRequest)
                 case .settings: ScrollView { settings.padding(.bottom, 20) }.scrollIndicators(.never)
                 }
             }
-            .padding(.top, 36)
+            .padding(.top, 32)
             .padding(.bottom, page == .recent ? 20 : 0)
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 22)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(minWidth: Self.smallest.width, maxWidth: .infinity, minHeight: Self.smallest.height, maxHeight: .infinity)
-        .background(Color(red: 0.065, green: 0.077, blue: 0.102))
+        .background(Color(red: 0.062, green: 0.068, blue: 0.085))
         .overlay {
             if dropping {
                 RoundedRectangle(cornerRadius: 12).strokeBorder(accent, lineWidth: 3).padding(4).allowsHitTesting(false)
@@ -117,30 +144,27 @@ struct LauncherView: View {
 
     private var navigation: some View {
         VStack(spacing: 5) {
-            ForEach(Page.allCases, id: \.self) { item in
+            ForEach(Array(Page.allCases.enumerated()), id: \.element) { index, item in
                 let selected = page == item
                 Button { page = item } label: {
                     HStack(spacing: 10) {
                         Image(systemName: item.symbol)
                             .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(selected ? .white : .secondary)
+                            .foregroundStyle(selected ? coral : Color(white: 0.70))
                             .frame(width: 19)
                         Text(title(item)).lineLimit(1).minimumScaleFactor(0.82)
                         Spacer(minLength: 0)
-                        if selected {
-                            RoundedRectangle(cornerRadius: 2).fill(Color(red: 1, green: 0.45, blue: 0.50))
-                                .frame(width: 3, height: 17).accessibilityHidden(true)
-                        }
                     }
                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? .white : Color(white: 0.77))
                     .padding(.horizontal, 11)
-                    .frame(height: 37)
-                    .background(selected ? accent.opacity(0.24) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                    .frame(height: 36)
+                    .background(selected ? .white.opacity(0.095) : .clear, in: RoundedRectangle(cornerRadius: 9))
                     .contentShape(RoundedRectangle(cornerRadius: 9))
                 }
-                .buttonStyle(.plain)
-                .help(title(item))
+                .buttonStyle(SurfaceButton())
+                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                .help(title(item) + "  ⌘" + String(index + 1))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -185,8 +209,12 @@ struct LauncherView: View {
                         .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.80)
                 }
             }
-            Divider().overlay(.white.opacity(0.04)).padding(.vertical, 16)
+            launchButton.padding(.top, 17)
+            status.padding(.top, 10).padding(.leading, 5)
+            Divider().padding(.vertical, 19)
             navigation
+            Divider().padding(.vertical, 16)
+            ansysShortcut
             if let release = updates.release, !updates.skipped, updates.phase == .idle {
                 Button { updates.sheet = .offer(release) } label: {
                     Label(String(format: engine.t(.updateAvailable), release.version), systemImage: "arrow.down.circle.fill")
@@ -199,13 +227,7 @@ struct LauncherView: View {
                 .padding(.top, 14)
             }
             Spacer(minLength: 14)
-            VStack(alignment: .leading, spacing: 12) {
-                status
-                launchButton
-            }
-            .padding(11)
-            .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.08)))
+            Divider()
             ViewThatFits(in: .horizontal) {
                 footer(labels: true)
                 footer(labels: false)
@@ -216,15 +238,42 @@ struct LauncherView: View {
                 .foregroundStyle(.secondary)
                 .padding(.top, 14)
         }
-        .padding(.horizontal, 17)
-        .padding(.top, 39)
-        .padding(.bottom, 17)
+        .padding(.horizontal, 16)
+        .padding(.top, 38)
+        .padding(.bottom, 20)
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(red: 0.105, green: 0.117, blue: 0.150))
+        .background(LinearGradient(colors: [Color(red: 0.145, green: 0.135, blue: 0.165),
+                                            Color(red: 0.102, green: 0.108, blue: 0.134)],
+                                   startPoint: .top, endPoint: .center))
+    }
+
+    private var ansysShortcut: some View {
+        Button {
+            page = .programs
+            ansysRequest += 1
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "waveform.path")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(amber)
+                    .frame(width: 19)
+                Text(verbatim: "ANSYS Student").font(.system(size: 13, weight: .medium))
+                Spacer(minLength: 0)
+                Text(verbatim: "Beta").font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(amber)
+                    .padding(.vertical, 3).padding(.horizontal, 6)
+                    .background(amber.opacity(0.12), in: Capsule())
+            }
+            .padding(.horizontal, 11)
+            .frame(height: 38)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SurfaceButton())
+        .help("ANSYS Student 2027 R1")
     }
 
     private func footer(labels: Bool) -> some View {
-        HStack(spacing: labels ? 14 : 18) {
+        HStack(spacing: labels ? 9 : 18) {
             footerButton(engine.t(.openLogs), symbol: "doc.text.magnifyingglass", label: labels) {
                 try? FileManager.default.createDirectory(at: engine.logs, withIntermediateDirectories: true)
                 NSWorkspace.shared.open(engine.logs)
@@ -258,6 +307,7 @@ struct LauncherView: View {
             .fixedSize()
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(.secondary)
+            .accessibilityLabel(engine.t(.launcherTools))
             .help(engine.t(.launcherTools))
             if engine.state != .setup && !engine.isBusy {
                 footerButton(engine.t(.prefix), symbol: "folder.badge.gearshape", label: false) { showSetup = true }
@@ -278,6 +328,7 @@ struct LauncherView: View {
         .font(.system(size: 12, weight: .medium))
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
+        .accessibilityLabel(title)
         .help(title)
     }
 
@@ -328,8 +379,8 @@ struct LauncherView: View {
     private func statusLine(color: Color, text: String, detail: String?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Circle().fill(color).frame(width: 8, height: 8).shadow(color: color, radius: 4)
-                Text(text).font(.system(size: 13, weight: .semibold))
+                Circle().fill(color).frame(width: 7, height: 7)
+                Text(text).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
             }
             if let detail {
                 Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(5)
@@ -356,17 +407,18 @@ struct LauncherView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 42)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(LinearGradient(colors: [accent, accentDeep], startPoint: .topLeading, endPoint: .bottomTrailing))
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(red: 0.90, green: 0.17, blue: 0.22), accentDeep], startPoint: .topLeading, endPoint: .bottomTrailing))
             )
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.15)))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.16)))
             .foregroundStyle(.white)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(engine.blocked || { if case .starting = engine.state { return true } else { return false } }())
         .opacity({ if case .starting = engine.state { return 0.55 } else { return 1 } }())
-        .keyboardShortcut(.defaultAction)
+        .keyboardShortcut(.return, modifiers: .command)
+        .help((engine.state == .running ? engine.t(.bringToFront) : engine.t(.launch)) + "  ⌘↩")
     }
 
     // MARK: Settings

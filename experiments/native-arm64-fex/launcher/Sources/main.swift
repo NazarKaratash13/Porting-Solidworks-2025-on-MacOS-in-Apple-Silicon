@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         // Menu titles follow the launcher language.
-        observation = engine.$languageChoice.sink { [weak self] _ in
+        observation = engine.$languageChoice.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async { self?.buildMenu() }
         }
         // A session left by an earlier launcher keeps running: show it rather than start another.
@@ -146,6 +146,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         fileMenu.addItem(withTitle: titles.open, action: #selector(openDocument(_:)), keyEquivalent: "o")
         fileItem.submenu = fileMenu
         main.addItem(fileItem)
+        // Let the active text editor validate and perform the standard shortcuts.
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: engine.t(.editMenu))
+        edit.addItem(withTitle: engine.t(.editCut), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: engine.t(.editCopy), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: engine.t(.editPaste), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: engine.t(.editSelectAll), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        main.addItem(editItem)
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: titles.window)
         windowMenu.addItem(withTitle: "SOLIDWORKS 2025", action: #selector(NSWindow.makeKeyAndOrderFront(_:)), keyEquivalent: "")

@@ -6,6 +6,7 @@ struct ProgramsView: View {
     @ObservedObject var engine: Engine
     @ObservedObject var manager: ProgramManager
     @ObservedObject var ansys: AnsysManager
+    let ansysRequest: Int
     @State private var installing: InstallSheet.Version?
     @State private var pending: Move?
 
@@ -21,48 +22,52 @@ struct ProgramsView: View {
     private var locked: Bool { manager.work != nil || ansys.busy || engine.isBusy || engine.installingUpdate }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if let work = manager.work { progress(work) }
-                AnsysCard(manager: ansys, language: engine.language, updating: engine.installingUpdate || manager.work != nil)
-                Card(title: engine.t(.installed), symbol: "shippingbox") {
-                    ForEach(manager.programs) { program in
-                        if program != manager.programs.first { Divider().opacity(0.4) }
-                        row(program)
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let work = manager.work { progress(work) }
+                    AnsysCard(manager: ansys, language: engine.language, updating: engine.installingUpdate || manager.work != nil)
+                        .id("ansys")
+                    Card(title: engine.t(.installed), symbol: "shippingbox") {
+                        ForEach(manager.programs) { program in
+                            if program != manager.programs.first { Divider().opacity(0.4) }
+                            row(program)
+                        }
+                        Button(engine.t(.addInstalled)) { addInstalled() }.disabled(locked)
                     }
-                    Button(engine.t(.addInstalled)) { addInstalled() }.disabled(locked)
-                }
-                if let program = manager.activeProgram, !manager.missing.contains(program.prefix) {
-                    Card(title: "Toolbox", symbol: "wrench.adjustable") { toolbox(program) }
-                }
-                Card(title: engine.t(.otherVersions), symbol: "square.stack.3d.up", badge: engine.t(.beta)) {
-                    Text(engine.t(.otherVersionsNote)).font(.system(size: 12)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
-                        ForEach(ProgramConfig.years.reversed(), id: \.self, content: tile)
+                    if let program = manager.activeProgram, !manager.missing.contains(program.prefix) {
+                        Card(title: "Toolbox", symbol: "wrench.adjustable") { toolbox(program) }
                     }
-                }
-                Card(title: engine.t(.otherFiles), symbol: "externaldrive") {
-                    if let runtime = manager.runtime {
-                        files(engine.t(.wineRuntime), "gearshape.2", runtime, name: (runtime as NSString).lastPathComponent)
-                    }
-                    if let workspace = manager.workspace {
-                        Divider().opacity(0.4)
-                        files(engine.t(.workspace), "folder", workspace, name: (workspace as NSString).lastPathComponent)
-                    }
-                    Divider().opacity(0.4)
-                    HStack(spacing: 12) {
-                        Text(engine.t(.moveAllNote)).font(.system(size: 12)).foregroundStyle(.secondary)
+                    Card(title: engine.t(.otherVersions), symbol: "square.stack.3d.up", badge: engine.t(.beta)) {
+                        Text(engine.t(.otherVersionsNote)).font(.system(size: 12)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Button(engine.t(.moveAll)) { choose(everything()) }.disabled(locked || manager.programs.isEmpty)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                            ForEach(ProgramConfig.years.reversed(), id: \.self, content: tile)
+                        }
+                    }
+                    Card(title: engine.t(.otherFiles), symbol: "externaldrive") {
+                        if let runtime = manager.runtime {
+                            files(engine.t(.wineRuntime), "gearshape.2", runtime, name: (runtime as NSString).lastPathComponent)
+                        }
+                        if let workspace = manager.workspace {
+                            Divider().opacity(0.4)
+                            files(engine.t(.workspace), "folder", workspace, name: (workspace as NSString).lastPathComponent)
+                        }
+                        Divider().opacity(0.4)
+                        HStack(spacing: 12) {
+                            Text(engine.t(.moveAllNote)).font(.system(size: 12)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button(engine.t(.moveAll)) { choose(everything()) }.disabled(locked || manager.programs.isEmpty)
+                        }
                     }
                 }
+                .padding(.bottom, 20)
             }
-            .padding(.bottom, 20)
+            .scrollIndicators(.never)
+            .onChange(of: ansysRequest) { reader.scrollTo("ansys", anchor: .top) }
         }
-        .scrollIndicators(.never)
-        .onAppear { manager.refresh(sizes: true) }
+        .onAppear { manager.refresh(sizes: true, reuseSizes: true) }
         .task { await manager.scan() }
         .sheet(item: $installing) { InstallSheet(engine: engine, manager: manager, version: $0) }
         .confirmationDialog(engine.t(.moveQuestion), isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),

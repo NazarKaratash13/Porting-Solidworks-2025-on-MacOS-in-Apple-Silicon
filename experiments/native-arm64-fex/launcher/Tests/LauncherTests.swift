@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -13,6 +14,9 @@ struct LauncherTests {
         }
         programs()
         recents()
+        try previewRevisions()
+        try launcherIcons()
+        sizeRefresh()
         try designTables()
 
         precondition(NewUnits.template.arguments.isEmpty && NewUnits.mmgs.arguments == ["--new-units", "mmgs"])
@@ -286,6 +290,10 @@ struct LauncherTests {
         precondition(found.paths == ["W:\\Деталь.SLDPRT", "H:\\a \"b\".SLDASM"], "\(found.paths)")
         precondition(found.changed > Date(timeIntervalSince1970: 1_700_000_000) && found.changed < Date(timeIntervalSince1970: 1_900_000_000))
         precondition(RecentFiles.solidworksList(registry, year: 2023).paths.isEmpty)
+        let crlf = registry.replacingOccurrences(of: "\n", with: "\r\n")
+        precondition(RecentFiles.solidworksList(Data(crlf.utf8), year: 2025).paths == found.paths)
+        let adjacent = registry.replacingOccurrences(of: "\n\n[", with: "\n[")
+        precondition(RecentFiles.solidworksList(Data(adjacent.utf8), year: 2025).paths == found.paths)
 
         let prefix = URL(fileURLWithPath: "/prefix"), drives = ["W": URL(fileURLWithPath: "/work")]
         precondition(RecentFiles.url(of: "w:\\a\\b.SLDPRT", prefix: prefix, drives: drives)?.path == "/work/a/b.SLDPRT")
@@ -305,6 +313,69 @@ struct LauncherTests {
         precondition(files.merged(with: list, changed: time).map(\.name) == ["late", "two", "early"])
         files.record([url("one")], at: time.addingTimeInterval(90))
         precondition(files.merged(with: list, changed: time).map(\.name) == ["one", "late", "two", "early"])
+    }
+
+    static func previewRevisions() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Вал.SLDPRT")
+        let other = folder.appendingPathComponent("Bearing.SLDASM")
+        try Data([1]).write(to: url)
+        try Data([2]).write(to: other)
+        var history = RecentFiles()
+        history.record([url, other])
+        func recent() -> [RecentFile] { history.files(prefix: nil, year: 2025, drives: [:]) }
+        let files = recent()
+        let part = files.first { $0.kind == "sldprt" }!
+        precondition(part.revision?.size == 1 && recent() == files)
+        var selection = RecentSelection(id: part.id)
+        selection.query = "  вАл "
+        precondition(selection.matches(files) == [part])
+        selection.query = ".sldasm"
+        precondition(selection.current(in: selection.matches(files))?.name == "Bearing")
+        selection.query = "absent"
+        precondition(selection.current(in: selection.matches(files)) == nil)
+        selection.query = ""
+        precondition(selection.current(in: selection.matches(files)) == part)
+        // Same name, same length, same mtime, new file. Selection survives but content must change.
+        let date = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as! Date
+        try Data([3]).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        let replaced = selection.current(in: recent())!
+        precondition(replaced.id == part.id && replaced.previewID != part.previewID)
+        try Data([4, 5]).write(to: url)
+        precondition(selection.current(in: recent())?.previewID != replaced.previewID)
+        try FileManager.default.removeItem(at: url)
+        precondition(selection.current(in: recent())?.name == "Bearing")
+    }
+
+    static func sizeRefresh() {
+        var refresh = SizeRefresh()
+        let start = ContinuousClock.now
+        precondition(refresh.begin(["/a"], force: false, now: start))
+        precondition(!refresh.begin(["/a"], force: false, now: start + .seconds(59)))
+        precondition(refresh.begin(["/a"], force: false, now: start + .seconds(60)))
+        precondition(refresh.begin(["/b"], force: false, now: start + .seconds(61)))
+        precondition(refresh.begin(["/b"], force: true, now: start + .seconds(62)))
+    }
+
+    /// A valid AX label alone doesn't guarantee an icon-only button is visible.
+    @MainActor static func launcherIcons() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources")
+        var symbols = Set<String>()
+        for file in ["Views.swift", "RecentView.swift", "AnsysCard.swift"] {
+            let code = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            for match in code.matches(of: #/(?:systemName|systemImage|symbol|icon): "([a-z0-9.]+)"/#) {
+                symbols.insert(String(match.1))
+            }
+        }
+        precondition(symbols.contains("magnifyingglass"))
+        for symbol in symbols {
+            precondition(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil,
+                         "Missing launcher symbol \(symbol)")
+        }
     }
 
     static func designTables() throws {

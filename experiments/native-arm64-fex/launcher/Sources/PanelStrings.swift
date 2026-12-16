@@ -2,7 +2,8 @@ import Foundation
 
 /// Texts of the pages Recent, Excel and Programs and of the problem report.
 enum PanelKey: CaseIterable {
-    case tabRecent, tabTables, tabPrograms
+    case tabRecent, tabTables, tabPrograms, previousFile, nextFile, searchRecent, noMatches, expandPreview, shrinkPreview
+    case editMenu, editCut, editCopy, editPaste, editSelectAll
     case recentEmpty, recentEmptyNote, openFile, openInSolidworks, showInFinder, removeFromList, noPreview
     case tablesOn, tablesOnNote, tablesUpdate, tablesUpdateNote, tablesHow, tablesList, tablesNone
     case tablesEdit, tablesEditNote, openWorkbook, openModel, tablesNoExcel
@@ -142,6 +143,17 @@ let panelStrings: [PanelKey: [String]] = [
                 "Centimètres, grammes (CGS)", "Centímetros, gramos (CGS)", "センチメートル、グラム (CGS)", "Centímetros, gramas (CGS)"],
     .unitsIPS: ["Inches, pounds (IPS)", "Дюймы, фунты (IPS)", "Дюйми, фунти (IPS)", "英寸、磅 (IPS)", "Zoll, Pfund (IPS)", "Pouces, livres (IPS)",
                 "Pulgadas, libras (IPS)", "インチ、ポンド (IPS)", "Polegadas, libras (IPS)"],
+    .editMenu: ["Edit", "Правка", "Редагування", "编辑", "Bearbeiten", "Édition", "Edición", "編集", "Editar"],
+    .editCut: ["Cut", "Вырезать", "Вирізати", "剪切", "Ausschneiden", "Couper", "Cortar", "カット", "Recortar"],
+    .editCopy: ["Copy", "Копировать", "Копіювати", "拷贝", "Kopieren", "Copier", "Copiar", "コピー", "Copiar"],
+    .editPaste: ["Paste", "Вставить", "Вставити", "粘贴", "Einsetzen", "Coller", "Pegar", "ペースト", "Colar"],
+    .editSelectAll: ["Select All", "Выделить всё", "Вибрати все", "全选", "Alles auswählen", "Tout sélectionner", "Seleccionar todo", "すべてを選択", "Selecionar tudo"],
+    .previousFile: ["Previous file", "Предыдущий файл", "Попередній файл", "上一个文件", "Vorherige Datei", "Fichier précédent", "Archivo anterior", "前のファイル", "Arquivo anterior"],
+    .nextFile: ["Next file", "Следующий файл", "Наступний файл", "下一个文件", "Nächste Datei", "Fichier suivant", "Archivo siguiente", "次のファイル", "Próximo arquivo"],
+    .searchRecent: ["Search files", "Поиск файлов", "Пошук файлів", "搜索文件", "Dateisuche", "Rechercher un fichier", "Buscar archivos", "ファイルを検索", "Buscar arquivos"],
+    .noMatches: ["No matching files", "Файлы не найдены", "Файлів не знайдено", "未找到文件", "Keine Treffer", "Aucun fichier trouvé", "Sin resultados", "ファイルが見つかりません", "Nenhum arquivo encontrado"],
+    .expandPreview: ["Expand preview", "Развернуть просмотр", "Розгорнути перегляд", "展开预览", "Vorschau vergrößern", "Agrandir l’aperçu", "Ampliar vista previa", "プレビューを拡大", "Ampliar visualização"],
+    .shrinkPreview: ["Show thumbnails", "Показать миниатюры", "Показати мініатюри", "显示缩略图", "Vorschaubilder anzeigen", "Afficher les vignettes", "Mostrar miniaturas", "サムネールを表示", "Mostrar miniaturas"],
     .tabRecent: ["Recent", "Недавние", "Недавні", "最近", "Zuletzt", "Récents", "Recientes", "最近", "Recentes"],
     .tabTables: ["Excel", "Excel", "Excel", "Excel", "Excel", "Excel", "Excel", "Excel", "Excel"],
     .tabPrograms: ["Programs", "Программы", "Програми", "程序", "Programme", "Programmes", "Programas", "プログラム", "Programas"],

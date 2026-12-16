@@ -22,6 +22,13 @@ The app holds no SOLIDWORKS files, license, Wine runtime or Windows components. 
 
 In `config.json` the main installation stays at the top level, where earlier launchers read it. Other versions are entries of `programs`, each with its own `prefix`, `program` (path of `SLDWORKS.exe` in the prefix), `year` and `version`; `active_program` names the one in use. `design_tables` holds `enabled` and `update_table`. `moving` is there only while `programs.py` moves a folder, and the next start uses it to finish or undo an interrupted move.
 
+## Keyboard and preview
+
+- Use ⌘1–⌘4 for Recent, Excel, Programs and Settings. ⌘O opens a file picker. ⌘Return starts SOLIDWORKS or brings the running session forward.
+- In Recent, ⌘F filters by file name or extension. Return leaves the search field. Left and Right step through the results. Escape restores the filmstrip or clears the filter. Select the expand button in the preview to hide thumbnails without leaving the model.
+- The filmstrip and viewer share stored images. Small decoded meshes can be reused. Cache keys include file identity, size and timestamps, so the next refresh detects changes at the same path. Large meshes wait briefly during rapid selection, while a saved image can appear immediately.
+- Programs reuses folder sizes for up to a minute when switching tabs. Installation checks actual available space separately.
+
 ## What the launcher does
 
 - **Launch.** It writes a session config that points `launch.py` at the engine inside the bundle, then starts it. Files opened from Finder while SOLIDWORKS starts are queued. Once it runs, they go to the running copy through the guest bridge (`cadnativeui_bridge.exe --open`).
@@ -65,7 +72,7 @@ Run the launcher tests with `bash test-launcher.sh`. GitHub Actions builds this 
 
 ## ANSYS Student beta
 
-Open **Programs → ANSYS Student 2027 R1 → Choose ZIP…** and select the original Windows x64 Student archive. **Install** is enabled if there is space for the extracted media and the installation reserve. Follow the vendor's installer and keep its default destination. **Launch Workbench** becomes available when the executable is found in the ANSYS prefix. The launcher can start SOLIDWORKS while the ANSYS process is active because they use separate prefixes and Wine servers.
+Use the **ANSYS Student** sidebar shortcut or open **Programs → ANSYS Student 2027 R1 → Choose ZIP…** and select the original Windows x64 Student archive. **Install** is enabled if there is space for the extracted media and the installation reserve. Follow the vendor's installer and keep its default destination. **Launch Workbench** becomes available when the executable is found in the ANSYS prefix. The launcher can start SOLIDWORKS while the ANSYS process is active because they use separate prefixes and Wine servers.
 
 If the installation does not fit, **Check wizard** uses just the ANSYS setup files in an independent test prefix. This can verify the window's startup. Workbench and dependency packages are excluded from this test. Wine and installer logs are under `ansys-student-271` in the launcher's support directory. The beta build uses a conservative 60 GB reserve beyond extracted media. A review build can enforce a project storage limit with `SWAnsysStorageLimit` and `SWAnsysStorageRoots` in its property list.
 

@@ -1,8 +1,24 @@
 import Foundation
 
+/// A path is a stable selection, but an edit or an atomic save needs a new preview.
+struct PreviewRevision: Equatable {
+    let size: Int
+    let key: String
+
+    init?(_ url: URL) {
+        var info = stat()
+        guard url.withUnsafeFileSystemRepresentation({ stat($0, &info) }) == 0 else { return nil }
+        let m = info.st_mtimespec, c = info.st_ctimespec
+        size = Int(info.st_size)
+        key = "\(info.st_dev) \(info.st_ino) \(m.tv_sec).\(m.tv_nsec) \(c.tv_sec).\(c.tv_nsec) \(size)"
+    }
+}
+
 struct RecentFile: Identifiable, Equatable {
     let url: URL
     let date: Date
+    var revision: PreviewRevision?
+    var previewID: String { "\(revision?.key ?? "-") \(id)" }
     var id: String { url.path }
     var name: String { url.deletingPathExtension().lastPathComponent }
     var kind: String { url.pathExtension.lowercased() }
@@ -58,23 +74,36 @@ struct RecentFiles: Codable, Equatable {
         var list: [URL] = [], changed = Date.distantPast
         if let prefix {
             let folder = URL(fileURLWithPath: prefix, isDirectory: true)
-            if let text = try? String(decoding: Data(contentsOf: folder.appendingPathComponent("user.reg")), as: UTF8.self) {
-                let found = Self.solidworksList(text, year: year)
+            if let data = try? Data(contentsOf: folder.appendingPathComponent("user.reg")) {
+                let found = Self.solidworksList(data, year: year)
                 changed = found.changed
                 list = found.paths.compactMap { Self.url(of: $0, prefix: folder, drives: drives) }
             }
         }
-        return Array(merged(with: list, changed: changed)
-            .filter { documentExtensions.contains($0.kind) && FileManager.default.fileExists(atPath: $0.url.path) }
-            .prefix(Self.limit))
+        var result: [RecentFile] = []
+        for var file in merged(with: list, changed: changed) where documentExtensions.contains(file.kind) {
+            file.revision = PreviewRevision(file.url)
+            guard file.revision != nil || FileManager.default.fileExists(atPath: file.id) else { continue }
+            result.append(file)
+            if result.count == Self.limit { break }
+        }
+        return result
     }
 
     /// File1, File2… of "Recent File List" in the text of Wine's user.reg.
     static func solidworksList(_ text: String, year: Int) -> (paths: [String], changed: Date) {
+        solidworksList(Data(text.utf8), year: year)
+    }
+
+    // Only decode the registry section we need. Splitting the remainder used to
+    // allocate a substring for every subsequent line on each window activation.
+    static func solidworksList(_ data: Data, year: Int) -> (paths: [String], changed: Date) {
         let head = "[Software\\\\SolidWorks\\\\SOLIDWORKS \(year)\\\\Recent File List]"
-        guard let start = text.range(of: head) else { return ([], .distantPast) }
+        guard let start = data.range(of: Data(head.utf8))?.upperBound else { return ([], .distantPast) }
+        let end = data.range(of: Data("\n[".utf8), in: start..<data.endIndex)?.lowerBound ?? data.endIndex
+        let section = String(decoding: data[start..<end], as: UTF8.self)
         var files: [Int: String] = [:], changed = Date.distantPast
-        for line in text[start.upperBound...].split(separator: "\n", omittingEmptySubsequences: false).dropFirst() {
+        for line in section.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).dropFirst() {
             if line.isEmpty || line.hasPrefix("[") { break }
             if line.hasPrefix("#time="), let ticks = UInt64(line.dropFirst(6), radix: 16) {
                 changed = Date(timeIntervalSince1970: Double(ticks) / 1e7 - 11_644_473_600)  // a Windows FILETIME
@@ -117,6 +146,21 @@ struct RecentFiles: Codable, Equatable {
         guard let root = letter == "C" ? prefix.appendingPathComponent("drive_c", isDirectory: true) : drives[letter] else { return nil }
         return path.dropFirst(3).split(separator: "\\").reduce(root) { $0.appendingPathComponent(String($1)) }
             .resolvingSymlinksInPath()
+    }
+}
+
+/// Keep the user's choice across page switches and temporary search filters.
+struct RecentSelection {
+    var id: String?
+    var query = ""
+
+    func matches(_ files: [RecentFile]) -> [RecentFile] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? files : files.filter { $0.url.lastPathComponent.localizedStandardContains(term) }
+    }
+
+    func current(in files: [RecentFile]) -> RecentFile? {
+        files.first { $0.id == id } ?? files.first
     }
 }
 

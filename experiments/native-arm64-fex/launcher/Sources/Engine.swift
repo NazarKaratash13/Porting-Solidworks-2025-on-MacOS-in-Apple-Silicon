@@ -140,7 +140,11 @@ final class Engine: ObservableObject {
     /// The configuration of the program in use.
     func loadConfig() -> [String: Any]? { ProgramConfig.session(readConfig()) }
 
-    var year: Int { loadConfig()?["year"] as? Int ?? ProgramConfig.tested }
+    @Published private(set) var year = ProgramConfig.tested
+    func refreshYear(_ config: [String: Any]) {
+        let active = ProgramConfig.session(config)?["year"] as? Int ?? ProgramConfig.tested
+        if active != year { year = active }
+    }
     var productName: String { "SOLIDWORKS \(year)" }
 
     func refresh() {
@@ -233,9 +237,8 @@ final class Engine: ObservableObject {
     // MARK: Recent documents and design tables
 
     /// The drives of a session, as windowsPath uses them.
-    private var drives: [String: URL] {
+    private func drives(_ config: [String: Any]) -> [String: URL] {
         var drives: [String: URL] = [:]
-        let config = readConfig()
         let home = config["home_drive"] as? String ?? "H"
         if home.count == 1 { drives[home.uppercased()] = files.homeDirectoryForCurrentUser }
         if let workspace = config["local_workspace"] as? String {
@@ -246,8 +249,10 @@ final class Engine: ObservableObject {
 
     /// Off the main thread: a prefix in Documents waits for the macOS privacy prompt.
     func refreshLists() {
-        let config = loadConfig(), drives = drives, file = recentsFile, tables = tablesFolder
+        let raw = readConfig()
+        let config = ProgramConfig.session(raw), drives = drives(raw), file = recentsFile, tables = tablesFolder
         let prefix = config?["prefix"] as? String, year = config?["year"] as? Int ?? ProgramConfig.tested
+        if self.year != year { self.year = year }
         listRefresh?.cancel()
         listRefresh = Task.detached(priority: .utility) { [weak self] in
             guard !Task.isCancelled else { return }

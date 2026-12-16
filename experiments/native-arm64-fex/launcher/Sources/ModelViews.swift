@@ -10,28 +10,65 @@ actor ModelReader {
     private let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("\(Bundle.main.bundleIdentifier ?? "org.swv3.arm64-fex")/models", isDirectory: true)
 
+    // The filmstrip and the large preview share the embedded image. Keep only
+    // small meshes around for back-and-forth navigation. NSCache can evict both.
+    private let pictures: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 16 * 1024 * 1024
+        cache.countLimit = 40
+        return cache
+    }()
+    private let models: NSCache<NSString, SWStoredModel> = {
+        let cache = NSCache<NSString, SWStoredModel>()
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 3
+        return cache
+    }()
+
+    private func key(_ url: URL) -> NSString? {
+        PreviewRevision(url).map { "\($0.key) \(url.path)" as NSString }
+    }
+
     func model(_ url: URL) -> SWStoredModel? {
-        guard !Task.isCancelled, let model = SWStoredModel(url: url, triangleLimit: Self.limit), model.complete else { return nil }
+        guard !Task.isCancelled else { return nil }
+        let stamp = key(url)
+        if let stamp, let cached = models.object(forKey: stamp) { return cached }
+        guard let model = SWStoredModel(url: url, triangleLimit: Self.limit), model.complete, !Task.isCancelled else { return nil }
+        if let stamp, model.triangles <= 100_000, model.parts.count < 1000 {
+            let cost = model.parts.reduce(0) { total, part in
+                let mesh = part.mesh
+                return total + mesh.positions.count + mesh.normals.count + mesh.indices.count
+                    + mesh.faces.count + mesh.edges.count
+            }
+            if cost <= models.totalCostLimit { models.setObject(model, forKey: stamp, cost: cost) }
+        }
         return model
     }
 
     /// The picture SOLIDWORKS stored: all there is of a drawing and of an old document.
     func storedPicture(_ url: URL) -> NSImage? {
-        guard !Task.isCancelled, let image = SWCopyStoredPreview(url) else { return nil }
+        guard !Task.isCancelled else { return nil }
+        let stamp = key(url)
+        if let stamp, let cached = pictures.object(forKey: stamp) { return cached }
+        guard let image = SWCopyStoredPreview(url), !Task.isCancelled else { return nil }
         let trimmed = SWCopyTrimmedImage(image)
-        return NSImage(cgImage: trimmed, size: NSSize(width: trimmed.width, height: trimmed.height))
+        let result = NSImage(cgImage: trimmed, size: NSSize(width: trimmed.width, height: trimmed.height))
+        let cost = max(image.bytesPerRow * image.height, trimmed.bytesPerRow * trimmed.height)
+        if let stamp, cost <= pictures.totalCostLimit { pictures.setObject(result, forKey: stamp, cost: cost) }
+        return result
     }
 
     /// A small picture, kept in Caches until the document changes.
     func thumbnail(_ url: URL, width: Int, height: Int) -> NSImage? {
-        guard !Task.isCancelled,
-              let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]) else { return nil }
-        let key = "1 \(url.path) \(values.contentModificationDate?.timeIntervalSince1970 ?? 0) \(values.fileSize ?? 0) \(width)x\(height)"
+        guard !Task.isCancelled else { return nil }
+        if let image = storedPicture(url) { return image }
+        guard let stamp = key(url) else { return nil }
+        let key = "2 \(stamp) \(width)x\(height)"
         let name = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
         let cached = folder.appendingPathComponent(name + ".png")
         if let image = NSImage(contentsOf: cached) { return image }
-        if let image = storedPicture(url) { return image }
-        guard let model = model(url), let drawn = SWCopyModelImage(model, CGSize(width: width, height: height)) else { return nil }
+        guard let model = model(url), !Task.isCancelled,
+              let drawn = SWCopyModelImage(model, CGSize(width: width, height: height)), !Task.isCancelled else { return nil }
         try? files.createDirectory(at: folder, withIntermediateDirectories: true)
         try? NSBitmapImageRep(cgImage: drawn).representation(using: .png, properties: [:])?.write(to: cached, options: .atomic)
         trimCache()
@@ -58,6 +95,27 @@ private struct ModelCanvas: NSViewRepresentable {
     }
 }
 
+/// A quiet drafting grid behind the mesh, drawn only when the viewport changes.
+private struct DrawingSurface: View {
+    var body: some View {
+        LinearGradient(colors: [Color(red: 0.965, green: 0.973, blue: 0.987),
+                                Color(red: 0.77, green: 0.815, blue: 0.875)],
+                       startPoint: .top, endPoint: .bottom)
+            .overlay {
+                Canvas { context, size in
+                    var dots = Path()
+                    for x in stride(from: CGFloat(12), to: size.width, by: 24) {
+                        for y in stride(from: CGFloat(12), to: size.height, by: 24) {
+                            dots.addRect(CGRect(x: x, y: y, width: 1.5, height: 1.5))
+                        }
+                    }
+                    context.fill(dots, with: .color(.black.opacity(0.13)))
+                }
+                .allowsHitTesting(false)
+            }
+    }
+}
+
 /// A document to look at from all sides; the stored picture when it holds no model.
 struct DocumentView: View {
     @ObservedObject var engine: Engine
@@ -70,9 +128,7 @@ struct DocumentView: View {
 
     var body: some View {
         ZStack {
-            // The colours of the SOLIDWORKS view, on which its dark outlines are easy to see.
-            LinearGradient(colors: [Color(red: 0.93, green: 0.95, blue: 0.97), Color(red: 0.70, green: 0.76, blue: 0.83)],
-                           startPoint: .top, endPoint: .bottom)
+            DrawingSurface()
             switch content {
             case .loading:
                 ProgressView().controlSize(.small).colorScheme(.light)
@@ -90,15 +146,17 @@ struct DocumentView: View {
             }
         }
         .accessibilityLabel(file.url.lastPathComponent)
-        .task(id: file.id) {
+        .task(id: file.previewID, priority: .userInitiated) {
             content = .loading
-            // Passing over the list quickly does not read every document on the way.
-            try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
             let url = file.url
             let picture = await ModelReader.shared.storedPicture(url)
             guard !Task.isCancelled else { return }
             if let picture { content = .picture(picture) }
+            // Show the saved image immediately. Only defer costly large meshes
+            // while the user is moving through the filmstrip.
+            if !file.isDrawing, (file.revision?.size ?? Int.max) > 2_000_000 {
+                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            }
             if !file.isDrawing, let model = await ModelReader.shared.model(url) {
                 if !Task.isCancelled { content = .model(model) }
             } else if picture == nil, !Task.isCancelled { content = .nothing }
@@ -112,8 +170,7 @@ struct DocumentThumbnail: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.93, green: 0.95, blue: 0.97), Color(red: 0.76, green: 0.81, blue: 0.87)],
-                           startPoint: .top, endPoint: .bottom)
+            Color.white
             if let image {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(4)
             } else {
@@ -121,6 +178,10 @@ struct DocumentThumbnail: View {
                     .font(.system(size: 24, weight: .light)).foregroundStyle(.black.opacity(0.48))
             }
         }
-        .task(id: file.id) { image = await ModelReader.shared.thumbnail(file.url, width: 264, height: 168) }
+        .task(id: file.previewID, priority: .utility) {
+            image = nil
+            let result = await ModelReader.shared.thumbnail(file.url, width: 112, height: 112)
+            if !Task.isCancelled { image = result }
+        }
     }
 }

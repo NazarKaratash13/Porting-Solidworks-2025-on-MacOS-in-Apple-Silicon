@@ -11,13 +11,28 @@ struct AnsysCard: View {
     }
 
     var body: some View {
-        Card(title: "ANSYS Student 2027 R1", symbol: "waveform.path", badge: "Beta") {
-            if let archive = manager.archive {
-                Text(archive.lastPathComponent).font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
-            } else {
-                Text(text("Выберите ZIP с дистрибутивом ANSYS Student 2027 R1.",
-                          "Choose the ANSYS Student 2027 R1 distribution ZIP."))
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 12) {
+                Image(systemName: "waveform.path")
+                    .font(.system(size: 21, weight: .semibold)).foregroundStyle(amber)
+                    .frame(width: 40, height: 40)
+                    .background(amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(verbatim: "ANSYS Student 2027 R1").font(.system(size: 16, weight: .semibold)).foregroundStyle(Color.primary)
+                        Tag("Beta").foregroundStyle(amber)
+                    }
+                    if let archive = manager.archive {
+                        Text(archive.lastPathComponent).lineLimit(1).truncationMode(.middle).help(archive.path)
+                    } else if manager.installed {
+                        Text(text("Workbench установлен", "Workbench installed"))
+                    } else {
+                        Text(text("Выберите ZIP с дистрибутивом ANSYS Student.", "Choose the ANSYS Student distribution ZIP."))
+                    }
+                }
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let available = manager.inventory?.available, let required = manager.inventory?.required {
                 let a = Self.size(available), r = Self.size(required)
@@ -40,27 +55,53 @@ struct AnsysCard: View {
                 Text(text("Установщик завершён. Проверьте запуск Workbench.", "Installer closed. Check Workbench startup.")).font(.system(size: 12))
             }
             ViewThatFits(in: .horizontal) {
-                HStack { actions }
-                VStack(alignment: .leading) { actions }
+                HStack(spacing: 10) { actions }
+                VStack(alignment: .leading, spacing: 8) { actions }
             }
             .disabled(manager.busy || updating)
             if manager.canProbe && !manager.canInstall {
-                Text(text("«Проверить мастер» открывает окно установщика без пакетов Workbench и зависимостей.",
-                          "Check wizard opens the installer without Workbench or prerequisite packages."))
-                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Divider()
+                HStack(spacing: 14) {
+                    Text(text("Проверка откроет только мастер установки. Пакеты Workbench и зависимости в неё не входят.",
+                              "The wizard check opens setup only. It excludes Workbench and prerequisite packages."))
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(text("Проверить мастер", "Check wizard")) { Task { await manager.perform(.probe) } }
+                        .disabled(manager.busy || updating)
+                }
             }
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [amber.opacity(0.08), .white.opacity(0.04)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(amber.opacity(0.19)))
         .task { await manager.refresh() }
     }
 
     @ViewBuilder private var actions: some View {
-        Button(text("Выбрать ZIP…", "Choose ZIP…"), action: selectArchive)
-        Button(text("Установить", "Install")) { Task { await manager.perform(.install) } }.disabled(!manager.canInstall)
-        if manager.canProbe && !manager.canInstall {
-            Button(text("Проверить мастер", "Check wizard")) { Task { await manager.perform(.probe) } }
+        action(text("Выбрать ZIP…", "Choose ZIP…"), icon: "folder", highlight: !manager.canInstall && !manager.installed,
+               perform: selectArchive)
+        action(text("Установить", "Install"), icon: "arrow.down.circle", highlight: manager.canInstall && !manager.installed) {
+            Task { await manager.perform(.install) }
+        }.disabled(!manager.canInstall)
+        action(text("Запустить Workbench", "Launch Workbench"), icon: "play.fill", highlight: manager.installed) {
+            Task { await manager.perform(.run) }
+        }.disabled(!manager.installed)
+    }
+
+    private func action(_ label: String, icon: String, highlight: Bool, perform: @escaping () -> Void) -> some View {
+        Button(action: perform) {
+            Label(label, systemImage: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(highlight ? .black : .white)
+                .padding(.horizontal, 12).frame(height: 32)
+                .background(highlight ? amber : .white.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
         }
-        Button(text("Запустить Workbench", "Launch Workbench")) { Task { await manager.perform(.run) } }
-            .disabled(!manager.installed)
+        .buttonStyle(SurfaceButton())
     }
 
     private func selectArchive() {

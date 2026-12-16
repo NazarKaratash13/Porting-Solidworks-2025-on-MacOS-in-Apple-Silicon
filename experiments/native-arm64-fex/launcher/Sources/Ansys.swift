@@ -54,7 +54,10 @@ final class AnsysManager: ObservableObject {
     private func invoke(_ action: Operation, present: Bool = true) async -> Result? {
         guard !busy else { return nil }
         if present { error = nil; finished = nil }
-        guard let python = Engine.python() else {
+        operation = action
+        defer { operation = nil }
+        let interpreter = await Task.detached(priority: .utility) { Engine.python() }.value
+        guard let python = interpreter else {
             if present { error = engine.t(.errorNoPython) }
             return nil
         }
@@ -76,8 +79,6 @@ final class AnsysManager: ObservableObject {
         }
         let arguments = Engine.engineArguments(engine.engineDir.appendingPathComponent("ansys_student.py").path, args)
         let log = root.appendingPathComponent("launcher.log")
-        operation = action
-        defer { operation = nil }
         let result = await Task.detached(priority: .utility) { Self.call(python, arguments, log: log) }.value
         if let failure = result.error {
             if present { error = failure }
