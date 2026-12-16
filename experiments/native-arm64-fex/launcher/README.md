@@ -63,6 +63,12 @@ For an isolated launcher trial, pass `--no-finder-registration` to skip automati
 
 Run the launcher tests with `bash test-launcher.sh`. GitHub Actions builds this app, verifies its code signature and creates the DMG and ZIP. CI recompiles the Swift launcher, the Quick Look extensions and the guest bridge. It uses the checksummed overlay and Wine modules of the pinned release as inputs. Update the release pin and SHA-256 in `.github/workflows/macos-package.yml` when shipping rebuilt compatibility modules.
 
+## ANSYS Student beta
+
+Open **Programs → ANSYS Student 2027 R1 → Choose ZIP…** and select the original Windows x64 Student archive. **Install** is enabled if there is space for the extracted media and the installation reserve. Follow the vendor's installer and keep its default destination. **Launch Workbench** becomes available when the executable is found in the ANSYS prefix. The launcher can start SOLIDWORKS while the ANSYS process is active because they use separate prefixes and Wine servers.
+
+If the installation does not fit, **Check wizard** uses just the ANSYS setup files in an independent test prefix. This can verify the window's startup. Workbench and dependency packages are excluded from this test. Wine and installer logs are under `ansys-student-271` in the launcher's support directory. The beta build uses a conservative 60 GB reserve beyond extracted media. A review build can enforce a project storage limit with `SWAnsysStorageLimit` and `SWAnsysStorageRoots` in its property list.
+
 ## Quick Look
 
 `StoredModel.m` reads the display geometry that SOLIDWORKS saves with parts and assemblies, `ModelScene.m` turns it into a SceneKit scene and `ModelView.m` shows it. For drawings and files without that geometry, the extensions use the picture stored in the file, without starting SOLIDWORKS:

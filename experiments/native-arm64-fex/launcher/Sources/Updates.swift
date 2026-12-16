@@ -511,7 +511,7 @@ final class LauncherUpdates: ObservableObject {
                        prepare: @escaping @Sendable (URL, String, @escaping @Sendable (Double) -> Void) async throws
                            -> PreparedUpdate) async {
         guard !engine.installingUpdate else { return }
-        guard engine.readyToManage, engine.manager.work == nil else {
+        guard engine.readyToManage, engine.manager.work == nil, !engine.ansys.busy else {
             engine.alert = engine.t(.updateBusy)
             return
         }
@@ -534,7 +534,7 @@ final class LauncherUpdates: ObservableObject {
             phase = .installing
             var keepFolder = false
             defer { if !keepFolder { prepared.discard() } }
-            guard engine.isBusy == false, engine.liveSession == nil, engine.manager.work == nil else {
+            guard engine.isBusy == false, engine.liveSession == nil, engine.manager.work == nil, !engine.ansys.busy else {
                 engine.alert = engine.t(.updateBusy)
                 return
             }

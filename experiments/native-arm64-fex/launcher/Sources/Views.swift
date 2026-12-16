@@ -73,7 +73,7 @@ struct LauncherView: View {
                 switch page {
                 case .recent: RecentView(engine: engine, choose: openDocument)
                 case .tables: TablesView(engine: engine)
-                case .programs: ProgramsView(engine: engine, manager: engine.manager)
+                case .programs: ProgramsView(engine: engine, manager: engine.manager, ansys: engine.ansys)
                 case .settings: ScrollView { settings.padding(.bottom, 20) }.scrollIndicators(.never)
                 }
             }

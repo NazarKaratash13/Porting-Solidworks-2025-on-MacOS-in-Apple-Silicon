@@ -59,6 +59,7 @@ final class Engine: ObservableObject {
     /// An update, an installation or a move is under way: SOLIDWORKS does not start now.
     @Published var blocked = false
     private(set) lazy var manager = ProgramManager(engine: self)
+    private(set) lazy var ansys = AnsysManager(engine: self)
 
     private let defaults = UserDefaults.standard
     private let files = FileManager.default

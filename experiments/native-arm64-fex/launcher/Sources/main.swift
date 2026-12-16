@@ -90,11 +90,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !engine.isBusy && !engine.blocked
+        !engine.isBusy && !engine.blocked && !engine.ansys.busy
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard engine.manager.work != nil else { return .terminateNow }
+        guard engine.manager.work != nil || engine.ansys.busy else { return .terminateNow }
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         engine.alert = engine.t(.problemWorking)
@@ -106,7 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        if engine.isBusy || engine.blocked {
+        if engine.isBusy || engine.blocked || engine.ansys.busy {
             // The session continues; the launcher stays for documents opened in Finder.
             window.orderOut(nil)
             if engine.isBusy { NSApp.setActivationPolicy(.accessory) }

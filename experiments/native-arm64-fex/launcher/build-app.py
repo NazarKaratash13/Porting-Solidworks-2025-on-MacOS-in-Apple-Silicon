@@ -44,7 +44,8 @@ EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com
             "public.standard-tesselated-geometry-format": ["stl"], "com.autodesk.dxf": ["dxf"],
             "com.autodesk.dwg": ["dwg"]}
 ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
-          "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py")
+          "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
+          "ansys_student.py")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
 RELEASE = json.loads((HERE / "release.json").read_text())
 PROJECT = f"https://github.com/{RELEASE['repository']}"
@@ -226,6 +227,13 @@ def main():
         identity = ["--sign", args.identity] if args.identity else ["--sign", "-"]
         if args.keychain:
             identity += ["--keychain", args.keychain.resolve(strict=True)]
+        helpers = contents / "Helpers"
+        helpers.mkdir()
+        ansys = helpers / "AnsysRunner"
+        sp.run(["xcrun", "--sdk", "macosx", "clang++", "-arch", "arm64", "-mmacosx-version-min=14.0",
+                "-std=c++20", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-framework", "Foundation",
+                *sorted((HERE / "AnsysNative").glob("*.mm")), "-o", ansys], check=True)
+        sp.run(["codesign", "--force", *identity, "--timestamp=none", ansys], check=True)
         if args.identity:
             # The extensions keep their sandbox entitlements and take the app's certificate.
             for name in ("SOLIDWORKSThumbnail.appex", "SOLIDWORKSPreview.appex"):

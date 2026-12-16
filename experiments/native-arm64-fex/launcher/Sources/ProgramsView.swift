@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct ProgramsView: View {
     @ObservedObject var engine: Engine
     @ObservedObject var manager: ProgramManager
+    @ObservedObject var ansys: AnsysManager
     @State private var installing: InstallSheet.Version?
     @State private var pending: Move?
 
@@ -17,12 +18,13 @@ struct ProgramsView: View {
         var id: String { items.map(\.path).joined() + folder.path }
     }
 
-    private var locked: Bool { manager.work != nil || engine.isBusy || engine.installingUpdate }
+    private var locked: Bool { manager.work != nil || ansys.busy || engine.isBusy || engine.installingUpdate }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let work = manager.work { progress(work) }
+                AnsysCard(manager: ansys, language: engine.language, updating: engine.installingUpdate || manager.work != nil)
                 Card(title: engine.t(.installed), symbol: "shippingbox") {
                     ForEach(manager.programs) { program in
                         if program != manager.programs.first { Divider().opacity(0.4) }
