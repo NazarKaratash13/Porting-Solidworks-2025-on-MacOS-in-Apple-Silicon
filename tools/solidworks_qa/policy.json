@@ -1,0 +1,289 @@
+{
+  "checks": {
+    "oracle": {
+      "platforms": [
+        "mac",
+        "windows",
+        "portable"
+      ],
+      "profiles": [
+        "quick",
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "always": true,
+      "required": true
+    },
+    "portable": {
+      "platforms": [
+        "mac",
+        "portable"
+      ],
+      "profiles": [
+        "quick",
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "paths": [
+        "tools/",
+        "recompiler/",
+        "experiments/",
+        ".github/"
+      ],
+      "required": true
+    },
+    "launcher": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [
+        "quick",
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "paths": [
+        "experiments/native-arm64-fex/",
+        ".github/"
+      ],
+      "required": true
+    },
+    "glu": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "required": true
+    },
+    "gear": {
+      "platforms": [
+        "mac",
+        "windows"
+      ],
+      "profiles": [
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "repeat": {
+        "release": 3,
+        "nightly": 5
+      },
+      "required": true,
+      "max_regression": 0.2
+    },
+    "sanitizers": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [
+        "integration",
+        "release",
+        "nightly"
+      ],
+      "required": true
+    },
+    "installer-e2e": {
+      "platforms": ["mac"],
+      "profiles": ["release"],
+      "required": true,
+      "limits": "No runner yet: real SOLIDWORKS installation and use in disposable prefixes are required."
+    },
+    "preview-packaged": {
+      "platforms": ["mac"],
+      "profiles": ["release"],
+      "required": true,
+      "limits": "No runner yet: system preview must be bound to the exact candidate package."
+    },
+    "quicklook-system": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [],
+      "required": false
+    },
+    "quicklook-controller": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [
+        "integration",
+        "nightly"
+      ],
+      "required": false
+    },
+    "gdi-desktop-blit": {
+      "platforms": [
+        "mac"
+      ],
+      "profiles": [],
+      "required": false
+    },
+    "propertymanager-ui": {
+      "platforms": [
+        "mac",
+        "windows",
+        "portable"
+      ],
+      "profiles": [],
+      "required": false
+    }
+  },
+  "features": {
+    "installation.solidworks-2026": {
+      "checks": ["installer-e2e"],
+      "release_required": true,
+      "limits": "Licensed 2026 media, successful setup and functional launch are not yet verified.",
+      "stages": {"installer-e2e": ["media", "install", "launch", "document"]}
+    },
+    "installation.independent-updates": {
+      "checks": ["installer-e2e"],
+      "release_required": true,
+      "limits": "Isolation, repeated launches and independent updates require real versions and disposable prefixes.",
+      "stages": {"installer-e2e": ["prefix-isolation", "launch-both", "update-2025", "update-2026"]}
+    },
+    "ui.preview-packaged": {
+      "checks": ["preview-packaged"],
+      "release_required": true,
+      "limits": "A registered system provider must match the candidate package and show a real model.",
+      "stages": {"preview-packaged": ["candidate-binding", "registration", "model-frame", "interaction"]}
+    },
+    "gear.global-variables-and-equations": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "document",
+          "parameter-rebuild",
+          "changed-geometry"
+        ]
+      }
+    },
+    "gear.construction-circles-and-splines": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "sketch"
+        ]
+      }
+    },
+    "gear.rotation-and-mirror": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "sketch"
+        ]
+      }
+    },
+    "gear.extrude-cut-and-pattern": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "features",
+          "geometry"
+        ]
+      }
+    },
+    "gear.save-reopen-rebuild": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "initial-save-open",
+          "original-reopened",
+          "parameter-rebuild",
+          "changed-save-open",
+          "changed-reopened"
+        ]
+      }
+    },
+    "gear.visual-redraw": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "ui"
+        ]
+      }
+    },
+    "ui.command-inventory": {
+      "checks": [
+        "gear"
+      ],
+      "limits": "Win32-visible controls in the sampled states",
+      "stages": {
+        "gear": [
+          "ui"
+        ]
+      }
+    },
+    "ui.dpi-and-document-switch": {
+      "checks": [],
+      "limits": "Dedicated user interface scenario pending"
+    },
+    "ui.undo-redo": {
+      "checks": [],
+      "limits": "Dedicated undo/redo sequence pending"
+    },
+    "graphics.desktop-bitblt": {
+      "checks": [
+        "gdi-desktop-blit"
+      ],
+      "limits": "Desktop SRCCOPY return value and destination pixel on an active display"
+    },
+    "ui.quicklook-system": {
+      "checks": [
+        "quicklook-system"
+      ],
+      "limits": "Registered provider on the active desktop. Requires accessibility and screen capture permissions; includes model view changes."
+    },
+    "ui.quicklook-controller": {
+      "checks": [
+        "quicklook-controller"
+      ],
+      "limits": "Source controller, model pixels and invalid document only. Finder registration and packaged extension are not tested."
+    },
+    "graphics.nurbs": {
+      "checks": [
+        "glu"
+      ]
+    },
+    "native.memory-mapping": {
+      "checks": [
+        "sanitizers"
+      ],
+      "limits": "Native recompiler fixture; Wine and CAD are excluded"
+    },
+    "gear.circular-sketch-pattern": {
+      "checks": [
+        "gear"
+      ],
+      "stages": {
+        "gear": [
+          "sketch-pattern"
+        ]
+      }
+    },
+    "ui.propertymanager-boss-extrude": {
+      "checks": [
+        "propertymanager-ui"
+      ],
+      "limits": "Compositor crop of the Boss-Extrude OK and Cancel interiors in the sampled window state"
+    }
+  }
+}

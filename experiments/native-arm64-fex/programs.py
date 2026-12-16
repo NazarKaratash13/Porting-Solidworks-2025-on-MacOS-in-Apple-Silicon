@@ -12,7 +12,7 @@ downloaded: `install` runs an installer the user got from SOLIDWORKS, in a prefi
 unpacks the Toolbox models of such an installation kit."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import errno
 import fcntl
 import hashlib
@@ -39,6 +39,7 @@ from windows_image import Image
 VERSION_RESOURCE = 16
 MOVING = "moving"
 INSTALL_SPACE = 25 << 30  # the installer's files and the installation
+SERVER_STOP_TIMEOUT = 20  # pinned wineserver -k normally waits at most about 10.5 seconds
 # Wine's settings in the prefix the port is tested with: sharp text and lines on Retina displays, and no
 # Windows dialog offering Wine's own .NET and browser while the prefix is made.
 NEW_PREFIX = (
@@ -109,7 +110,36 @@ def entries(config):
 
 
 def lock_path(entry):
-    return Path(entry["lock"]).expanduser() if entry.get("lock") else Path(entry["prefix"]) / ".swv3-fex.lock"
+    return Path(entry["lock"]).expanduser() if entry.get("lock") else Path(entry["prefix"]).expanduser() / ".swv3-fex.lock"
+
+
+def prefix_lock_paths(config, prefix):
+    """All configured launch locks for this prefix, plus the default lock.
+
+    Canonicalize parent directories and reject hard-linked lock names to avoid
+    taking the same flock twice. Do not follow the final component: lock()
+    rejects symlinks.
+    """
+    place = os.path.realpath(os.path.expanduser(str(prefix)))
+    paths = [Path(place) / ".swv3-fex.lock"]
+    for entry in entries(config):
+        value = entry.get("prefix")
+        if value and os.path.realpath(os.path.expanduser(str(value))) == place:
+            paths.append(lock_path(entry))
+    canonical = sorted({path.parent.resolve() / path.name for path in paths}, key=os.fspath)
+    result, identities = [], set()
+    for path in canonical:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        if info and stat.S_ISREG(info.st_mode):
+            identity = (info.st_dev, info.st_ino)
+            if identity in identities:
+                raise RuntimeError(f"Multiple lock paths refer to the same file: {path}")
+            identities.add(identity)
+        result.append(path)
+    return result
 
 
 def idle_lock(path):
@@ -374,14 +404,28 @@ class Wine:
                         CADNATIVEUI_SW_COMPAT="1", CADNATIVEUI_MAC_COMMIT="1")
 
     def run(self, *command, **options):
-        return sp.run([self.wine, *command], env=self.env, cwd=self.env["WINEPREFIX"], stdout=sys.stderr,
+        options.setdefault("cwd", self.env["WINEPREFIX"])
+        return sp.run([self.wine, *command], env=self.env, stdout=sys.stderr,
                       stderr=sys.stderr, **options)
 
     def wait(self, timeout=None):
         sp.run([self.server, "-w"], env=self.env, check=True, timeout=timeout)
 
     def stop(self):
-        sp.run([self.server, "-k"], env=self.env, stderr=sp.DEVNULL)
+        try:
+            result = sp.run([self.server, "-k"], env=self.env, stderr=sp.PIPE, text=True, errors="replace",
+                            timeout=SERVER_STOP_TIMEOUT)
+        except sp.TimeoutExpired as error:
+            if error.stderr:
+                output = error.stderr.decode(errors="replace") if isinstance(error.stderr, bytes) else error.stderr
+                sys.stderr.write(output)
+            raise
+        if result.stderr:
+            sys.stderr.write(result.stderr)
+        # Wine returns 1 with no diagnostic when the server is absent, but 1
+        # can also mean failure; a diagnostic makes the latter explicit.
+        if result.returncode not in (0, 1) or (result.returncode == 1 and result.stderr):
+            raise Problem("failed", f"wineserver stop exited with status {result.returncode}")
 
     def import_registry(self, lines):
         with tempfile.NamedTemporaryFile("w", suffix=".reg", prefix=".setup-", encoding="ascii", newline="\r\n",
@@ -390,6 +434,56 @@ class Wine:
             file.flush()
             self.run("reg", "import", "C:\\" + Path(file.name).name, check=True)
         self.wait(300)
+
+
+@contextmanager
+def installer_drive(drives, folder, preserve=None):
+    """Reserve an unused DOS letter without replacing Wine's mounted devices.
+
+    A raw-device link such as d:: can make mountmgr restore d: when Wine
+    starts. Both names must therefore be vacant. H is reserved for the home
+    mapping made by install; Z is reserved for Wine's Unix root mapping.
+    """
+    for letter in "defgijklmnopqrstuvwxy":
+        path, device = drives / (letter + ":"), drives / (letter + "::")
+        if os.path.lexists(device):
+            continue
+        try:
+            path.symlink_to(folder, target_is_directory=True)
+        except FileExistsError:
+            continue
+        if os.path.lexists(device):
+            if path.is_symlink() and os.readlink(path) == str(folder):
+                path.unlink()
+            continue
+        try:
+            yield letter.upper() + ":"
+        finally:
+            # Do not remove a mapping that Wine or another actor replaced.
+            if (not preserve or not preserve()) and path.is_symlink() and os.readlink(path) == str(folder):
+                path.unlink()
+        return
+    raise Problem("failed", "No free Windows drive letter for the installer")
+
+
+@contextmanager
+def temporarily_unmap(path, preserve=None):
+    """Hide a symlink during a session and restore it without clobbering changes."""
+    original = None
+    if path.is_symlink():
+        original = os.readlink(path)
+        path.unlink()
+    elif os.path.lexists(path):
+        raise Problem("failed", f"Cannot temporarily unmap {path}: not a symlink")
+    try:
+        yield
+    finally:
+        if original is not None and (not preserve or not preserve()):
+            try:
+                path.symlink_to(original, target_is_directory=True)
+            except FileExistsError:
+                if not path.is_symlink() or os.readlink(path) != original:
+                    raise Problem("failed", f"Cannot restore {path}: mapping changed")
 
 
 def owner(cfg, prefix):
@@ -401,7 +495,7 @@ def owner(cfg, prefix):
 
 def install(cfg, release, cache, prefix, installer, source=None):
     """Run an installer in a new prefix (or again in one that was made earlier)."""
-    from launch import lock
+    from launch import lock, mapped_drive
 
     installer = installer.resolve(strict=True)
     session = Wine(cfg, release, cache, prefix)
@@ -414,14 +508,35 @@ def install(cfg, release, cache, prefix, installer, source=None):
     with ExitStack() as stack:
         if fresh and source:
             source = source.resolve(strict=True)
-            with idle_lock(lock_path(owner(cfg, source))):
+            with ExitStack() as source_locks:
+                for path in prefix_lock_paths(cfg, source):
+                    held = idle_lock(path)
+                    if held:
+                        source_locks.enter_context(held)
                 tell(stage="components")
                 copy_setup(source, prefix)
         prefix.mkdir(exist_ok=True)
         prefix = prefix.resolve()
         env["WINEPREFIX"] = str(prefix)
-        stack.enter_context(lock(prefix / ".swv3-fex.lock"))
-        stack.callback(session.stop)
+        for path in prefix_lock_paths(cfg, prefix):
+            stack.enter_context(lock(path))
+        mappings = stack.enter_context(ExitStack())
+        retain_mappings = False
+        def preserve_mappings():
+            return retain_mappings
+        def stop_before_unmapping():
+            nonlocal retain_mappings
+            try:
+                session.stop()
+            except KeyboardInterrupt as error:
+                retain_mappings = True
+                raise Problem("failed", f"Wine shutdown was interrupted; any temporary drive mappings were retained "
+                              f"in {prefix}") from error
+            except BaseException:
+                # The children may still be using these links. Keep them intact.
+                retain_mappings = True
+                raise
+        stack.callback(stop_before_unmapping)
         tell(stage="prefix")
         if not (prefix / "system.reg").is_file():
             # mscoree and mshtml off: Wine offers to download its own .NET and browser while it makes a prefix.
@@ -431,18 +546,20 @@ def install(cfg, release, cache, prefix, installer, source=None):
             del env["WINEDLLOVERRIDES"]
         session.import_registry(NEW_PREFIX)
         drives = prefix / "dosdevices"
-        for letter, folder in (("z:", None), ("d:", installer.parent), ("h:", Path.home())):
-            (drives / letter).unlink(missing_ok=True)
-            if folder:
-                (drives / letter).symlink_to(folder, target_is_directory=True)
+        if os.path.lexists(drives / "h::"):
+            raise Problem("failed", "The H: drive is assigned to a device")
+        mappings.enter_context(temporarily_unmap(drives / "z:", preserve_mappings))
+        mappings.enter_context(mapped_drive(prefix, "h", Path.home(), preserve=preserve_mappings))
+        drive = mappings.enter_context(installer_drive(drives, installer.parent, preserve_mappings))
         before = installed(prefix)
         tell(stage="installer")
-        guest = "D:\\" + installer.name
+        guest = drive + "\\" + installer.name
         command = (guest,) if installer.suffix.lower() == ".exe" else ("msiexec", "/i", guest)
-        result = run(*command).returncode
+        result = run(*command, cwd=installer.parent).returncode
         session.wait()  # the installer goes on in processes of its own
-        (drives / "d:").unlink(missing_ok=True)
-        (drives / "h:").unlink(missing_ok=True)  # launch.py maps the drives of a session
+        if result:
+            raise Problem("failed", f"Installer process returned status {result}; installation is unverified. "
+                          "Windows exit codes may be truncated; inspect the installer log before retrying.")
     programs = installed(prefix)
     tell(finished=True, prefix=str(prefix), programs=programs, status=result,
          new=[item for item in programs if item not in before])
@@ -609,7 +726,18 @@ def main():
     return 0
 
 
+termination_requested = False
+
+
+def terminate_once(_signum, _frame):
+    """Cancel once; repeated UI termination must not interrupt cleanup."""
+    global termination_requested
+    if not termination_requested:
+        termination_requested = True
+        raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
     os.umask(0o077)
-    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    signal.signal(signal.SIGTERM, terminate_once)
     raise SystemExit(main())
