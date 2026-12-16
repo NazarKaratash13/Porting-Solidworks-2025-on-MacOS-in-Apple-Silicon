@@ -30,9 +30,8 @@ actor ModelReader {
         let name = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
         let cached = folder.appendingPathComponent(name + ".png")
         if let image = NSImage(contentsOf: cached) { return image }
-        guard let model = model(url), let drawn = SWCopyModelImage(model, CGSize(width: width, height: height)) else {
-            return storedPicture(url)
-        }
+        if let image = storedPicture(url) { return image }
+        guard let model = model(url), let drawn = SWCopyModelImage(model, CGSize(width: width, height: height)) else { return nil }
         try? files.createDirectory(at: folder, withIntermediateDirectories: true)
         try? NSBitmapImageRep(cgImage: drawn).representation(using: .png, properties: [:])?.write(to: cached, options: .atomic)
         trimCache()
@@ -97,13 +96,12 @@ struct DocumentView: View {
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
             let url = file.url
+            let picture = await ModelReader.shared.storedPicture(url)
+            guard !Task.isCancelled else { return }
+            if let picture { content = .picture(picture) }
             if !file.isDrawing, let model = await ModelReader.shared.model(url) {
                 if !Task.isCancelled { content = .model(model) }
-            } else if let image = await ModelReader.shared.storedPicture(url) {
-                if !Task.isCancelled { content = .picture(image) }
-            } else if !Task.isCancelled {
-                content = .nothing
-            }
+            } else if picture == nil, !Task.isCancelled { content = .nothing }
         }
     }
 }
@@ -119,7 +117,8 @@ struct DocumentThumbnail: View {
             if let image {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(4)
             } else {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: file.url.path)).resizable().frame(width: 34, height: 34).opacity(0.7)
+                Image(systemName: file.isDrawing ? "doc.richtext" : "cube")
+                    .font(.system(size: 24, weight: .light)).foregroundStyle(.black.opacity(0.48))
             }
         }
         .task(id: file.id) { image = await ModelReader.shared.thumbnail(file.url, width: 264, height: 168) }

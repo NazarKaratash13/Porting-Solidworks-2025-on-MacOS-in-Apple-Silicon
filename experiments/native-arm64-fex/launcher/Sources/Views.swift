@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-let accent = Color(red: 0.86, green: 0.11, blue: 0.16)
-let accentDeep = Color(red: 0.55, green: 0.04, blue: 0.10)
+let accent = Color(red: 0.79, green: 0.16, blue: 0.23)
+let accentDeep = Color(red: 0.66, green: 0.10, blue: 0.18)
 
 struct Tag: View {
     let text: String
@@ -49,7 +49,7 @@ enum Page: String, CaseIterable {
 }
 
 struct LauncherView: View {
-    static let size = NSSize(width: 1080, height: 680), smallest = NSSize(width: 940, height: 600)
+    static let size = NSSize(width: 1080, height: 690), smallest = NSSize(width: 940, height: 600)
 
     @ObservedObject var engine: Engine
     let openDocument: () -> Void
@@ -63,10 +63,13 @@ struct LauncherView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            hero
-                .frame(width: 320)
-            VStack(spacing: 14) {
-                tabs
+            sidebar
+                .frame(width: 246)
+            Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
+            VStack(alignment: .leading, spacing: 16) {
+                Text(title(page))
+                    .font(.system(size: 28, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                 switch page {
                 case .recent: RecentView(engine: engine, choose: openDocument)
                 case .tables: TablesView(engine: engine)
@@ -74,13 +77,13 @@ struct LauncherView: View {
                 case .settings: ScrollView { settings.padding(.bottom, 20) }.scrollIndicators(.never)
                 }
             }
-            .padding(.top, 16)
-            .padding(.bottom, page == .recent ? 18 : 0)
-            .padding(.trailing, 24)
+            .padding(.top, 36)
+            .padding(.bottom, page == .recent ? 20 : 0)
+            .padding(.horizontal, 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .frame(minWidth: Self.smallest.width, maxWidth: .infinity, minHeight: Self.smallest.height, maxHeight: .infinity)
-        .background(background)
+        .background(Color(red: 0.065, green: 0.077, blue: 0.102))
         .overlay {
             if dropping {
                 RoundedRectangle(cornerRadius: 12).strokeBorder(accent, lineWidth: 3).padding(4).allowsHitTesting(false)
@@ -112,25 +115,36 @@ struct LauncherView: View {
         } message: { Text(engine.alert ?? engine.notice ?? "") }
     }
 
-    private var tabs: some View {
-        HStack(spacing: 4) {
+    private var navigation: some View {
+        VStack(spacing: 5) {
             ForEach(Page.allCases, id: \.self) { item in
+                let selected = page == item
                 Button { page = item } label: {
-                    Label(title(item), systemImage: item.symbol)
-                        .font(.system(size: 13, weight: .medium)).lineLimit(1)
-                        .padding(.horizontal, 14).frame(height: 30)
-                        .foregroundStyle(page == item ? .white : .secondary)
-                        .background(Capsule().fill(page == item ? Color.white.opacity(0.14) : .clear))
-                        .contentShape(Capsule())
+                    HStack(spacing: 10) {
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(selected ? .white : .secondary)
+                            .frame(width: 19)
+                        Text(title(item)).lineLimit(1).minimumScaleFactor(0.82)
+                        Spacer(minLength: 0)
+                        if selected {
+                            RoundedRectangle(cornerRadius: 2).fill(Color(red: 1, green: 0.45, blue: 0.50))
+                                .frame(width: 3, height: 17).accessibilityHidden(true)
+                        }
+                    }
+                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? .white : Color(white: 0.77))
+                    .padding(.horizontal, 11)
+                    .frame(height: 37)
+                    .background(selected ? accent.opacity(0.24) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                    .contentShape(RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(page == item ? .isSelected : [])
+                .help(title(item))
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(4)
-        .background(Capsule().fill(.white.opacity(0.06)))
-        .overlay(Capsule().strokeBorder(.white.opacity(0.09)))
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 
     private func title(_ page: Page) -> String {
@@ -158,68 +172,55 @@ struct LauncherView: View {
         return true
     }
 
-    private var background: some View {
-        ZStack {
-            LinearGradient(colors: [Color(white: 0.07), Color(white: 0.11)], startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [accent.opacity(0.45), .clear], center: .init(x: 0.08, y: 0.0),
-                           startRadius: 10, endRadius: 520)
-            RadialGradient(colors: [Color(red: 0.2, green: 0.35, blue: 0.9).opacity(0.18), .clear],
-                           center: .init(x: 0.95, y: 1.0), startRadius: 10, endRadius: 480)
-        }
-        .ignoresSafeArea()
-    }
-
-    // MARK: Hero
-
-    private var hero: some View {
+    private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Spacer().frame(height: 46)
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 112, height: 112)
-                .shadow(color: accent.opacity(0.55), radius: 26, y: 8)
-            Text(verbatim: engine.productName)
-                .font(.system(size: 29, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.8)
-                .padding(.top, 18)
-            Text(engine.t(.subtitle))
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.secondary)
-            HStack(spacing: 6) {
-                Tag("v\(Engine.version)")
-                Tag("Metal")
-                Tag("ARM64 · FEX")
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 42, height: 42)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: engine.productName)
+                        .font(.system(size: 16, weight: .bold)).lineLimit(1).minimumScaleFactor(0.80)
+                    Text(engine.t(.subtitle)).foregroundStyle(.secondary)
+                        .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.80)
+                }
             }
-            .padding(.top, 12)
+            Divider().overlay(.white.opacity(0.04)).padding(.vertical, 16)
+            navigation
             if let release = updates.release, !updates.skipped, updates.phase == .idle {
                 Button { updates.sheet = .offer(release) } label: {
                     Label(String(format: engine.t(.updateAvailable), release.version), systemImage: "arrow.down.circle.fill")
                         .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 12).frame(height: 28)
-                        .background(Capsule().fill(accent.opacity(0.28)))
-                        .overlay(Capsule().strokeBorder(accent.opacity(0.6)))
-                        .contentShape(Capsule())
+                        .lineLimit(1).minimumScaleFactor(0.82)
+                        .padding(.horizontal, 9).frame(height: 30)
+                        .background(accent.opacity(0.23), in: RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 14)
             }
-            Spacer()
-            status
-                .padding(.bottom, 14)
-            launchButton
-            // Long translations fall back to icons with tooltips instead of wrapping.
+            Spacer(minLength: 14)
+            VStack(alignment: .leading, spacing: 12) {
+                status
+                launchButton
+            }
+            .padding(11)
+            .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.08)))
             ViewThatFits(in: .horizontal) {
                 footer(labels: true)
                 footer(labels: false)
             }
-            .padding(.top, 12)
-            Text(engine.t(.keepLauncher))
-                .font(.system(size: 10))
+            .padding(.top, 15)
+            Text(verbatim: "v\(Engine.version)  ·  ARM64 / FEX")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 7)
-                .padding(.bottom, 15)
+                .padding(.top, 14)
         }
-        .padding(.horizontal, 32)
+        .padding(.horizontal, 17)
+        .padding(.top, 39)
+        .padding(.bottom, 17)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(red: 0.105, green: 0.117, blue: 0.150))
     }
 
     private func footer(labels: Bool) -> some View {
@@ -349,15 +350,16 @@ struct LauncherView: View {
                 Image(systemName: engine.state == .running ? "macwindow" : "play.fill")
                 Text(engine.state == .running ? engine.t(.bringToFront) : engine.t(.launch))
             }
-            .font(.system(size: 16, weight: .semibold))
+            .font(.system(size: 13, weight: .semibold))
+            .lineLimit(1).minimumScaleFactor(0.77)
+            .padding(.horizontal, 7)
             .frame(maxWidth: .infinity)
-            .frame(height: 48)
+            .frame(height: 42)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LinearGradient(colors: [accent, accentDeep], startPoint: .top, endPoint: .bottom))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(LinearGradient(colors: [accent, accentDeep], startPoint: .topLeading, endPoint: .bottomTrailing))
             )
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.18)))
-            .shadow(color: accent.opacity(0.45), radius: 16, y: 6)
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.15)))
             .foregroundStyle(.white)
             .contentShape(Rectangle())
         }
@@ -446,6 +448,7 @@ struct LauncherView: View {
                     Spacer()
                     Button(engine.t(.finderRepair)) { Task { await engine.repairFinder() } }
                         .controlSize(.small)
+                        .disabled(Engine.reviewBuild)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Label(engine.t(.finderPreviews), systemImage: "eye").font(.system(size: 11))

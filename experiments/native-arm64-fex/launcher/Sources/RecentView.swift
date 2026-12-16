@@ -97,15 +97,22 @@ struct RecentView: View {
     }
 
     private var empty: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "cube.transparent").font(.system(size: 46, weight: .light)).foregroundStyle(.secondary)
-            Text(engine.t(.recentEmpty)).font(.system(size: 16, weight: .semibold))
+        VStack(spacing: 13) {
+            Image(systemName: "cube.transparent")
+                .font(.system(size: 32, weight: .light))
+                .foregroundStyle(Color(red: 1, green: 0.53, blue: 0.57))
+                .frame(width: 72, height: 72)
+                .background(accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 19))
+                .overlay(RoundedRectangle(cornerRadius: 19).strokeBorder(accent.opacity(0.3)))
+                .accessibilityHidden(true)
+            Text(engine.t(.recentEmpty)).font(.system(size: 20, weight: .semibold))
             Text(engine.t(.recentEmptyNote)).font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button(action: choose) { Label(engine.t(.openFile), systemImage: "folder") }.controlSize(.large).padding(.top, 4)
+            Button(action: choose) { Label(engine.t(.openFile), systemImage: "folder") }
+                .controlSize(.large).padding(.top, 4)
         }
         .padding(30)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .strokeBorder(style: StrokeStyle(lineWidth: 1.2, dash: [6, 5])).foregroundStyle(.white.opacity(0.18)))
+        .background(.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.09)))
     }
 }

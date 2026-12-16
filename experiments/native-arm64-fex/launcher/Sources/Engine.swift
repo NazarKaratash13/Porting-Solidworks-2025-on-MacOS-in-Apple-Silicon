@@ -64,6 +64,7 @@ final class Engine: ObservableObject {
     private let files = FileManager.default
     private var process: Process?
     private var windowTimer: Timer?
+    private var listRefresh: Task<Void, Never>?
     private var queued: [String] = []
     private var setupDocuments: [URL] = []
     private var forwarding = false
@@ -73,9 +74,13 @@ final class Engine: ObservableObject {
     let support = Engine.folder("Library/Application Support/SOLIDWORKS ARM64", test: "support")
     let logs = Engine.folder("Library/Logs/SOLIDWORKS-ARM64", test: "logs")
 
+    static var reviewBuild: Bool { reviewRoot != nil }
+    private static let reviewRoot = (Bundle.main.object(forInfoDictionaryKey: "SWLauncherReviewRoot") as? String)
+        .flatMap { $0.hasPrefix("/") ? $0 : nil }
+
     /// A test copy of the launcher keeps its settings and logs in the folder SOLIDWORKS_LAUNCHER_TEST names.
     private static func folder(_ path: String, test: String) -> URL {
-        if let root = ProcessInfo.processInfo.environment["SOLIDWORKS_LAUNCHER_TEST"], root.hasPrefix("/") {
+        if let root = reviewRoot ?? ProcessInfo.processInfo.environment["SOLIDWORKS_LAUNCHER_TEST"], root.hasPrefix("/") {
             return URL(fileURLWithPath: root).appendingPathComponent(test, isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(path, isDirectory: true)
@@ -242,10 +247,15 @@ final class Engine: ObservableObject {
     func refreshLists() {
         let config = loadConfig(), drives = drives, file = recentsFile, tables = tablesFolder
         let prefix = config?["prefix"] as? String, year = config?["year"] as? Int ?? ProgramConfig.tested
-        Task.detached {
+        listRefresh?.cancel()
+        listRefresh = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
             let found = RecentFiles.read(file).files(prefix: prefix, year: year, drives: drives)
+            guard !Task.isCancelled else { return }
             let linked = DesignTable.read(tables, prefix: prefix, drives: drives)
+            guard let self else { return }
             await MainActor.run {
+                guard !Task.isCancelled else { return }
                 if self.recents != found { self.recents = found }
                 if self.designTables != linked { self.designTables = linked }
             }
@@ -522,6 +532,7 @@ final class Engine: ObservableObject {
 
     /// Registers the app and its Quick Look extensions and makes it the default for SOLIDWORKS documents.
     func repairFinder() async {
+        guard !Engine.reviewBuild else { return }
         let app = Bundle.main.bundleURL
         _ = Engine.run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
                        ["-f", app.path])
@@ -540,6 +551,7 @@ final class Engine: ObservableObject {
     }
 
     func configureFinderOnFirstRun() {
+        guard !Engine.reviewBuild else { return }
         Task {
             if defaults.string(forKey: "finderConfiguredVersion") != Engine.version {
                 await repairFinder()
