@@ -16,6 +16,13 @@ struct LauncherTests {
             precondition(SupportKey.allCases.allSatisfy { supportStrings[language]?[$0]?.isEmpty == false })
             precondition(PanelKey.allCases.allSatisfy { !panelText($0, language).isEmpty })
         }
+        // Every switcher and ANSYS text has all languages, with the same placeholders as English.
+        for key in WorkspaceKey.allCases {
+            let texts = workspaceStrings[key] ?? []
+            precondition(texts.count == UILanguage.allCases.count && texts.allSatisfy { !$0.isEmpty }, "\(key)")
+            let placeholders = texts[0].components(separatedBy: "%@").count
+            precondition(texts.allSatisfy { $0.components(separatedBy: "%@").count == placeholders }, "\(key)")
+        }
         programs()
         recents()
         try previewRevisions()
@@ -402,7 +409,7 @@ struct LauncherTests {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources")
         var symbols = Set<String>()
-        for file in ["Views.swift", "RecentView.swift", "AnsysCard.swift"] {
+        for file in ["Views.swift", "RecentView.swift", "Workspace.swift"] {
             let code = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             for match in code.matches(of: #/(?:systemName|systemImage|symbol|icon): "([a-z0-9.]+)"/#) {
                 symbols.insert(String(match.1))

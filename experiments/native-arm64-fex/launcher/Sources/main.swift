@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isMovableByWindowBackground = true
         window.title = "SOLIDWORKS 2025"
         window.delegate = self
-        window.contentView = NSHostingView(rootView: LauncherView(engine: engine) { [weak self] in self?.openDocument(nil) })
+        window.contentView = NSHostingView(rootView: LauncherView(engine: engine, ansys: engine.ansys) { [weak self] in self?.openDocument(nil) })
         window.contentMinSize = LauncherView.smallest
         window.center()
         window.setFrameAutosaveName("Launcher pages")  // the earlier launcher's window had one size
