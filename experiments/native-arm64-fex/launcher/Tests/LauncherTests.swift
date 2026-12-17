@@ -7,10 +7,21 @@ import Foundation
 struct LauncherTests {
     static func main() async throws {
         precondition(ReleaseVersion("0.10.0")! > ReleaseVersion("0.6.10")!)
+        precondition(ReleaseVersion("0.7.5.29")! > ReleaseVersion("0.7.5")!)
+        precondition(ReleaseVersion("0.7.5.29")! < ReleaseVersion("0.7.6")!)
+        precondition(ReleaseVersion("0.7.5.0") == ReleaseVersion("0.7.5"))
         precondition(ReleaseVersion("0.6.1-beta") == nil && ReleaseVersion("0.06.1") == nil)
+        precondition(ReleaseVersion("0.7.5.029") == nil && ReleaseVersion("0.7.5.29.1") == nil)
         for language in UILanguage.allCases {
             precondition(SupportKey.allCases.allSatisfy { supportStrings[language]?[$0]?.isEmpty == false })
             precondition(PanelKey.allCases.allSatisfy { !panelText($0, language).isEmpty })
+        }
+        // Every switcher and ANSYS text has all languages, with the same placeholders as English.
+        for key in WorkspaceKey.allCases {
+            let texts = workspaceStrings[key] ?? []
+            precondition(texts.count == UILanguage.allCases.count && texts.allSatisfy { !$0.isEmpty }, "\(key)")
+            let placeholders = texts[0].components(separatedBy: "%@").count
+            precondition(texts.allSatisfy { $0.components(separatedBy: "%@").count == placeholders }, "\(key)")
         }
         programs()
         recents()
@@ -109,6 +120,10 @@ struct LauncherTests {
         let release = try UpdateRelease.read(feed(payload()), source: source)
         precondition(release.version == "0.7.1" && release.size == 3 && release.archive.host == "example.org")
         precondition(release.isNewer(than: "0.7.0") && !release.isNewer(than: "0.7.1") && !release.isNewer(than: "0.10.0"))
+        let stable = try UpdateRelease.read(feed(payload { $0["version"] = "0.7.5" }), source: source)
+        precondition(!stable.isNewer(than: "0.7.5.29") && !stable.isNewer(than: "unknown"))
+        let preview = try UpdateRelease.read(feed(payload { $0["version"] = "0.7.5.29" }), source: source)
+        precondition(preview.isNewer(than: "0.7.5") && !preview.isNewer(than: "0.7.6"))
         precondition(release.feeds == [URL(string: "https://example.org/renamed/update.json")!])
         precondition(release.notes("ru") == "Исправления" && release.notes("ru-RU") == "Исправления" && release.notes("pt-BR") == "Fixes")
         func refused(_ data: Data, source: UpdateSource = source,
@@ -394,7 +409,7 @@ struct LauncherTests {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources")
         var symbols = Set<String>()
-        for file in ["Views.swift", "RecentView.swift", "AnsysCard.swift"] {
+        for file in ["Views.swift", "RecentView.swift", "Workspace.swift"] {
             let code = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             for match in code.matches(of: #/(?:systemName|systemImage|symbol|icon): "([a-z0-9.]+)"/#) {
                 symbols.insert(String(match.1))

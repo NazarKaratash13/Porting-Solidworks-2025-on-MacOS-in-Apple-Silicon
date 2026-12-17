@@ -257,8 +257,8 @@ final class ProgramManager: ObservableObject {
     func startInstall(year: Int, installer: URL, folder: URL) -> Bool {
         guard engine.readyToManage, work == nil, !engine.ansys.busy else { return false }
         let prefix = Self.place(for: year, in: folder)
-        // Reserve the operation before changing views. The Programs screen starts
-        // a background ANSYS status check when it appears.
+        // Reserve the operation before changing views. The ANSYS workspace starts
+        // a background ANSYS status check when it is selected.
         work = .installing(year, stage: "prefix")
         Task { await install(year: year, installer: installer, prefix: prefix) }
         return true

@@ -24,7 +24,8 @@ In `config.json` the main installation stays at the top level, where earlier lau
 
 ## Keyboard and preview
 
-- Use ⌘1–⌘4 for Recent, Excel, Programs and Settings. ⌘O opens a file picker. ⌘Return starts SOLIDWORKS or brings the running session forward.
+- The switcher at the top of the sidebar chooses **SOLIDWORKS** or **ANSYS**. ⌃Tab switches between them. Each keeps its own page, colour, status and launch button, and a dot marks the one that is running. Starting SOLIDWORKS from Finder or ⌘O switches to it.
+- For SOLIDWORKS use ⌘1–⌘4 for Recent, Excel, Programs and Settings; for ANSYS ⌘1 is Workbench and ⌘2 Settings. ⌘O opens a file picker. ⌘Return starts the selected application, or brings the running SOLIDWORKS session forward.
 - In Recent, ⌘F filters by file name or extension. Return leaves the search field. Left and Right step through the results. Escape restores the filmstrip or clears the filter. Select the expand button in the preview to hide thumbnails without leaving the model.
 - The filmstrip and viewer share stored images. Small decoded meshes can be reused. Cache keys include file identity, size and timestamps, so the next refresh detects changes at the same path. Large meshes wait briefly during rapid selection, while a saved image can appear immediately.
 - Programs reuses folder sizes for up to a minute when switching tabs. Installation checks actual available space separately.
@@ -61,7 +62,7 @@ Then build the app:
 
 ```sh
 python3 build-app.py "SOLIDWORKS 2025.app" --overlay overlay-dir --compat compat-dir \
-  --cadnativeui cadnativeui-dir --version 0.7.5.29
+  --cadnativeui cadnativeui-dir --version 0.7.5.30
 ```
 
 The script compiles the launcher, the two guest bridges (`x86_64-w64-mingw32-gcc`) and the Quick Look extensions. It writes the document types and the update settings of `release.json` into `Info.plist`, copies the license notices and signs the bundle ad hoc, or with `--identity` and `--keychain` with the release certificate (`release-keys.sh`).
@@ -79,7 +80,7 @@ Run the launcher tests with `bash test-launcher.sh`. GitHub Actions builds this 
 
 ## ANSYS Student beta
 
-Use the **ANSYS Student** sidebar shortcut or open **Programs → ANSYS Student 2027 R1 → Choose ZIP…** and select the original Windows x64 Student archive. **Install** is enabled if there is space for the extracted media and the installation reserve. Follow the vendor's installer and keep its default destination. **Launch Workbench** becomes available when the executable is found in the ANSYS prefix. The two applications use separate prefixes. Testing reached the ANSYS installer window. A complete ANSYS installation, Workbench launch and concurrent use with SOLIDWORKS still need verification.
+Choose **ANSYS** in the sidebar switcher. Its Workbench page has three steps: **Choose ZIP…** takes the original Windows x64 Student archive, **Install** is enabled if there is space for the extracted media and the installation reserve, and **Launch Workbench** becomes available when the executable is found in the ANSYS prefix. Follow the vendor's installer and keep its default destination. Once Workbench is installed, the sidebar button and ⌘Return launch it. The two applications use separate prefixes. Testing reached the ANSYS installer window. A complete ANSYS installation, Workbench launch and concurrent use with SOLIDWORKS still need verification.
 
 If the installation does not fit, **Check wizard** uses just the ANSYS setup files in an independent test prefix. This can verify the window's startup. Workbench and dependency packages are excluded from this test. Wine and installer logs are under `ansys-student-271` in the launcher's support directory. The beta build uses a conservative 60 GB reserve beyond extracted media. A review build can enforce a project storage limit with `SWAnsysStorageLimit` and `SWAnsysStorageRoots` in its property list.
 

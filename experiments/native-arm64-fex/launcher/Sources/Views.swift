@@ -40,6 +40,17 @@ struct Tag: View {
     }
 }
 
+/// The system sidebar material, so the sidebar matches native macOS apps.
+struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        return view
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
 struct Card<Content: View>: View {
     let title: String
     let symbol: String
@@ -48,10 +59,15 @@ struct Card<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Label(title, systemImage: symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .symbolRenderingMode(.hierarchical)
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(coral)
+                    .frame(width: 28, height: 28)
+                    .background(accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(title).font(.system(size: 14, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                 if let badge { Tag(badge) }
             }
             content
@@ -64,9 +80,12 @@ struct Card<Content: View>: View {
 }
 
 enum Page: String, CaseIterable {
-    case recent, tables, programs, settings
+    case recent, tables, programs, settings, ansys
     var symbol: String {
-        switch self { case .recent: "clock.arrow.circlepath"; case .tables: "tablecells"; case .programs: "square.grid.2x2"; case .settings: "gearshape" }
+        switch self {
+        case .recent: "clock.arrow.circlepath"; case .tables: "tablecells"; case .programs: "square.grid.2x2"
+        case .settings: "gearshape"; case .ansys: "waveform.path"
+        }
     }
 }
 
@@ -74,10 +93,12 @@ struct LauncherView: View {
     static let size = NSSize(width: 1080, height: 690), smallest = NSSize(width: 940, height: 600)
 
     @ObservedObject var engine: Engine
+    @ObservedObject var ansys: AnsysManager
     let openDocument: () -> Void
+    @AppStorage("product") private var product = Product.solidworks
     @AppStorage("page") private var page = Page.recent
+    @AppStorage("ansysPage") private var ansysPage = Page.ansys
     @State private var recent = RecentSelection()
-    @State private var ansysRequest = 0
     @State private var showSetup = false
     @State private var showActivity = false
     @State private var showReport = false
@@ -85,32 +106,71 @@ struct LauncherView: View {
     @State private var dropping = false
     @StateObject private var updates = LauncherUpdates()
 
+    /// The page on screen: each application remembers its own.
+    private var current: Page {
+        let stored = product == .solidworks ? page : ansysPage
+        return product.pages.contains(stored) ? stored : product.pages[0]
+    }
+
+    private func select(_ target: Page) {
+        if product == .solidworks { page = target } else { ansysPage = target }
+    }
+
+    /// Applications with a session, marked in the switcher.
+    private var running: Set<Product> {
+        var set = Set<Product>()
+        if engine.isBusy { set.insert(.solidworks) }
+        if ansys.operation == .run { set.insert(.ansys) }
+        return set
+    }
+
+    private func switchTo(_ target: Product) {
+        guard target != product else { return }
+        withAnimation(.snappy(duration: 0.24)) { product = target }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 238)
             Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
             VStack(alignment: .leading, spacing: 16) {
-                if page != .recent {
-                    Text(title(page))
+                if current != .recent && current != .ansys {
+                    Text(title(current))
                         .font(.system(size: 25, weight: .semibold))
                         .frame(height: 34)
                         .accessibilityAddTraits(.isHeader)
                 }
-                switch page {
+                switch current {
                 case .recent: RecentView(engine: engine, choose: openDocument, selection: $recent)
                 case .tables: TablesView(engine: engine)
-                case .programs: ProgramsView(engine: engine, manager: engine.manager, ansys: engine.ansys, ansysRequest: ansysRequest)
-                case .settings: ScrollView { settings.padding(.bottom, 20) }.scrollIndicators(.never)
+                case .programs: ProgramsView(engine: engine, manager: engine.manager, ansys: ansys)
+                case .ansys: AnsysWorkspace(engine: engine, manager: ansys, programs: engine.manager)
+                case .settings: ScrollView {
+                    settings.frame(maxWidth: 720).padding(.bottom, 20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.scrollIndicators(.never)
                 }
             }
+            .id(current)
+            .transition(.opacity)
             .padding(.top, 32)
-            .padding(.bottom, page == .recent ? 20 : 0)
+            .padding(.bottom, current == .recent ? 20 : 0)
             .padding(.horizontal, 22)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(alignment: .topTrailing) {
+                // A soft wash of the application's colour, static so an idle window costs nothing.
+                RadialGradient(colors: [product.tint.opacity(0.13), .clear], center: .topTrailing, startRadius: 0, endRadius: 520)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .frame(minWidth: Self.smallest.width, maxWidth: .infinity, minHeight: Self.smallest.height, maxHeight: .infinity)
         .background(Color(red: 0.062, green: 0.068, blue: 0.085))
+        .onChange(of: engine.state) { _, state in
+            // SOLIDWORKS starting from Finder or ⌘O brings its own workspace forward.
+            if case .starting = state { switchTo(.solidworks) }
+        }
         .overlay {
             if dropping {
                 RoundedRectangle(cornerRadius: 12).strokeBorder(accent, lineWidth: 3).padding(4).allowsHitTesting(false)
@@ -119,7 +179,7 @@ struct LauncherView: View {
         .onDrop(of: [.fileURL], isTargeted: $dropping, perform: drop)
         .preferredColorScheme(.dark)
         .environment(\.locale, Locale(identifier: engine.language.rawValue))
-        .sheet(isPresented: $showSetup) { SetupView(engine: engine, isPresented: $showSetup) { page = .programs } }
+        .sheet(isPresented: $showSetup) { SetupView(engine: engine, isPresented: $showSetup) { product = .solidworks; page = .programs } }
         .sheet(isPresented: $showActivity) { ActivityView(engine: engine) }
         .sheet(isPresented: $showReport) { ReportView(engine: engine) }
         .onAppear { if engine.state == .setup { showSetup = true } }
@@ -144,13 +204,13 @@ struct LauncherView: View {
 
     private var navigation: some View {
         VStack(spacing: 5) {
-            ForEach(Array(Page.allCases.enumerated()), id: \.element) { index, item in
-                let selected = page == item
-                Button { page = item } label: {
+            ForEach(Array(product.pages.enumerated()), id: \.element) { index, item in
+                let selected = current == item
+                Button { select(item) } label: {
                     HStack(spacing: 10) {
                         Image(systemName: item.symbol)
                             .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(selected ? coral : Color(white: 0.70))
+                            .foregroundStyle(selected ? product.tint : Color(white: 0.70))
                             .frame(width: 19)
                         Text(title(item)).lineLimit(1).minimumScaleFactor(0.82)
                         Spacer(minLength: 0)
@@ -158,8 +218,8 @@ struct LauncherView: View {
                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
                     .foregroundStyle(selected ? .white : Color(white: 0.77))
                     .padding(.horizontal, 11)
-                    .frame(height: 36)
-                    .background(selected ? .white.opacity(0.095) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                    .frame(height: 38)
+                    .background(selected ? product.tint.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 9))
                     .contentShape(RoundedRectangle(cornerRadius: 9))
                 }
                 .buttonStyle(SurfaceButton())
@@ -177,6 +237,7 @@ struct LauncherView: View {
         case .tables: engine.t(.tabTables)
         case .programs: engine.t(.tabPrograms)
         case .settings: engine.t(.settings)
+        case .ansys: engine.t(.ansysTab)
         }
     }
 
@@ -198,35 +259,54 @@ struct LauncherView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
+            ProductSwitcher(product: Binding(get: { product }, set: { switchTo($0) }),
+                            label: engine.t(.application), hint: engine.t(.switchHint), running: running)
             HStack(spacing: 10) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 42, height: 42)
-                    .accessibilityHidden(true)
+                if product == .solidworks {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable().frame(width: 42, height: 42)
+                        .accessibilityHidden(true)
+                } else {
+                    AnsysMark(size: 38).padding(2)
+                }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(verbatim: engine.productName)
-                        .font(.system(size: 16, weight: .bold)).lineLimit(1).minimumScaleFactor(0.80)
-                    Text(engine.t(.subtitle)).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text(verbatim: product == .solidworks ? engine.productName : "ANSYS Student")
+                            .font(.system(size: 16, weight: .bold)).lineLimit(1).minimumScaleFactor(0.80)
+                        if product == .ansys { Tag("Beta").foregroundStyle(amber) }
+                    }
+                    Text(product == .solidworks ? engine.t(.subtitle) : engine.t(.ansysSubtitle)).foregroundStyle(.secondary)
                         .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.80)
                 }
             }
+            .padding(.top, 16)
+            .id(product)
+            .transition(.opacity)
             launchButton.padding(.top, 17)
-            status.padding(.top, 10).padding(.leading, 5)
-            Divider().padding(.vertical, 19)
-            navigation
-            Divider().padding(.vertical, 16)
-            ansysShortcut
-            if let release = updates.release, !updates.skipped, updates.phase == .idle {
-                Button { updates.sheet = .offer(release) } label: {
-                    Label(String(format: engine.t(.updateAvailable), release.version), systemImage: "arrow.down.circle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1).minimumScaleFactor(0.82)
-                        .padding(.horizontal, 9).frame(height: 30)
-                        .background(accent.opacity(0.23), in: RoundedRectangle(cornerRadius: 8))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    status.padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .padding(.top, 10)
+                    Divider().padding(.vertical, 19)
+                    navigation
+                    if let release = updates.release, !updates.skipped, updates.phase == .idle {
+                        Button { updates.sheet = .offer(release) } label: {
+                            Label(String(format: engine.t(.updateAvailable), release.version), systemImage: "arrow.down.circle.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1).minimumScaleFactor(0.82)
+                                .padding(.horizontal, 9).frame(height: 30)
+                                .background(accent.opacity(0.23), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 16)
+                    }
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 14)
             }
-            Spacer(minLength: 14)
+            .scrollBounceBehavior(.basedOnSize)
             Divider()
             ViewThatFits(in: .horizontal) {
                 footer(labels: true)
@@ -242,34 +322,16 @@ struct LauncherView: View {
         .padding(.top, 38)
         .padding(.bottom, 20)
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(LinearGradient(colors: [Color(red: 0.145, green: 0.135, blue: 0.165),
-                                            Color(red: 0.102, green: 0.108, blue: 0.134)],
-                                   startPoint: .top, endPoint: .center))
-    }
-
-    private var ansysShortcut: some View {
-        Button {
-            page = .programs
-            ansysRequest += 1
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "waveform.path")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(amber)
-                    .frame(width: 19)
-                Text(verbatim: "ANSYS Student").font(.system(size: 13, weight: .medium))
-                Spacer(minLength: 0)
-                Text(verbatim: "Beta").font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(amber)
-                    .padding(.vertical, 3).padding(.horizontal, 6)
-                    .background(amber.opacity(0.12), in: Capsule())
+        .background {
+            ZStack {
+                SidebarMaterial()
+                // The selected application's colour at the top, under the switcher.
+                LinearGradient(colors: [product.tint.opacity(0.10), .clear], startPoint: .top, endPoint: .center)
+                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, 11)
-            .frame(height: 38)
-            .contentShape(Rectangle())
+            .ignoresSafeArea()
         }
-        .buttonStyle(SurfaceButton())
-        .help("ANSYS Student 2027 R1")
+        .task(id: product) { if product == .ansys { await ansys.refresh() } }
     }
 
     private func footer(labels: Bool) -> some View {
@@ -350,6 +412,30 @@ struct LauncherView: View {
     }
 
     @ViewBuilder private var sessionStatus: some View {
+        if product == .ansys { ansysStatus } else { solidworksStatus }
+    }
+
+    @ViewBuilder private var ansysStatus: some View {
+        if let error = ansys.error {
+            statusLine(color: .orange, text: engine.t(.errorTitle), detail: error)
+        } else if let operation = ansys.operation {
+            switch operation {
+            case .run: statusLine(color: .green, text: engine.t(.ansysRunning), detail: nil)
+            default:
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(operation == .status ? engine.t(.ansysChecking) : operation == .inspect ? engine.t(.inspecting) : engine.t(.preparing))
+                        .font(.system(size: 12, weight: .medium)).lineLimit(2)
+                }
+            }
+        } else if ansys.installed {
+            statusLine(color: .green, text: engine.t(.ansysReady), detail: nil)
+        } else {
+            statusLine(color: .orange, text: engine.t(.ansysNotInstalled), detail: nil)
+        }
+    }
+
+    @ViewBuilder private var solidworksStatus: some View {
         switch engine.state {
         case .starting(let since):
             TimelineView(.periodic(from: since, by: 1)) { context in
@@ -390,41 +476,76 @@ struct LauncherView: View {
     }
 
     private var launchButton: some View {
-        Button {
+        Group {
+            if product == .ansys { ansysLaunchButton } else { solidworksLaunchButton }
+        }
+    }
+
+    private func launchLabel(_ title: String, symbol: String, product: Product) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+            Text(title)
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .lineLimit(1).minimumScaleFactor(0.77)
+        .padding(.horizontal, 7)
+        .frame(maxWidth: .infinity)
+        .frame(height: 48)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(product.gradient))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.white.opacity(0.18)))
+        .shadow(color: product.tint.opacity(0.28), radius: 8, y: 3)
+        .foregroundStyle(product.onTint)
+        .contentShape(Rectangle())
+    }
+
+    private var solidworksLaunchButton: some View {
+        let starting: Bool = { if case .starting = engine.state { return true } else { return false } }()
+        let title = engine.state == .running ? engine.t(.bringToFront) : engine.t(.launch)
+        return Button {
             switch engine.state {
             case .running: engine.showSolidworks()
             case .setup: showSetup = true
             default: engine.launch()
             }
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: engine.state == .running ? "macwindow" : "play.fill")
-                Text(engine.state == .running ? engine.t(.bringToFront) : engine.t(.launch))
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .lineLimit(1).minimumScaleFactor(0.77)
-            .padding(.horizontal, 7)
-            .frame(maxWidth: .infinity)
-            .frame(height: 42)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(red: 0.90, green: 0.17, blue: 0.22), accentDeep], startPoint: .topLeading, endPoint: .bottomTrailing))
-            )
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.16)))
-            .foregroundStyle(.white)
-            .contentShape(Rectangle())
+            launchLabel(title, symbol: engine.state == .running ? "macwindow" : "play.fill", product: .solidworks)
         }
         .buttonStyle(.plain)
-        .disabled(engine.blocked || { if case .starting = engine.state { return true } else { return false } }())
-        .opacity({ if case .starting = engine.state { return 0.55 } else { return 1 } }())
+        .disabled(engine.blocked || starting)
+        .opacity(starting ? 0.55 : 1)
         .keyboardShortcut(.return, modifiers: .command)
-        .help((engine.state == .running ? engine.t(.bringToFront) : engine.t(.launch)) + "  ⌘↩")
+        .help(title + "  ⌘↩")
+    }
+
+    private var ansysLaunchButton: some View {
+        let running = ansys.operation == .run
+        let title = ansys.installed ? engine.t(.ansysLaunch) : engine.t(.ansysSetUp)
+        return Button {
+            if ansys.installed {
+                Task { await ansys.perform(.run) }
+            } else {
+                select(.ansys)
+            }
+        } label: {
+            launchLabel(title, symbol: ansys.installed ? "play.fill" : "arrow.down.circle", product: .ansys)
+        }
+        .buttonStyle(.plain)
+        .disabled(ansys.installed && (ansys.busy || engine.blocked))
+        .opacity(running ? 0.55 : 1)
+        .keyboardShortcut(.return, modifiers: .command)
+        .help(title + "  ⌘↩")
     }
 
     // MARK: Settings
 
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text).font(.system(size: 17, weight: .semibold))
+            .accessibilityAddTraits(.isHeader)
+    }
+
     private var settings: some View {
         VStack(alignment: .leading, spacing: 14) {
+            sectionTitle("SOLIDWORKS")
             Card(title: engine.t(.graphics), symbol: "cube.transparent") {
                 Picker("", selection: $engine.graphics) {
                     ForEach(GraphicsPreset.allCases) { Text(engine.t($0.title)).tag($0) }
@@ -461,6 +582,7 @@ struct LauncherView: View {
                 .frame(maxWidth: 260, alignment: .leading)
                 Text(engine.t(.languageUsage)).font(.system(size: 12)).foregroundStyle(.secondary)
             }
+            sectionTitle(engine.t(.launcherTools)).padding(.top, 12)
             Card(title: engine.t(.interfaceLanguage), symbol: "globe") {
                 Picker("", selection: $engine.languageChoice) {
                     Text(engine.t(.systemLanguage) + " · " + UILanguage.system.nativeName).tag("system")

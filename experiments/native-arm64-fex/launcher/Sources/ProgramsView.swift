@@ -6,7 +6,6 @@ struct ProgramsView: View {
     @ObservedObject var engine: Engine
     @ObservedObject var manager: ProgramManager
     @ObservedObject var ansys: AnsysManager
-    let ansysRequest: Int
     @State private var installing: InstallSheet.Version?
     @State private var pending: Move?
 
@@ -22,7 +21,7 @@ struct ProgramsView: View {
     private var locked: Bool { manager.work != nil || ansys.busy || engine.isBusy || engine.installingUpdate }
 
     var body: some View {
-        ScrollViewReader { reader in
+        ScrollViewReader { _ in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let work = manager.work { progress(work) }
@@ -43,8 +42,6 @@ struct ProgramsView: View {
                             ForEach(ProgramConfig.years.reversed(), id: \.self, content: tile)
                         }
                     }
-                    AnsysCard(manager: ansys, language: engine.language, updating: engine.installingUpdate || manager.work != nil)
-                        .id("ansys")
                     Card(title: engine.t(.otherFiles), symbol: "externaldrive") {
                         if let runtime = manager.runtime {
                             files(engine.t(.wineRuntime), "gearshape.2", runtime, name: (runtime as NSString).lastPathComponent)
@@ -65,7 +62,6 @@ struct ProgramsView: View {
                 .padding(.bottom, 20)
             }
             .scrollIndicators(.never)
-            .onChange(of: ansysRequest) { reader.scrollTo("ansys", anchor: .top) }
         }
         .onAppear { manager.refresh(sizes: true, reuseSizes: true) }
         .task { await manager.scan() }
