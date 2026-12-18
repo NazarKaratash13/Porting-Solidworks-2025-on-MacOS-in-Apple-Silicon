@@ -15,17 +15,39 @@
 `cadnativeui_bridge.c`, `experiments/native-arm64-fex/com-bridge/sw_bridge.c`,
 `experiments/native-arm64-fex/menu_icons.py`, лаунчер `launcher/Sources/CADSession.swift`.
 
-## Сделать
+## Сделано в облаке (ветка `lab/defect-triage`, не запускалось с SOLIDWORKS)
 
-1. Команда моста `--export-pdf <путь> [--sheet current|all]` с кодом возврата и
-   проверкой, что активный документ — чертёж. Для детали и сборки — понятная ошибка
-   (или печать снимка вида — отдельным заданием, не сейчас).
-2. Пункт меню «Напечатать…» и «Экспорт в PDF…» (панель сохранения Finder).
-3. Окно печати macOS: размер бумаги из листа чертежа (A4–A0, ANSI), ориентация.
-4. Запасной путь проверить, но не делать основным: есть ли CUPS в winspool сборки
-   MetalSharp-Wine (`wine reg query` принтеров, `winspool` журнал). Записать вывод.
-5. Тест в лаборатории: чертёж A3 → PDF → размер страницы 420×297 мм ±0,5 мм,
-   число листов совпадает, текст размеров извлекается из PDF.
+- `experiments/native-arm64-fex/drawing_pdf.py`: COM-часть. Проверяет, что активный документ —
+  чертёж, `GetExportFileData(1)` + `SetSheets` (текущий или все листы) +
+  `Extension.SaveAs(путь, 0, Silent|Copy, данные, 0, 0)` во временную папку внутри префикса,
+  переносит PDF в папку Mac, проверяет: PDF, страниц столько же, сколько листов, размер каждой
+  страницы равен листу ±0,5 мм (`GetProperties2`, индексы 5 и 6, метры). Пишет рядом
+  `*.job.json` для лаунчера (путь, листы, бумага A0–A4/ANSI, ориентация, масштаб 1:1).
+  Деталь и сборка: понятный отказ. Ошибка на любом шаге не оставляет файлов.
+- `drawing_pdf.Printing` отвечает на запросы `print` и `export-pdf`; `design_tables.DesignTables`
+  принимает `handlers` для других видов запросов.
+- Командная строка: `python3 drawing_pdf.py --export-pdf out.pdf --sheet all --wine … --prefix …
+  --bridge 'C:\…\SwBridge.exe'` (коды 0, 2, 3 не чертёж, 4 ошибка) и `--inspect file.pdf`
+  (размеры страниц без Wine).
+- Тесты: `experiments/native-arm64-fex/tests/test_drawing_pdf.py` (14, поддельный COM).
+
+## Осталось на Mac (только сборка, запуск и проверка)
+
+1. На открытом чертеже A3 запустить `drawing_pdf.py --export-pdf … --sheet all`, затем
+   `--inspect` на результат: 420×297 мм ±0,5. Если `SaveAs` вернул кортеж иначе (мост
+   по-другому отдаёт ByRef), поправить разбор ответа в `save_pdf` и записать вывод.
+   Проверить, что `ExportAs3D` есть (иначе код уже его пропускает).
+2. C: в `cadnativeui_bridge.c` перехватить команду печати SOLIDWORKS (как `design-table`
+   в `command_opens`) и оставить запрос `leave_request(L"print", command)`; пункт
+   «Экспорт в PDF…» — `export-pdf`. Значение `swCommands_Print` уточнить по API.
+3. `launch.py`: запускать службу таблиц и при выключенных таблицах, если нужна печать, и
+   передать `handlers={"print": Printing(…), "export-pdf": Printing(…)}` в
+   `design_tables.serve` (папка заданий `~/Library/Caches/SOLIDWORKS-ARM64/print`, scratch —
+   `bridge_dir`). `ask` — `DesignTables.ask`.
+4. Swift (`CADSession.swift` или новый файл): следить за `*.job.json`, открыть PDF в PDFKit,
+   `printOperation` с размером бумаги из задания, без «по размеру листа»; после печати или
+   отмены удалить PDF и задание. Для `save` — панель сохранения Finder.
+5. Запасной путь CUPS/winspool только проверить и записать вывод (`wine reg query` принтеров).
 
 ## Готово, когда
 
