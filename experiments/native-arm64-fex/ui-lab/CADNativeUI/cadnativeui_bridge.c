@@ -54,6 +54,7 @@
 #include <oleauto.h>
 #include <olectl.h>
 #include <shellapi.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -98,6 +99,8 @@ static IDispatch *app, *frame;
 static HWND frame_hwnd;
 static DWORD frame_thread, frame_process; /* the main thread of SOLIDWORKS, and its process */
 static BOOL closing; /* SOLIDWORKS said so; the user may still keep it open */
+static unsigned int call_depth, call_sequence; /* calls of this bridge into SOLIDWORKS that have not returned */
+static BOOL lifecycle_trace; /* CADNATIVEUI_LIFECYCLE=1: "DIAG" lines on stderr for tools/compat_lab/lifecycle_evidence.py */
 static LONG published_menu = -1;
 static WCHAR frame_title[512];
 static int menu_ticks = 5, idle_ticks;
@@ -187,19 +190,44 @@ struct request
     WCHAR text[1];
 };
 
+/* Diagnosis only (off unless CADNATIVEUI_LIFECYCLE=1): thread, nesting of calls into SOLIDWORKS, closing. */
+static void trace_lifecycle(const char *format, ...)
+{
+    va_list args;
+
+    if (!lifecycle_trace) return;
+    fprintf(stderr, "DIAG tick=%llu ", (unsigned long long)GetTickCount64());
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+    fprintf(stderr, " depth=%u thread=%lu closing=%d\n", call_depth, (unsigned long)GetCurrentThreadId(), closing);
+    fflush(stderr);
+}
+
 static HRESULT invoke(IDispatch *object, WCHAR *name, WORD flags, VARIANT *args, UINT count, VARIANT *result)
 {
     DISPID id, named = DISPID_PROPERTYPUT;
     DISPPARAMS params = {args, NULL, count, 0};
-    HRESULT hr = object ? IDispatch_GetIDsOfNames(object, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id) : E_POINTER;
+    unsigned int sequence = ++call_sequence;
+    HRESULT hr;
+
     VariantInit(result);
-    if (FAILED(hr)) return hr; /* E_POINTER: let_go() */
-    if (flags == DISPATCH_PROPERTYPUT)
+    if (!object) return E_POINTER; /* let_go() */
+    ++call_depth;
+    trace_lifecycle("COM_BEGIN seq=%u method=%ls flags=%u", sequence, name, flags);
+    hr = IDispatch_GetIDsOfNames(object, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id);
+    if (SUCCEEDED(hr))
     {
-        params.rgdispidNamedArgs = &named;
-        params.cNamedArgs = 1;
+        if (flags == DISPATCH_PROPERTYPUT)
+        {
+            params.rgdispidNamedArgs = &named;
+            params.cNamedArgs = 1;
+        }
+        hr = IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, flags, &params, result, NULL, NULL);
     }
-    return IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, flags, &params, result, NULL, NULL);
+    trace_lifecycle("COM_END seq=%u hr=%08lx", sequence, (unsigned long)hr);
+    --call_depth;
+    return hr;
 }
 
 static VARIANT integer(LONG value)
@@ -881,9 +909,11 @@ static void leave_events(void)
     IConnectionPoint *point = event_point;
 
     if (!point) return;
+    trace_lifecycle("UNADVISE_BEGIN");
     event_point = NULL;
     IConnectionPoint_Unadvise(point, event_cookie);
     IConnectionPoint_Release(point);
+    trace_lifecycle("UNADVISE_END");
 }
 
 static GUID events_iid;
@@ -959,6 +989,8 @@ static HRESULT STDMETHODCALLTYPE sink_invoke(IDispatch *sink, DISPID id, REFIID 
     LONG answer = S_OK;
 
     (void)sink; (void)iid; (void)lcid; (void)flags; (void)exception; (void)bad;
+    trace_lifecycle("EVENT_BEGIN id=%ld", (long)id);
+    if (id == event_command) trace_lifecycle("COMMAND_PRE command=%ld", (long)event_long(params, 0));
     if (id == event_prompt)
         answer = answer_prompt(event_long(params, 0), event_string(params, 1), event_long(params, 2), event_long(params, 3));
     else if (id == event_command)
@@ -968,12 +1000,16 @@ static HRESULT STDMETHODCALLTYPE sink_invoke(IDispatch *sink, DISPID id, REFIID 
     else if (id == event_new)
         set_new_units(params);
     else if (id == event_destroy)
+    {
         closing = TRUE; /* follow_window() does the rest: see leave_events() */
+        trace_lifecycle("DestroyNotify");
+    }
     if (result)
     {
         V_VT(result) = VT_I4;
         V_I4(result) = answer;
     }
+    trace_lifecycle("EVENT_END id=%ld", (long)id);
     return answer;
 }
 
@@ -1142,6 +1178,7 @@ static BOOL publish_menu(void)
     else if (++idle_ticks < FALLBACK_TICKS)
         return TRUE;
     idle_ticks = 0;
+    trace_lifecycle("MENU_CALL");
     if (get_long(frame, L"GetMenu", DISPATCH_METHOD, &menu) && menu != published_menu &&
         SetPropW(frame_hwnd, property_name, (HANDLE)(ULONG_PTR)(DWORD)menu))
     {
@@ -1211,10 +1248,12 @@ static BOOL attach_solidworks(DWORD patience)
  * holds keeps its process running for good, or makes it fail inside CoUninitialize on the way out. */
 static void let_go(void)
 {
+    trace_lifecycle("RELEASE_BEGIN");
     leave_events();
     if (frame) IDispatch_Release(frame);
     if (app) IDispatch_Release(app);
     frame = app = NULL;
+    trace_lifecycle("RELEASE_END");
 }
 
 /* Let go of SOLIDWORKS as soon as its window is hidden, also when DestroyNotify did not come.
@@ -1303,6 +1342,7 @@ int wmain(int argc, WCHAR **argv)
 
     if (argc > 2 && !wcscmp(argv[1], L"--open")) return forward_open(argc, argv);
     realview = graphics && !wcscmp(graphics, L"1");
+    lifecycle_trace = (graphics = _wgetenv(L"CADNATIVEUI_LIFECYCLE")) && !wcscmp(graphics, L"1");
     design_tables = tables && !wcscmp(tables, L"1");
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 2;
     if (!attach_solidworks(600000))
