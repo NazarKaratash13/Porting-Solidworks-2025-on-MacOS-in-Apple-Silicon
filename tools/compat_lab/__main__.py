@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-from . import command_coverage, controls, dashboard, visual
+from . import command_coverage, controls, dashboard, triage, visual
 
 
 def main():
@@ -24,6 +24,13 @@ def main():
     coverage = commands.add_parser("command-coverage", help="Summarize observed and untested Explorer catalog entries")
     coverage.add_argument("--run", type=Path, action="append", required=True)
     coverage.add_argument("--out", type=Path, required=True)
+    sort = commands.add_parser("triage", help="Group logs and lab reports by likely cause into a short agent brief")
+    sort.add_argument("--log", type=Path, action="append", default=[], help="Session log or folder of logs")
+    sort.add_argument("--report", type=Path, action="append", default=[], help="QA, UI Inspector or Explorer JSON")
+    sort.add_argument("--baseline", type=Path, help="An earlier triage.json: marks NEW, KNOWN, FIXED, REGRESSED")
+    sort.add_argument("--rules", type=Path, help="Alternative rule table (default triage_rules.json)")
+    sort.add_argument("--top", type=int, default=15, help="Groups listed in AGENT_BRIEF.md")
+    sort.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     try:
         if args.action == "inspect-ui":
@@ -34,6 +41,11 @@ def main():
             detected = controls.omission(args.reference, args.candidate, args.target, args.out)
             print(json.dumps({"detected": detected, "target": args.target, "kind": "negative-control"}))
             return 0 if detected else 1
+        if args.action == "triage":
+            result = triage.run(args.out, args.log, args.report, args.baseline, args.rules, args.top)
+            print(json.dumps({"groups": result["counts"]["groups"], "gate_failed": result["gate"]["failed"],
+                              "brief": str(args.out / "AGENT_BRIEF.md")}, ensure_ascii=False))
+            return 1 if result["gate"]["failed"] else 0
         if args.action == "command-coverage":
             if args.out.exists() or args.out.is_symlink():
                 raise ValueError("Refusing to overwrite an existing report")
@@ -46,7 +58,7 @@ def main():
             return 0
         dashboard.aggregate(args.out, args.qa, args.api, args.ui, args.explorer)
         print(args.out / "dashboard.html")
-    except (OSError, ValueError, TypeError, KeyError, ImportError) as error:
+    except (OSError, ValueError, TypeError, KeyError, ImportError, json.JSONDecodeError) as error:
         print(f"Compatibility Laboratory: {error}", file=sys.stderr)
         return 2
     return 0
