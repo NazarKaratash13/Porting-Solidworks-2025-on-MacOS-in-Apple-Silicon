@@ -288,7 +288,8 @@ def suspects(groups):
         if group["severity"] != "critical":
             continue
         for item in group.get("preceded_by", ()):
-            ranked[item["signature"]] += item["score"]
+            if index.get(item["signature"], {}).get("severity") != "expected":  # known noise explains nothing
+                ranked[item["signature"]] += item["score"]
     return [{"signature": s, "score": n, "group": index[s]["id"] if s in index else None,
              "category": index[s]["category"] if s in index else None} for s, n in ranked.most_common(5)]
 
