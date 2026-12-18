@@ -48,7 +48,8 @@ EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com
 ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
           "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
           "ansys_student.py", "setup_media.py", "setup_webview.py", "runtime.lock.json",
-          "drawing_pdf.py", "mac_apps.py", "cad-open.sh")
+          "drawing_pdf.py", "mac_apps.py", "cad-open.sh", "disk_budget.py", "install_sources.py",
+          "install_sources.json")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
 RELEASE = json.loads((HERE / "release.json").read_text())
 PROJECT = f"https://github.com/{RELEASE['repository']}"
