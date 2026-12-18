@@ -1,0 +1,25 @@
+--- a/experiments/native-arm64-fex/ui-lab/CADNativeUI/cadnativeui_bridge.c
++++ b/experiments/native-arm64-fex/ui-lab/CADNativeUI/cadnativeui_bridge.c
+@@ -968,7 +968,10 @@
+     else if (id == event_new)
+         set_new_units(params);
+     else if (id == event_destroy)
++    {
++        fprintf(stderr, "DIAG tick=%llu DestroyNotify\n", (unsigned long long)GetTickCount64()); fflush(stderr);
+         closing = TRUE; /* follow_window() does the rest: see leave_events() */
++    }
+     if (result)
+     {
+         V_VT(result) = VT_I4;
+@@ -1142,7 +1145,10 @@
+     else if (++idle_ticks < FALLBACK_TICKS)
+         return TRUE;
+     idle_ticks = 0;
+-    if (get_long(frame, L"GetMenu", DISPATCH_METHOD, &menu) && menu != published_menu &&
++    fprintf(stderr, "DIAG tick=%llu GetMenu begin closing=%d\n", (unsigned long long)GetTickCount64(), closing); fflush(stderr);
++    BOOL got_menu = get_long(frame, L"GetMenu", DISPATCH_METHOD, &menu);
++    fprintf(stderr, "DIAG tick=%llu GetMenu end success=%d closing=%d\n", (unsigned long long)GetTickCount64(), got_menu, closing); fflush(stderr);
++    if (got_menu && menu != published_menu &&
+         SetPropW(frame_hwnd, property_name, (HANDLE)(ULONG_PTR)(DWORD)menu))
+     {
+         published_menu = menu;
