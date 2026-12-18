@@ -711,6 +711,7 @@ def main():
                                   record_usage, session_bridge, UI_LANGUAGES)
     from menu_icons import menu_icons
     import design_tables
+    import mac_apps
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="Local JSON; do not commit it")
@@ -908,6 +909,10 @@ def main():
                                                          "REG_DWORD", english))
         if release and not args.check_profile:
             stack.enter_context(mac_document_associations(reg, prefix))
+            # "linked_apps" in the config: documents open in the Mac application the user chose.
+            stack.enter_context(mac_apps.linked_applications(
+                reg, cfg, Path(__file__).resolve().parent / "cad-open.sh",
+                args.config.parent / "linked-apps.tsv", env))
         if args.render_system and not args.check_profile:
             stack.enter_context(render_system(reg, product))
         preferences = graphics_lines(args.graphics, product, args.smooth_view) if args.graphics else []

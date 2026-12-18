@@ -6,18 +6,31 @@
 `experiment/cadnativeui-regression` содержит коммит «Hand SOLIDWORKS documents to Mac
 applications through HKLM» — посмотреть, не дублировать.
 
-## Сделать
+## Сделано в облаке (ветка `lab/defect-triage`, не запускалось на Mac)
 
-1. **Связанные приложения** в настройках лаунчера: для XLSX/CSV (Excel или Numbers),
-   PDF (Просмотр или другое), STEP/STL (любое приложение). Список через
-   `NSWorkspace.urlsForApplications(toOpen:)`, выбор сохраняется в `config.json`.
-   Когда SOLIDWORKS открывает такой файл (ShellExecute на файл из префикса),
-   он открывается выбранным приложением macOS.
-2. **Finder:** «Показать в Finder» для активного документа (меню и лаунчер),
-   перетаскивание файлов на значок в Dock открывает их в работающем сеансе,
-   Pack and Go сразу в ZIP в выбранную папку.
-3. **Спецификации:** экспорт BOM в CSV/XLSX и открытие в выбранном приложении.
-   Полноценный Windows OLE с Excel не обещать: на Mac его нет.
+- `experiments/native-arm64-fex/mac_apps.py`: ключ `"linked_apps"` в `config.json`
+  (`{"spreadsheet": "com.apple.iWork.Numbers", "pdf": "com.apple.Preview", …}`; виды:
+  spreadsheet, pdf, document, presentation, image, web, cad). Неверный bundle id отбрасывается.
+  Без ключа ничего не меняется; старый лаунчер ключ не читает.
+- `launch.py` на время сеанса ставит winebrowser-у `HKCU\Software\Wine\WineBrowser`
+  `Browsers = <engine>/cad-open.sh,/usr/bin/open` и пишет таблицу `linked-apps.tsv` рядом с
+  `config.json`; после сеанса значение возвращается.
+- `cad-open.sh`: путь или `file://` (с %-кодами, кириллица и пробелы) → `open -b <bundle> -- путь`;
+  если приложения нет — обычный `open`; веб-адреса — как раньше.
+- `open_command`, `reveal_command` (`open -R`) для кнопок лаунчера.
+- `build-app.py` кладёт `mac_apps.py`, `cad-open.sh`, `drawing_pdf.py` в engine.
+- Тесты: `tests/test_mac_apps.py` (9, поддельный реестр и поддельный `open`).
+
+## Осталось на Mac (только сборка, запуск и проверка)
+
+1. Проверить главное допущение: эта сборка winebrowser для файла из префикса читает
+   `Browsers` и запускает первую программу списка. Если нет — записать, как он запускает
+   `open`, и поменять способ в `linked_applications` (одна функция).
+2. Swift, настройки лаунчера: для каждого вида список `NSWorkspace.urlsForApplications(toOpen:)`,
+   выбор пишется в `config.json["linked_apps"]` как bundle id, «Как в macOS» удаляет ключ вида.
+3. «Показать в Finder» для активного документа (меню и лаунчер) через `open -R`; перетаскивание
+   на значок в Dock; Pack and Go в ZIP; BOM в CSV/XLSX — отдельными коммитами.
+4. Проверка: BOM в CSV из SOLIDWORKS открывается в Numbers, затем в Excel после смены выбора.
 
 ## Не делать
 
