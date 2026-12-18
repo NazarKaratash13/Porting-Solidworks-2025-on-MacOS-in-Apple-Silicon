@@ -178,6 +178,42 @@ class TriageTests(unittest.TestCase):
         self.assertLess(len(brief), 8000)
         self.assertIn("Ещё 285 групп", brief)
 
+    def test_frequent_wine_errors_have_their_own_rules(self):
+        lines = """\
+002c:err:winediag:load_odbc failed to open library "libodbc.dylib": "dlopen(libodbc.dylib, 0x0002): not found"
+002c:err:winediag:getaddrinfo Failed to resolve your host name IP
+002c:err:oledb:get_data_source provider L"Search.CollatorDSO.1" not registered
+00ec:err:ntoskrnl:ZwLoadDriver failed to create driver L"\\\\Registry\\\\Machine\\\\System\\\\CurrentControlSet\\\\Services\\\\winebth": c00000e5
+0198:err:seh:start_debugger Couldn't start debugger L"winedbg --auto 404 368" (126)
+02b4:err:mshtml:on_stop_nsrequest RemoveRequest failed: 80004005
+0123:err:foo:bar something without a rule
+"""
+        (self.root / "wine.log").write_text(lines, encoding="utf-8")
+        result = self.run_triage("t", logs=[self.root / "wine.log"])
+        cases = {"load_odbc": ("DATABASE", "low"), "getaddrinfo": ("NETWORK", "low"),
+                 "CollatorDSO": ("WINDOWS_SEARCH", "low"), "ZwLoadDriver": ("DEVICE_DRIVER", "low"),
+                 "start_debugger": ("CRASH", "low"), "on_stop_nsrequest": ("WEB_UI", "medium"),
+                 "err:foo:bar": ("OTHER_ERROR", "medium")}
+        for needle, expected in cases.items():
+            group = self.group(result, needle)
+            self.assertEqual((group["category"], group["severity"]), expected, needle)
+
+    def test_openxr_cascade_is_expected_but_other_missing_dlls_are_not(self):
+        lines = """\
+03e8:err:module:import_dll Library VENOpenXR.dll (which is needed by L"C:\\\\Program Files\\\\SOLIDWORKS\\\\surfacing\\\\OpenXRRendering.dll") not found
+03e8:err:module:import_dll Library OpenXRRendering.dll (which is needed by L"C:\\\\Program Files\\\\SOLIDWORKS\\\\surfacing\\\\Rasterizer.dll") not found
+03e8:err:module:import_dll Library Rasterizer.dll (which is needed by L"C:\\\\Program Files\\\\SOLIDWORKS\\\\surfacing\\\\Renderer.dll") not found
+03e8:err:module:import_dll Library Renderer.dll (which is needed by L"C:\\\\Program Files\\\\SOLIDWORKS\\\\surfacing\\\\VisREBase.dll") not found
+"""
+        (self.root / "xr.log").write_text(lines, encoding="utf-8")
+        result = self.run_triage("xr", logs=[self.root / "xr.log"])
+        for name in ("venopenxr", "openxrrendering", "rasterizer.dll", "renderer.dll"):
+            found = [g for g in result["groups"] if g["signature"].endswith(name if "." in name else name + ".dll")]
+            self.assertEqual([g["severity"] for g in found], ["expected"], name)
+        self.assertFalse(result["gate"]["failed"], result["gate"])
+        other = self.run_triage("t")
+        self.assertEqual(self.group(other, "msvcr120")["severity"], "high")
+
 
 if __name__ == "__main__":
     unittest.main()
