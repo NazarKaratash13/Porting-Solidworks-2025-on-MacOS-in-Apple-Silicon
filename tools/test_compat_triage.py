@@ -118,6 +118,18 @@ class TriageTests(unittest.TestCase):
         self.assertEqual(self.group(result, "closed its window")["severity"], "expected")
         self.assertFalse(result["gate"]["failed"], result["gate"])
 
+    def test_expected_signatures_are_not_named_as_causes(self):
+        rules = json.loads(triage.RULES.read_text(encoding="utf-8"))
+        rules["expected"] = ["err:module:import_dll", "err:ole:CoGetClassObject"]
+        path = self.root / "rules.json"
+        path.write_text(json.dumps(rules), encoding="utf-8")
+        (self.root / "crash.log").write_text(RUN_B, encoding="utf-8")
+        result = self.run_triage("c", logs=[self.root / "crash.log"], rules=path)
+        causes = [item["signature"] for item in result["root_causes"]]
+        self.assertTrue(causes)
+        self.assertFalse([s for s in causes if s.startswith(("err:module:import_dll", "err:ole:CoGetClassObject"))])
+        self.assertTrue(any("menu_section" in s for s in causes))
+
     def test_lab_reports_become_groups(self):
         qa = {"schema": 1, "checks": {
             "gear-geometry": {"status": "FAILED", "attempts": [{"status": "FAILED", "signature": "volume", "detail": "6429.2 != 6400"}]},
