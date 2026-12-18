@@ -81,6 +81,30 @@
     {"id": "fex.error", "category": "EMULATION", "severity": "high",
      "text": "(?i)^\\[(?:ERROR|FATAL)\\]|FEXCore.*(?:error|fatal|unsupported)|SIGILL|unimplemented opcode",
      "hint": "Ошибка FEX/ARM64EC: проверить x86-64 инструкцию и переход между архитектурами."},
+    {"id": "odbc.hostlib", "category": "DATABASE", "severity": "low",
+     "channel": "winediag",
+     "text": "load_odbc|libodbc",
+     "hint": "Wine не нашёл libodbc.dylib на Mac (в каждом запуске): ODBC-драйверы хоста недоступны. Важно, только если ломается Toolbox или таблица из базы."},
+    {"id": "network.hostname", "category": "NETWORK", "severity": "low",
+     "channel": "winediag",
+     "text": "getaddrinfo|host name",
+     "hint": "Wine не разрешил имя хоста Mac в IP (нет записи в DNS или /etc/hosts). Влияет на сетевые лицензии и PDM, не на локальные документы."},
+    {"id": "search.oledb", "category": "WINDOWS_SEARCH", "severity": "low",
+     "channel": "oledb",
+     "text": "Search\\.CollatorDSO",
+     "hint": "Нет провайдера Windows Search (Search.CollatorDSO). Затрагивает только поиск по индексу, например в окне открытия; открытие по пути не зависит."},
+    {"id": "driver.wine", "category": "DEVICE_DRIVER", "severity": "low",
+     "channel": "ntoskrnl|setupapi",
+     "text": "winebth|wineusb",
+     "hint": "Драйверы Bluetooth/USB Wine не запускаются в префиксе на macOS. Важно, только если не работает устройство ввода (3D-мышь)."},
+    {"id": "crash.debugger", "category": "CRASH", "severity": "low",
+     "channel": "seh",
+     "text": "start debugger",
+     "hint": "Следствие сбоя: winedbg не запустился после необработанного исключения. Причину искать в соседней группе CRASH и её preceded_by."},
+    {"id": "mshtml", "category": "WEB_UI", "severity": "medium",
+     "channel": "mshtml|jscript|ieframe|urlmon",
+     "text": ".",
+     "hint": "Встроенный браузер (Gecko/MSHTML) в панелях задач и окне приветствия. Проверять, если пустая или зависшая HTML-панель."},
     {"id": "error.other", "category": "OTHER_ERROR", "severity": "medium",
      "level": "err",
      "text": ".",
@@ -102,5 +126,14 @@
       "10b5": "LVM_MAPIDTOINDEX", "10b6": "LVM_ISITEMVISIBLE"
     }
   },
-  "expected": []
+  "expected": [
+    {"signature": "err:module:import_dll venopenxr.dll",
+     "reason": "VENOpenXR.dll (VR-рендер в surfacing/) нет в установке; по TEST_REPORT_2026-12-09_RU.md на работу не влияет."},
+    {"signature": "err:module:import_dll openxrrendering.dll",
+     "reason": "Каскад от отсутствующего VENOpenXR.dll: OpenXRRendering.dll не грузится из-за него, та же цепочка surfacing/."},
+    {"signature": "err:module:import_dll rasterizer.dll",
+     "reason": "Каскад от отсутствующего VENOpenXR.dll: Rasterizer.dll зависит от OpenXRRendering.dll."},
+    {"signature": "err:module:import_dll renderer.dll",
+     "reason": "Каскад от отсутствующего VENOpenXR.dll: Renderer.dll (surfacing/) зависит от Rasterizer.dll."}
+  ]
 }
