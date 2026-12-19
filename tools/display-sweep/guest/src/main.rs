@@ -210,16 +210,32 @@ fn reference_run(mut options: sweep::Options) -> i32 {
         "exit_code": code,
     });
     let _ = std::fs::write(dir.join("reference.json"), serde_json::to_string_pretty(&meta).unwrap_or_default());
-    let zip = base.join(format!("sw-reference-{stamp}.zip"));
+    let zip = base.join(format!("ОТПРАВЬ_НАЗАРУ_эталон_SOLIDWORKS_{stamp}.zip"));
     match sweep_core::zipstore::pack(&dir, &zip) {
         Ok(n) => {
-            eprintln!("\nГотово: {} (файлов {n}). Этот zip и нужно отправить.", zip.display());
+            eprintln!("\nГотово: {} (файлов {n}). Этот файл и нужно отправить Назару.", zip.display());
+            show_result(&zip, "Готово. Отправь Назару выделенный файл (он открыт в Проводнике).");
             0
         }
         Err(e) => {
             eprintln!("\nНе удалось упаковать: {e}. Отправьте папку {folder} целиком.");
+            show_result(&dir, "Архив не получился. Отправь Назару выделенную папку целиком.");
             1
         }
+    }
+}
+
+/// Open Explorer with the file to send already selected, and say so in a window.
+#[cfg(windows)]
+fn show_result(path: &std::path::Path, message: &str) {
+    use std::os::windows::process::CommandExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND};
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (text, title) = (wide(message), wide("Эталон SOLIDWORKS"));
+    unsafe {
+        MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     }
 }
 

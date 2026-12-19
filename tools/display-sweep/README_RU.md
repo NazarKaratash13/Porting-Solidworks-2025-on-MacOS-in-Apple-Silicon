@@ -180,7 +180,15 @@ caffeinate -dims tools/display-sweep/target/release/display-sweep night --wine-s
 для человека с SOLIDWORKS на Windows (версия может быть другой). Тот же обход по той же политике,
 снимок только каждого открывшегося окна (PrintWindow, не экран), всё в папке рядом с программой и
 в одном zip; ничего не уходит в сеть и не устанавливается, Ctrl+C останавливает с возвратом
-настроек. Пересобрать: `cargo build --release -p sw-sweep --target x86_64-pc-windows-gnu`.
+настроек. В конце открывается Проводник с выделенным
+`ОТПРАВЬ_НАЗАРУ_эталон_SOLIDWORKS_<дата>.zip` и окно «Готово». Запуск одной строкой в PowerShell
+(скачивает набор в «Загрузки», распаковывает и запускает; для пробы добавить `--limit 30` в конце):
+
+```powershell
+$d="$env:USERPROFILE\Downloads\sw-reference"; mkdir -Force $d | Out-Null; iwr "https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/raw/lab/display-sweep/tools/display-sweep/reference-kit/sw-reference-windows.zip" -OutFile "$d\kit.zip"; Expand-Archive -Force "$d\kit.zip" $d; & "$d\sw-reference\run-reference.bat"
+```
+
+Пересобрать: `cargo build --release -p sw-sweep --target x86_64-pc-windows-gnu`.
 
 Сверка с нашим прогоном (структура, без пикселей: есть ли то же окно, те же элементы по
 ID и подписи у них):
