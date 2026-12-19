@@ -402,6 +402,9 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
     if done.views {
         extra.push("--no-views".into());
     }
+    for context in done.dropped() {
+        extra.extend(["--drop-context".into(), context]);
+    }
     // After a restart SOLIDWORKS may need a while before it answers through COM.
     extra.extend(["--wait-com".into(), if done.restarts > 0 { "300".into() } else { "30".into() }]);
     let stderr = fs::OpenOptions::new().create(true).append(true).open(env.dir.join("guest-stderr.log")).map_err(|e| e.to_string())?;

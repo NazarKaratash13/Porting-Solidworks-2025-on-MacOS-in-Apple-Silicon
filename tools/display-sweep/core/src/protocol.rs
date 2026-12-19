@@ -158,6 +158,16 @@ pub struct Progress {
     pub finished: bool,
     /// The last guest run saw a crash, a hang or a stuck dialog.
     pub fatal: bool,
+    /// Crashes and hangs per context ("none", "part", "sketch").
+    pub fatal_by_context: std::collections::BTreeMap<String, u32>,
+}
+
+impl Progress {
+    /// Contexts to leave out after repeated crashes or hangs: two in "none" (commands that need a
+    /// document behave unpredictably there), three in any other.
+    pub fn dropped(&self) -> Vec<String> {
+        self.fatal_by_context.iter().filter(|(c, n)| **n >= if c.as_str() == "none" { 2 } else { 3 }).map(|(c, _)| c.clone()).collect()
+    }
 }
 
 /// Problem kinds after which the guest stops and SOLIDWORKS is restarted.
@@ -188,7 +198,12 @@ pub fn progress<'a>(events: impl IntoIterator<Item = &'a Event>) -> Progress {
                 p.views = true;
                 p.last_seq = p.last_seq.max(v.seq);
             }
-            Event::Problem { kind, .. } if FATAL.contains(&kind.as_str()) => p.fatal = true,
+            Event::Problem { kind, subject, .. } if FATAL.contains(&kind.as_str()) => {
+                p.fatal = true;
+                if let Some((context, _)) = subject.split_once(" / ") {
+                    *p.fatal_by_context.entry(context.to_string()).or_default() += 1;
+                }
+            }
             Event::Problem { .. } => {}
             Event::Done { .. } => p.finished = !p.fatal,
             Event::Restart { number, .. } => {
@@ -252,6 +267,9 @@ mod tests {
         let p = progress(&more);
         assert!(p.in_flight.is_none() && p.done.len() == 2);
         assert!(p.fatal && !p.finished);
+        assert!(p.dropped().is_empty());
+        let hang = |n: &str| Event::Problem { kind: "COMMAND_HUNG".into(), severity: "high".into(), subject: format!("none / {n}"), detail: String::new() };
+        assert_eq!(progress(&[hang("ScanEqual"), hang("Italic")]).dropped(), vec!["none".to_string()]);
         more.push(Event::Restart { number: 1, reason: "CRASH".into(), command: "part / B".into() });
         more.push(hello);
         let p = progress(&more);

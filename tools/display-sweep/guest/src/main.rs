@@ -9,6 +9,7 @@
 //!                [--allow swCommands_X] [--plan] [--no-views] [--out-dir C:\DisplaySweep\run]
 //!                [--tlb PATH] [--host] [--use-open-document]
 //!                [--skip FILE] [--wait-com SECONDS] [--seq-start N]   (continuing a run)
+//!                [--command-seconds S] [--drop-context NAME]
 //!   sw-sweep.exe --inspect-pid PID [--host]     windows of one process, no COM
 //!   sw-sweep.exe --selftest-com                 IDispatch plumbing against Scripting.Dictionary
 
@@ -87,7 +88,9 @@ fn main() {
         skip: Default::default(),
         wait_com: 0,
         seq_start: 0,
+        command_seconds: 45,
     };
+    let mut dropped: Vec<String> = Vec::new();
     let mut inspect_pid = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -113,6 +116,8 @@ fn main() {
                 }
             }
             "--wait-com" => options.wait_com = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--command-seconds" => options.command_seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(45).max(10),
+            "--drop-context" => dropped.push(args.next().unwrap_or_default()),
             "--seq-start" => options.seq_start = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),
             "--selftest-com" => std::process::exit(selftest()),
@@ -120,6 +125,17 @@ fn main() {
                 eprintln!("sw-sweep: unknown argument {other}");
                 std::process::exit(2);
             }
+        }
+    }
+    if !dropped.is_empty() {
+        options.contexts.retain(|c| !dropped.contains(c));
+        for c in &dropped {
+            sweep::emit(&sweep_core::protocol::Event::Problem {
+                kind: "CONTEXT_DROPPED".into(),
+                severity: "info".into(),
+                subject: format!("контекст {c}"),
+                detail: "после повторных зависаний или падений остальные команды этого контекста не проверялись".into(),
+            });
         }
     }
     let code = match inspect_pid {

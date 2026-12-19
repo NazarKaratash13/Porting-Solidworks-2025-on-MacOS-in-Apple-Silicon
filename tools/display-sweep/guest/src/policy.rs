@@ -34,6 +34,8 @@ pub struct Options {
     pub wait_com: u64,
     /// Capture and view numbers continue from here, so pictures of a continued run do not clash.
     pub seq_start: u32,
+    /// Seconds a command may take before it counts as not returning (after its windows closed).
+    pub command_seconds: u64,
 }
 
 /// The skip file: one "context<TAB>command" per line.
@@ -57,7 +59,7 @@ mod tests {
     use super::*;
 
     fn options() -> Options {
-        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0 }
+        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45 }
     }
 
     #[test]

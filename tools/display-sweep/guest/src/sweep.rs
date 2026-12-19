@@ -131,6 +131,20 @@ type Value = (u32, Vec<u8>);
 const SETTINGS_ROOT: &str = "Software\\SolidWorks";
 
 /// Values under HKCU\Software\SolidWorks, keyed by "subkey\\name" relative to that root.
+/// Whether SOLIDWORKS answers a simple COM call within `limit` (from a thread of its own, so a
+/// blocked call does not block the walk).
+fn probe(limit: Duration) -> bool {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let ok = com::active("SldWorks.Application").and_then(|app| app.call("GetProcessID", &[])).is_ok();
+        let _ = tx.send(ok);
+    });
+    rx.recv_timeout(limit).unwrap_or(false)
+}
+
 fn settings() -> BTreeMap<(String, String), Value> {
     fn walk(key: HKEY, path: String, out: &mut BTreeMap<(String, String), Value>, depth: u32) {
         if depth > 12 || out.len() > 200_000 {
@@ -287,6 +301,7 @@ pub struct Sweep {
     commands: Vec<(String, i32)>,
     view_count: u32,
     stuck_in_a_row: u32,
+    no_return_in_a_row: u32,
     totals: BTreeMap<&'static str, usize>,
     /// SOLIDWORKS died, hangs or holds a dialog that will not close: no more COM calls into it.
     fatal: bool,
@@ -389,9 +404,41 @@ impl Sweep {
             }
             std::thread::sleep(Duration::from_millis(400));
         }
-        let stuck = !groups.is_empty() && !self.dismiss(&groups, frame);
+        let mut stuck = !groups.is_empty() && !self.dismiss(&groups, frame);
+        // Under FEX a dialog can take several seconds to appear, after the first look above.
+        // Until the command returns: close windows that open late, cancel a modal loop with no
+        // visible window, and give up after --command-seconds.
+        let mut known: BTreeSet<u64> = before.union(&after).copied().collect();
+        let mut modal = String::new();
         if answer.is_none() {
-            answer = worker.recv_timeout(Duration::from_secs(10)).ok();
+            let until = Instant::now() + Duration::from_secs(self.options.command_seconds);
+            let mut next_cancel = Instant::now() + Duration::from_secs(8);
+            while answer.is_none() && Instant::now() < until {
+                if let Ok(result) = worker.recv_timeout(Duration::from_millis(700)) {
+                    answer = Some(result);
+                    break;
+                }
+                if self.process.as_ref().is_some_and(|p| p.exited()) {
+                    break;
+                }
+                let now = win::visible(self.pid);
+                let late = win::new_groups(&known, &now);
+                known.extend(now.iter().copied());
+                if !late.is_empty() {
+                    for (top, roots) in &late {
+                        let mut record = win::describe(*top, roots, view);
+                        record.capture = self.host.capture(*top, record.frame, &record.title);
+                        windows.push(record);
+                    }
+                    stuck |= !self.dismiss(&late, frame);
+                    next_cancel = Instant::now() + Duration::from_secs(5);
+                } else if Instant::now() >= next_cancel {
+                    if let Some(f) = frame {
+                        modal = win::cancel_modal(f);
+                    }
+                    next_cancel = Instant::now() + Duration::from_secs(8);
+                }
+            }
         }
         let lost = self.process.as_ref().is_some_and(|p| p.exited());
         // The command is closed: the main window should look as it did before it.
@@ -405,8 +452,15 @@ impl Sweep {
                 gone = win::lost_parts(old, &win::frame_parts(f));
             }
         }
+        // No answer: is SOLIDWORKS itself stuck, or only this call? Ask it something on a fresh thread.
+        let responsive = !lost && answer.is_none() && {
+            let hung = frame.is_some_and(|f| unsafe { IsHungAppWindow(win::hwnd(f)) }.as_bool());
+            !hung && probe(Duration::from_secs(10))
+        };
         let status = if lost {
             "LOST"
+        } else if answer.is_none() && responsive {
+            "NO_RETURN"
         } else if answer.is_none() {
             "TIMEOUT"
         } else if !windows.is_empty() {
@@ -432,15 +486,33 @@ impl Sweep {
             problem("CRASH", "critical", format!("{context} / {name}"), "SOLIDWORKS завершился во время команды");
             return Next::Stop;
         }
-        if status == "TIMEOUT" {
+        let seconds = self.options.command_seconds;
+        let seen = if modal.is_empty() { String::new() } else { format!("; {modal}") };
+        if status == "NO_RETURN" {
+            self.no_return_in_a_row += 1;
+            if self.no_return_in_a_row < 3 {
+                problem(
+                    "COMMAND_NO_RETURN",
+                    "medium",
+                    format!("{context} / {name}"),
+                    format!("команда не вернулась за {seconds} с, но SOLIDWORKS отвечает; обход продолжен{seen}"),
+                );
+                return Next::Go;
+            }
+        } else {
+            self.no_return_in_a_row = 0;
+        }
+        if status == "TIMEOUT" || status == "NO_RETURN" {
             self.fatal = true;
             let hung = frame.is_some_and(|f| unsafe { IsHungAppWindow(win::hwnd(f)) }.as_bool());
-            problem(
-                "COMMAND_HUNG",
-                "high",
-                format!("{context} / {name}"),
-                if hung { "команда не вернулась за 14 с, главное окно не отвечает" } else { "команда не вернулась за 14 с" },
-            );
+            let what = if status == "NO_RETURN" {
+                format!("три команды подряд не вернулись за {seconds} с{seen}")
+            } else if hung {
+                format!("команда не вернулась за {seconds} с, главное окно не отвечает{seen}")
+            } else {
+                format!("команда не вернулась за {seconds} с, SOLIDWORKS не отвечает через COM{seen}")
+            };
+            problem("COMMAND_HUNG", "high", format!("{context} / {name}"), what);
             return Next::Stop;
         }
         self.stuck_in_a_row = if stuck { self.stuck_in_a_row + 1 } else { 0 };
@@ -589,6 +661,20 @@ pub fn run(options: Options) -> i32 {
         }
     };
     let pid = app.call("GetProcessID", &[]).ok().and_then(|v| v.i64()).unwrap_or(0) as u32;
+    if options.wait_com > 30 {
+        // Just restarted: SOLIDWORKS answers COM before it has finished loading. Wait until its
+        // main window has been there and responsive for 20 s in a row (at most 3 minutes).
+        let give_up = Instant::now() + Duration::from_secs(180);
+        let mut calm_since: Option<Instant> = None;
+        while Instant::now() < give_up {
+            let calm = frame_of(pid).is_some_and(|f| !unsafe { IsHungAppWindow(win::hwnd(f)) }.as_bool()) && probe(Duration::from_secs(5));
+            calm_since = if calm { calm_since.or(Some(Instant::now())) } else { None };
+            if calm_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(20)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
     let revision = app.call("RevisionNumber", &[]).ok().and_then(|v| v.string()).unwrap_or_default();
     let process = Process::open(pid);
     let executable = process.as_ref().map(|p| p.image()).unwrap_or_default();
@@ -641,6 +727,7 @@ pub fn run(options: Options) -> i32 {
         commands,
         view_count: 0,
         stuck_in_a_row: 0,
+        no_return_in_a_row: 0,
         totals: BTreeMap::new(),
         fatal: false,
     };

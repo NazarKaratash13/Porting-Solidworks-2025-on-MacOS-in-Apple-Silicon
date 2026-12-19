@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetParent, GetWindowLongW, GetWindowRect,
     GetDlgCtrlID, GetGUIThreadInfo, GetLayeredWindowAttributes, GetMenu, GUITHREADINFO, GetMenuItemCount, GetWindowThreadProcessId, IsWindow, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, IsWindowVisible, PostMessageW, SendMessageTimeoutW, CB_GETCOUNT, GA_ROOT,
-    GWL_STYLE, LB_GETCOUNT, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
+    GWL_STYLE, LB_GETCOUNT, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_CANCELMODE, WM_CLOSE, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
 };
 
 const MAX_CONTROLS: usize = 400;
@@ -339,6 +339,46 @@ pub fn escape_at_focus(frame: u64) {
 }
 
 /// Ask a window to go away the way a person would: Cancel, then Close, then Escape.
+/// A command that does not return although no new window is visible is usually inside a modal
+/// loop of the main thread: a menu being tracked, a mouse capture, a dialog that is not visible
+/// (yet). Cancel what the thread reports and say what it was.
+pub fn cancel_modal(frame: u64) -> String {
+    let thread = unsafe { GetWindowThreadProcessId(hwnd(frame), None) };
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    if unsafe { GetGUIThreadInfo(thread, &mut info) }.is_err() {
+        escape_at_focus(frame);
+        return "состояние потока окна неизвестно".into();
+    }
+    let mut seen = Vec::new();
+    let flags = info.flags.0;
+    if flags & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0) != 0 {
+        seen.push("открыто меню".to_string());
+        let owner = if info.hwndMenuOwner.is_invalid() { hwnd(frame) } else { info.hwndMenuOwner };
+        unsafe {
+            let _ = PostMessageW(Some(owner), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+        }
+        dismiss(handle(owner), 2);
+    }
+    if flags & GUI_INMOVESIZE.0 != 0 {
+        seen.push("окно в режиме перемещения".into());
+    }
+    if !info.hwndCapture.is_invalid() {
+        seen.push(format!("мышь захвачена окном {}", class_of(info.hwndCapture)));
+        unsafe {
+            let _ = PostMessageW(Some(info.hwndCapture), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+        }
+    }
+    if !info.hwndActive.is_invalid() && handle(info.hwndActive) != frame {
+        let active = handle(info.hwndActive);
+        let shown = unsafe { IsWindowVisible(info.hwndActive) }.as_bool();
+        seen.push(format!("активно {}окно {} «{}»", if shown { "" } else { "невидимое " }, class_of(info.hwndActive), text_of(info.hwndActive)));
+        dismiss(active, 0);
+        dismiss(active, 2);
+    }
+    escape_at_focus(frame);
+    if seen.is_empty() { "модального окна не видно".into() } else { seen.join("; ") }
+}
+
 pub fn dismiss(h: u64, step: u32) {
     let w = Some(hwnd(h));
     unsafe {
