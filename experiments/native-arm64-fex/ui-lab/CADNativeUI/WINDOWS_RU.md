@@ -99,6 +99,8 @@ Windows. Поэтому пропуск оформлен как включаем�
 
 | Файл | Что делает |
 |---|---|
+| `win32u-solidworks-releasedc.patch` | Задание 03, только при `CADNATIVEUI_SW_COMPAT=1`: `ReleaseDC(hwnd, hdc)` от окна, которому DC не принадлежит, ничего не делает. Без него флажки PropertyManager не рисуются (раздел 4.4) |
+| `paint_probe.c`, `paint_probe_hook.c`, `run_checkbox_paint.py` | Сценарий задания 03: хук внутри SOLIDWORKS перерисовывает каждый видимый флажок Boss-Extrude и Mass Properties и считает его пиксели в собственном DC |
 | `win32u-solidworks-compat.patch` | Два правила, активны только при `CADNATIVEUI_SW_COMPAT=1`: повторный `SetCapture` тем же окном не шлёт `WM_CAPTURECHANGED`; `SetWindowPos(HWND_TOPMOST, …, 0)` для заголовков секций PropertyManager не меняет их геометрию |
 | `build_win32u.py` | Собирает `win32u.so` из закреплённого исходника MetalSharp с патчем, проверяет экспорты и все строки подписанной сборки. Кладёт runtime в `.local/versions/cadnativeui-swcompat-v0.3`: дерево ссылок на подписанный `MetalSharp-Wine.app` (`build.wine_tree`, 57 МБ), заменён только `win32u.so` |
 | `launch.py --sw-compat` | Запуск через `Contents/MacOS/wine` дерева, как у подписанной сборки, исходный WineMac. Сверяет каждую ссылку и каждую копию дерева с подписанным приложением, кроме пересобранного модуля. Переменная задаётся только процессу SOLIDWORKS |
@@ -229,6 +231,29 @@ SOLIDWORKS завершился штатно (`cad_exit = 0`), исходная 
 уровне над GL-видом. В Wine `SetWindowRgn` посылает `EVENT_OBJECT_LOCATIONCHANGE`.
 После исправления Heads-Up View видна целиком, а расширение и сворачивание Task Pane при
 неподвижной модели сразу меняют маску. Отчёт: [TEST_REPORT_2026-12-09_RU.md](TEST_REPORT_2026-12-09_RU.md).
+
+### 4.4 Невидимые флажки PropertyManager (задание 03, 19 декабря)
+
+Тип по таблице разбора: геометрия есть, контрола не видно. В Boss-Extrude «Merge result»,
+«Draft outward» и флажки в заголовках «Direction 2» и «Thin Feature» видимы в Win32
+(`WS_VISIBLE`, верный прямоугольник), но не нарисованы. Mass Properties не затронут.
+
+Цепочка, снятая хуком `WH_CALLWNDPROCRET` и перехватом IAT внутри SOLIDWORKS:
+comctl32 v6 рисует флажок в `WM_PAINT` → `DrawThemeParentBackground` →
+`WM_ERASEBKGND` и `WM_PRINTCLIENT` диалогу-родителю с DC флажка →
+`slduiu.dll+0x6ca70d` вызывает `ReleaseDC(<диалог>, <DC флажка>)`. Wine помечает cache DC
+`DCHF_DISABLEDC`, после этого `GetClipBox` даёт `ERROR`, и рамка, галочка и подпись
+уходят в никуда. `WM_PRINTCLIENT` флажку в memory DC рисует его правильно, то есть тема,
+шрифт и текст в порядке.
+
+Апстрим (bug 27403, комментарий 31) предлагает вообще не отключать освобождённые cache DC,
+но эта правка ломает тесты Windows. Здесь правило узкое: `ReleaseDC` от окна, которому
+DC не принадлежит, — пустая операция с результатом TRUE, DC освобождает его владелец в
+`EndPaint`. Освобождение своего DC и `EndPaint` не меняются.
+
+Проверка: `run_checkbox_paint.py` (Boss-Extrude не меньше 4 флажков, Mass Properties не
+меньше 3, у каждого не меньше 40 пикселей «чернил»). Отрицательный контроль —
+установленное приложение без патча: у всех 4 флажков Boss-Extrude 0 пикселей.
 
 ## 5. Почему окна медленные и «ненативные»
 

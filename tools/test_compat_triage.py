@@ -74,6 +74,17 @@ class TriageTests(unittest.TestCase):
         dib = self.group(result, "CreateDIBSection")
         self.assertEqual((dib["category"], dib["count"]), ("GDI_GRAPHICS", 2))
 
+    def test_interface_pointer_ids_do_not_split_groups(self):
+        # IPIDs carry the apartment's pid and tid, so every run prints new ones.
+        (self.root / "logs/session-c.log").write_text(
+            "02e0:err:ole:get_stub_manager_from_ipid not found for ipid {0000000e-02e0-02dc-8075-988ff46cdc39}\n"
+            "0310:err:ole:get_stub_manager_from_ipid not found for ipid {00000027-0310-02dc-a085-e6871e64575b}\n",
+            encoding="utf-8")
+        result = self.run_triage("t")
+        stub = self.group(result, "get_stub_manager_from_ipid")
+        self.assertEqual((stub["signature"].endswith("{ipid}"), stub["count"]), (True, 2))
+        self.group(result, "{a4b5d6e7-1111-2222-3333-444455556666}")   # class IDs stay as they are
+
     def test_warn_and_trace_lines_are_not_defects(self):
         result = self.run_triage("t")
         self.assertFalse([g for g in result["groups"] if "must be ignored" in g["signature"]])

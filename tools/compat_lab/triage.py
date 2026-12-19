@@ -25,6 +25,8 @@ LOG_SUFFIXES = {".log", ".txt", ".err", ".out"}
 WINE_LINE = re.compile(r"^(?:[0-9a-fA-F]{4,8}:){0,2}(?P<level>err|fixme|warn|trace):(?P<channel>[\w.-]+):"
                        r"(?P<function>[^\s]*)\s*(?P<message>.*)$")
 GUID = re.compile(r"\{[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\}")
+# Interface pointer IDs: counter-pid-tid-random, new in every run.  Only in the messages that print them.
+IPID_FUNCTIONS = ("get_stub_manager_from_ipid", "dispatch_rpc", "ipid_to_ifstub", "ipid_get_dispatch_params")
 WIN_PATH = re.compile(r"(?i)\b[A-Z]:\\[^\"'\s]*")
 UNIX_PATH = re.compile(r"(?:/Users|/Volumes|/home|/private|/var/folders)/[^\"'\s]*")
 BINARY = re.compile(r"(?i)\.(dll|exe|ocx|drv|sys)$")
@@ -151,6 +153,8 @@ class Triage:
                             code = detail.lower().lstrip("0") or "0"
                             name = decode.get(rule["decode"], {}).get(code)
                             detail = f"{code} {name}" if name else code
+                        elif GUID.fullmatch(detail) and parsed and parsed["function"] in IPID_FUNCTIONS:
+                            detail = "{ipid}"
                         elif not GUID.fullmatch(detail):
                             detail = detail if rule["id"].startswith("dll.") else normalize(detail, 80)
                         detail = detail.lower() if rule["id"].startswith(("dll.", "com.")) else detail
