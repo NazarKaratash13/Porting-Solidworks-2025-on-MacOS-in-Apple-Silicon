@@ -25,6 +25,10 @@ pub struct CaptureMeta {
     pub cocoa_bounds: Option<[f64; 4]>,
     #[serde(default)]
     pub scale: Option<f64>,
+    /// No Cocoa window of its own: the picture is of the window that holds it (WineMac drew it
+    /// inside its owner), and the Win32 window is a part of that picture.
+    #[serde(default)]
+    pub containing: bool,
 }
 
 pub struct Run {
@@ -114,6 +118,10 @@ impl Mapper {
         let (sx, sy) = (iw / fw, ih / fh);
         if (sx / sy - 1.0).abs() <= 0.04 {
             candidates.push(Mapper { scale: 1.0, shift: (0.0, 0.0), origin: (f[0], f[1]), density: (sx, sy), size, method: "exact" });
+        }
+        // A picture of the owner window: the Win32 window is a part of it, at the Cocoa position.
+        if meta.is_some_and(|m| m.containing) {
+            return candidates.into_iter().find(|m| m.method == "cocoa-absolute" && m.map(frame).is_some());
         }
         // The first way under which the window itself lands in the picture, nearly whole.
         candidates.into_iter().find(|m| {
@@ -514,6 +522,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sweep-analyze-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_dialog_inside_its_owner_picture_is_found() {
+        // Main window 1440x900 points at 1x; a dialog 300x200 at (400,300) has no Cocoa window.
+        let meta = CaptureMeta { seq: 1, status: "ok".into(), cocoa_bounds: Some([0.0, 0.0, 1440.0, 900.0]), scale: Some(1.0), containing: true, ..Default::default() };
+        let mapper = Mapper::new([400, 300, 700, 500], Some(&meta), (1440, 900)).unwrap();
+        assert_eq!(mapper.map([410, 320, 500, 340]), Some([410, 320, 500, 340]));
+        // Without the mark the small window does not cover the picture: no mapping.
+        let plain = CaptureMeta { containing: false, ..meta };
+        assert!(Mapper::new([400, 300, 700, 500], Some(&plain), (1440, 900)).is_none());
     }
 
     #[test]

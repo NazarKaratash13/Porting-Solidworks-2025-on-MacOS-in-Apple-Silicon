@@ -66,6 +66,26 @@ pub fn match_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4
     None
 }
 
+/// When WineMac shows no window of its own for a Win32 window: the smallest on-screen Cocoa
+/// window that holds its rectangle (its owner, usually the SOLIDWORKS main window).
+pub fn containing_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4], f64)> {
+    let t = rect.map(|v| v as f64);
+    windows
+        .iter()
+        .filter(|w| w.on_screen)
+        .flat_map(|w| [1.0, 2.0].map(|s| (w, s)))
+        .filter(|(w, s)| {
+            let b = w.bounds.map(|v| v * s);
+            let slack = 4.0 * s;
+            b[0] - slack <= t[0] && b[1] - slack <= t[1] && b[2] + slack >= t[2] && b[3] + slack >= t[3]
+        })
+        .min_by(|(a, sa), (b, sb)| {
+            let area = |w: &CocoaWindow, s: f64| (w.bounds[2] - w.bounds[0]) * (w.bounds[3] - w.bounds[1]) * s * s;
+            area(a, *sa).total_cmp(&area(b, *sb))
+        })
+        .map(|(w, s)| (w.id, w.bounds, s))
+}
+
 #[derive(Debug, Deserialize)]
 struct LauncherConfig {
     runtime_app: PathBuf,
@@ -164,10 +184,20 @@ impl Screens {
         // Give WineMac a moment to publish the frame of a window that just opened.
         std::thread::sleep(Duration::from_millis(350));
         let windows = self.inventory(pid);
-        let Some((id, bounds, scale)) = match_window(rect, &windows) else {
-            meta.status = "no_cocoa_window".into();
-            meta.reason = format!("окон Cocoa на экране: {}", windows.iter().filter(|w| w.on_screen).count());
-            return meta;
+        // Always one window by its id (screencapture -l), never the whole screen.
+        let (id, bounds, scale) = match match_window(rect, &windows) {
+            Some(found) => found,
+            None => match containing_window(rect, &windows) {
+                Some(found) => {
+                    meta.containing = true;
+                    found
+                }
+                None => {
+                    meta.status = "no_cocoa_window".into();
+                    meta.reason = format!("окон Cocoa на экране: {}", windows.iter().filter(|w| w.on_screen).count());
+                    return meta;
+                }
+            },
         };
         let file = self.dir.join(format!("captures/{seq:04}.png"));
         let output = Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-l", &id.to_string()]).arg(&file).output();
@@ -926,6 +956,14 @@ mod tests {
         meter.done_now = 30;
         let line = meter.line();
         assert_eq!(line, "130/400 32% · 30/мин · ≈0ч09м · рест 2 · пробл 5");
+    }
+
+    #[test]
+    fn a_window_without_its_own_cocoa_window_is_taken_from_its_owner() {
+        let windows = [w(1, [0.0, 25.0, 1440.0, 900.0]), w(2, [400.0, 300.0, 700.0, 500.0])];
+        assert_eq!(containing_window([450, 320, 650, 480], &windows).map(|m| m.0), Some(2));
+        assert_eq!(containing_window([100, 100, 300, 200], &windows).map(|m| m.0), Some(1));
+        assert_eq!(containing_window([3000, 100, 3300, 200], &windows), None);
     }
 
     #[test]
