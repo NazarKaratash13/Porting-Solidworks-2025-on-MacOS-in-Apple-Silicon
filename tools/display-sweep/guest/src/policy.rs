@@ -1,0 +1,67 @@
+//! Which commands the walk may run. Kept apart from the Windows code so it is tested on any OS.
+
+/// Name parts of commands the walk never runs: they quit, save, print, delete, open files or the
+/// web, change add-ins or licences, run macros, or flip a setting that would outlive the night.
+pub const DENY: &[&str] = &[
+    "exit", "close", "save", "quit", "print", "delete", "pack", "send", "mail", "publish", "upload", "web", "help",
+    "tutorial", "url", "http", "browser", "forum", "customer", "support", "feedback", "licens", "activat", "update",
+    "download", "macro", "addin", "add_in", "toggle", "open", "import", "export", "browse", "recent", "new",
+    "restart", "reset", "revert", "reload", "login", "logout", "signin", "sign_in", "3dexperience", "cloud", "share",
+    "collab", "record", "run", "schedul", "pdm", "vault", "checkin", "checkout", "workgroup", "rx", "edrawings",
+    "launch", "partner", "store", "market", "3dcontent", "rename", "replace", "purge", "uninstall", "install",
+    // Show or hide parts of the main window; the choice is saved and outlives the run.
+    "toolbar", "commandmanager", "cmdmgr", "taskpane", "statusbar", "fullscreen", "menu", "customiz", "workspace",
+    "tabs", "ribbon", "layout", "dock", "flyout",
+];
+
+pub struct Options {
+    pub contexts: Vec<String>,
+    pub limit: usize,
+    pub only: Vec<String>,
+    pub deny: Vec<String>,
+    pub allow: Vec<String>,
+    pub plan: bool,
+    pub out_dir: String,
+    pub views: bool,
+    pub tlb: Option<String>,
+    pub host: bool,
+    /// Work in the document that is already open instead of a scratch part (for test benches
+    /// that open their own copy). Nothing is saved, but commands change that document in memory.
+    pub use_open_document: bool,
+}
+
+pub fn allowed(name: &str, options: &Options) -> bool {
+    let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    if options.allow.iter().any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(&short)) {
+        return true;
+    }
+    if !options.only.is_empty() && !options.only.iter().any(|o| short.contains(&o.to_ascii_lowercase())) {
+        return false;
+    }
+    !DENY.iter().any(|d| short.contains(d)) && !options.deny.iter().any(|d| short.contains(&d.to_ascii_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options() -> Options {
+        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false }
+    }
+
+    #[test]
+    fn the_policy_keeps_dangerous_commands_out() {
+        let o = options();
+        for name in ["swCommands_Exit", "swCommands_Save_As", "swCommands_Print", "swCommands_Toggle_Grid", "swCommands_Open", "swCommands_RunMacro", "swCommands_CommandManager", "swCommands_View_Toolbar_Standard", "swCommands_FullScreen"] {
+            assert!(!allowed(name, &o), "{name}");
+        }
+        for name in ["swCommands_Options", "swCommands_Mass_Properties", "swCommands_Measure", "swCommands_Fillet"] {
+            assert!(allowed(name, &o), "{name}");
+        }
+        let mut o = options();
+        o.only = vec!["mass".into()];
+        assert!(allowed("swCommands_Mass_Properties", &o) && !allowed("swCommands_Measure", &o));
+        o.allow = vec!["swCommands_Print".into()];
+        assert!(allowed("swCommands_Print", &o));
+    }
+}
