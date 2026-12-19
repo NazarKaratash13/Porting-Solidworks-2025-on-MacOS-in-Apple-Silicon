@@ -5,8 +5,10 @@ The result is a symlink tree of the signed MetalSharp-Wine.app with the
 loaders and bundle metadata copied and only win32u.so rebuilt
 (build.wine_tree), entered through Contents/MacOS/wine like the signed build.
 
-- win32u-solidworks-compat.patch does nothing unless the process runs with
-  CADNATIVEUI_SW_COMPAT=1.
+- win32u-solidworks-compat.patch and win32u-solidworks-releasedc.patch do
+  nothing unless the process runs with CADNATIVEUI_SW_COMPAT=1.  The second
+  keeps a check box's paint DC usable when SOLIDWORKS releases it through the
+  parent dialog (invisible PropertyManager check boxes, task 03).
 - win32u-glyph-matrix-sign.patch always applies: GetGlyphOutline turned a
   negative MAT2 entry into +65535 on 64-bit hosts, so rotated glyphs came back
   65535 times too large (SOLIDWORKS drawing dimension values disappeared).
@@ -36,11 +38,12 @@ STOCK_WIN32U = "d28c7ff5223547bdfd4efc9852a01a168932975289b15b3b83bba701b3b58f40
 # win32u.so loads this library, so the rebuild must keep the same backend.
 DEFINES = ['-DSONAME_LIBVULKAN="libvulkan.1.dylib"']
 PATCHES = tuple(Path(__file__).with_name(name) for name in
-                ("win32u-solidworks-compat.patch", "win32u-glyph-matrix-sign.patch", "win32u-window-tree-cache.patch"))
+                ("win32u-solidworks-compat.patch", "win32u-solidworks-releasedc.patch", "win32u-glyph-matrix-sign.patch",
+                 "win32u-window-tree-cache.patch"))
 PROTOCOL_PATCH = Path(__file__).with_name("wineserver-window-tree-serial.patch")
 # The signed runtime's deployment target; without it the rebuild would ask for the build Mac's macOS.
 MIN_MACOS = "-mmacosx-version-min=15.0"
-VERSION = "cadnativeui-swcompat-v0.5"
+VERSION = "cadnativeui-swcompat-v0.12"
 
 
 def digest(path):

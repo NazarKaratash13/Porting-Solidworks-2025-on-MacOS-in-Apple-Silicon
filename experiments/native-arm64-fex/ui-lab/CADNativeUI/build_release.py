@@ -8,8 +8,10 @@ modules (seven with --ntdll-pe) are rebuilt from verified laboratory builds, plu
   surface flush and the native menu bar with Finder panels (all opt-in); since 0.7.3
   a surface flush that does not wait for ever for a window's data (CADNATIVEUI_FLUSH_TRYLOCK=1);
 - win32u.so from build_win32u.py: SOLIDWORKS PropertyManager compatibility
-  (CADNATIVEUI_SW_COMPAT=1), rotated glyph metrics (drawing dimensions) and the
-  window tree cache (CADNATIVEUI_WINDOW_TREE_CACHE=1);
+  (CADNATIVEUI_SW_COMPAT=1; since task 03 also the PropertyManager check boxes,
+  win32u-solidworks-releasedc.patch, built from cadnativeui-swcompat-v0.12 on),
+  rotated glyph metrics (drawing dimensions) and the window tree cache
+  (CADNATIVEUI_WINDOW_TREE_CACHE=1);
 - wineserver from build_wineserver.py: the window tree count that cache checks;
 - ntdll.so from build_ntdll.py: memory figures that follow macOS memory
   management (CADNATIVEUI_MAC_COMMIT=1);
