@@ -11,7 +11,6 @@ use image::{Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 
 const LONG_SIDE: u32 = 1600;
-const QUALITY: u8 = 85;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Shot {
@@ -97,19 +96,26 @@ impl Shots {
                 return None;
             }
             let used = self.bytes as f64 / self.limit.max(1) as f64;
-            // Text and icons must stay readable for whoever looks later: near the limit the
-            // quality goes down a little, the size only at the very end.
-            let (side, quality) = if used < 0.85 { (LONG_SIDE, QUALITY) } else if used < 0.95 { (LONG_SIDE, 78) } else { (1200, 75) };
+            // Lossless WebP at full size: no artefacts around text, every pixel as macOS showed
+            // it. Near the space limit JPEG takes over, first at full size, at the very end smaller.
             let (w, h) = image.dimensions();
-            let image = if w.max(h) > side {
-                let k = side as f64 / w.max(h) as f64;
-                image::imageops::resize(&image, ((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1), FilterType::Triangle)
+            let (image, extension, quality) = if used < 0.9 {
+                (image, "webp", 0)
+            } else if used < 0.97 {
+                (image, "jpg", 85)
+            } else if w.max(h) > LONG_SIDE {
+                let k = LONG_SIDE as f64 / w.max(h) as f64;
+                (image::imageops::resize(&image, ((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1), FilterType::Triangle), "jpg", 75)
             } else {
-                image
+                (image, "jpg", 75)
             };
-            let name = format!("{seq:04}-{context}-{}.jpg", safe(command.trim_start_matches("swCommands_")));
+            let name = format!("{seq:04}-{context}-{}.{extension}", safe(command.trim_start_matches("swCommands_")));
             let mut out = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&image).ok()?;
+            if extension == "webp" {
+                image::codecs::webp::WebPEncoder::new_lossless(&mut out).encode(image.as_raw(), image.width(), image.height(), image::ExtendedColorType::Rgb8).ok()?;
+            } else {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&image).ok()?;
+            }
             fs::write(self.dir.join(&name), &out).ok()?;
             self.bytes += out.len() as u64;
             shot.file = format!("shots/{name}");
@@ -284,7 +290,9 @@ mod tests {
         let mut shots = Shots::open(&run, 1000);
         let shot = shots.add(&png, 1, "part", "swCommands_Fillet", "Fillet", "window").unwrap();
         assert_eq!((shot.width, shot.height, shot.new), (1600, 900, true));
-        assert!(shot.bytes < 600_000, "{}", shot.bytes);
+        assert!(shot.file.ends_with(".webp") && shot.bytes < 600_000, "{} {}", shot.file, shot.bytes);
+        // Lossless: read back pixel for pixel.
+        assert_eq!(image::open(run.join(&shot.file)).unwrap().to_rgb8(), picture(3));
         // The same picture again: recorded for the command, stored once, also after a restart.
         let twice = shots.add(&png, 2, "part", "swCommands_Fillet", "Fillet", "window").unwrap();
         assert!(!twice.new && twice.file == shot.file && twice.bytes == 0);
