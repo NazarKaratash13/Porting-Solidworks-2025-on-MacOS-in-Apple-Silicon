@@ -79,7 +79,7 @@ pub struct Options {
     pub guest: PathBuf,
     pub replay_host: Option<PathBuf>,
     pub host_pid: Option<u32>,
-    pub guest_args: Vec<String>,
+    pub guest_args: Vec<std::ffi::OsString>,
     pub stubs: bool,
     pub wine_source: Option<PathBuf>,
     pub register: Option<PathBuf>,
@@ -210,7 +210,10 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         .args(["--host", "--out-dir", &windows_dir])
         .args(&options.guest_args)
         .env_clear()
-        .envs(std::env::vars().filter(|(k, _)| !["WINE", "FEX", "DYLD_", "METALSHARP", "CX_"].iter().any(|p| k.starts_with(p))))
+        .envs(std::env::vars_os().filter(|(k, _)| {
+            let k = k.to_string_lossy();
+            !["WINE", "FEX", "DYLD_", "METALSHARP", "CX_"].iter().any(|p| k.starts_with(p))
+        }))
         .env("WINEPREFIX", &config.prefix)
         .env("WINESERVER", &server)
         .env("WINEDEBUG", "-all")

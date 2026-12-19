@@ -69,7 +69,8 @@ fn selftest() -> i32 {
 
 #[cfg(windows)]
 fn main() {
-    let mut args = std::env::args().skip(1);
+    // args_os: a path argument may hold bytes that are not UTF-8.
+    let mut args = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
     let mut options = sweep::Options {
         contexts: vec!["none".into(), "part".into(), "sketch".into()],
         limit: 0,

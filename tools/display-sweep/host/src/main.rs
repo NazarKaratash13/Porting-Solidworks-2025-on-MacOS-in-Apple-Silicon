@@ -13,6 +13,7 @@ mod analyze;
 mod night;
 mod stubs;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,15 +30,17 @@ pub fn write_outputs(dir: &Path, report: &Report) -> Result<(), String> {
     Ok(())
 }
 
-struct Args(Vec<String>);
+/// Command-line arguments as the OS gave them: paths may hold Cyrillic, spaces or bytes that
+/// are not UTF-8, so nothing here decodes a value unless it must be text.
+struct Args(Vec<OsString>);
 
 impl Args {
-    fn take(&mut self, flag: &str) -> Option<String> {
+    fn take(&mut self, flag: &str) -> Option<OsString> {
         let at = self.0.iter().position(|a| a == flag)?;
         self.0.remove(at);
         (at < self.0.len()).then(|| self.0.remove(at))
     }
-    fn all(&mut self, flag: &str) -> Vec<String> {
+    fn all(&mut self, flag: &str) -> Vec<OsString> {
         let mut out = Vec::new();
         while let Some(v) = self.take(flag) {
             out.push(v);
@@ -56,19 +59,22 @@ impl Args {
     fn path(&mut self, flag: &str) -> Option<PathBuf> {
         self.take(flag).map(PathBuf::from)
     }
+    fn number<T: std::str::FromStr>(&mut self, flag: &str) -> Option<T> {
+        self.take(flag).and_then(|v| v.to_str().and_then(|t| t.parse().ok()))
+    }
     fn need(&mut self, flag: &str) -> Result<PathBuf, String> {
         self.path(flag).ok_or_else(|| format!("нужен {flag}"))
     }
     fn done(&self) -> Result<(), String> {
         match self.0.first() {
-            Some(extra) => Err(format!("непонятный аргумент {extra}")),
+            Some(extra) => Err(format!("непонятный аргумент {}", extra.to_string_lossy())),
             None => Ok(()),
         }
     }
 }
 
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Build ReplayHost from the repository once and keep it beside the runs.
@@ -104,20 +110,20 @@ fn night(mut args: Args) -> Result<i32, String> {
     let register = args.path("--risks").or_else(|| default_register.is_file().then_some(default_register));
     let mut guest_args = guest_args;
     if quick && guest_args.is_empty() {
-        guest_args = ["--contexts", "part", "--limit", "5"].map(String::from).to_vec();
+        guest_args = ["--contexts", "part", "--limit", "5"].map(OsString::from).to_vec();
     }
     let options = night::Options {
         config,
         out: out.clone(),
         guest,
         replay_host: Some(replay),
-        host_pid: args.take("--host-pid").and_then(|v| v.parse().ok()),
+        host_pid: args.number("--host-pid"),
         guest_args,
         stubs: !args.flag("--no-stubs"),
         wine_source: args.path("--wine-src"),
         register,
         baseline: args.path("--baseline"),
-        max_hours: args.take("--max-hours").and_then(|v| v.parse().ok()).unwrap_or(if quick { 0.25 } else { 6.0 }),
+        max_hours: args.number("--max-hours").unwrap_or(if quick { 0.25 } else { 6.0 }),
     };
     args.done()?;
     let (dir, failed) = night::run(options)?;
@@ -184,26 +190,59 @@ fn compare(mut args: Args) -> Result<i32, String> {
     Ok(if matches!(result.verdict, imagecmp::Verdict::Match | imagecmp::Verdict::Inconclusive) { 0 } else { 1 })
 }
 
-fn main() {
-    let mut all: Vec<String> = std::env::args().skip(1).collect();
+fn run(mut all: Vec<OsString>) -> Result<i32, String> {
     if all.is_empty() {
-        eprintln!("display-sweep night|analyze|stubs|compare …  (подробности в tools/display-sweep/README_RU.md)");
-        std::process::exit(2);
+        return Err("display-sweep night|analyze|stubs|compare …  (подробности в tools/display-sweep/README_RU.md)".into());
     }
     let action = all.remove(0);
     let args = Args(all);
-    let result = match action.as_str() {
-        "night" => night(args),
-        "analyze" => analyze_again(args),
-        "stubs" => stubs_only(args),
-        "compare" => compare(args),
-        other => Err(format!("неизвестная команда {other}")),
-    };
-    match result {
+    match action.to_str() {
+        Some("night") => night(args),
+        Some("analyze") => analyze_again(args),
+        Some("stubs") => stubs_only(args),
+        Some("compare") => compare(args),
+        _ => Err(format!("неизвестная команда {}", action.to_string_lossy())),
+    }
+}
+
+fn main() {
+    // args_os: the program's own path and the arguments may not be valid UTF-8.
+    match run(std::env::args_os().skip(1).collect()) {
         Ok(code) => std::process::exit(code),
         Err(e) => {
             eprintln!("display-sweep: {e}");
             std::process::exit(2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn odd_bytes() -> OsString {
+        use std::os::unix::ffi::OsStringExt;
+        // "/tmp/Р" with the second byte broken: not UTF-8.
+        OsString::from_vec(b"/tmp/\xd0\x83\x80 x".to_vec())
+    }
+
+    #[test]
+    fn cyrillic_spaces_and_non_utf8_paths_pass_through_untouched() {
+        let lab = OsString::from("/Users/ehm/Documents/Реверс солидворкс/lab");
+        let mut args = Args(vec!["--wine-src".into(), lab.clone(), "--quick".into(), "--max-hours".into(), "0.5".into()]);
+        assert!(args.flag("--quick"));
+        assert_eq!(args.number::<f64>("--max-hours"), Some(0.5));
+        assert_eq!(args.path("--wine-src"), Some(PathBuf::from(lab)));
+        assert!(args.done().is_ok());
+        #[cfg(unix)]
+        {
+            let mut args = Args(vec!["--out".into(), odd_bytes()]);
+            assert_eq!(args.path("--out").map(PathBuf::into_os_string), Some(odd_bytes()));
+            // Unknown leftovers are reported, not a panic.
+            assert!(Args(vec![odd_bytes()]).done().is_err());
+            assert!(run(vec![odd_bytes()]).is_err());
+            assert!(run(vec!["compare".into(), "--reference".into(), odd_bytes(), "--screen".into(), odd_bytes(), "--out".into(), odd_bytes()]).is_err());
         }
     }
 }
