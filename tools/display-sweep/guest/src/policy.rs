@@ -40,6 +40,32 @@ pub fn fits(name: &str, context: &str) -> bool {
     context == "sketch" || !SKETCH_ONLY.iter().any(|p| short.contains(p))
 }
 
+/// Tools that wait for clicks in the graphics area: cancelled at once, given a few seconds,
+/// never retried with selections (SmartFasteners and HorizontalDimension hung on 19.12).
+pub const INTERACTIVE: &[&str] = &[
+    "dimension", "dimen", "smartfastener", "measure", "line", "arc", "circle", "rectangle", "polygon", "slot",
+    "ellipse", "parabola", "point", "spline", "fillet_sketch", "sketchfillet", "ordinate", "chain", "note", "balloon",
+];
+
+pub fn interactive(name: &str) -> bool {
+    let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    INTERACTIVE.iter().any(|p| short.contains(p))
+}
+
+/// The two selections most likely to make this command open its window.
+pub fn selections(name: &str) -> [&'static str; 2] {
+    let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    if ["fillet", "chamfer", "edge", "round"].iter().any(|p| short.contains(p)) {
+        ["edge", "face"]
+    } else if ["plane", "axis", "sketch", "mirror", "pattern"].iter().any(|p| short.contains(p)) {
+        ["plane", "feature"]
+    } else if ["feature", "suppress", "rollback", "edit", "properties", "appearance", "color"].iter().any(|p| short.contains(p)) {
+        ["feature", "face"]
+    } else {
+        ["face", "edge"]
+    }
+}
+
 /// Forbidden by name (the list above or --deny), whatever --only says; --allow lifts it.
 pub fn forbidden(name: &str, options: &Options) -> bool {
     let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
@@ -128,6 +154,8 @@ mod tests {
             assert!(!fits(name, "none"), "{name}");
         }
         assert!(forbidden("swCommands_Save_As", &options()) && !forbidden("swCommands_Fillet", &options()));
+        assert!(interactive("swCommands_HorizontalDimension") && interactive("swCommands_SmartFasteners") && !interactive("swCommands_Shell"));
+        assert_eq!(selections("swCommands_Fillet"), ["edge", "face"]);
     }
 
     #[test]

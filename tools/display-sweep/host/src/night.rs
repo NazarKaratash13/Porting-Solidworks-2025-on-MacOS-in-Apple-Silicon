@@ -827,8 +827,10 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     let mut restart_times: Vec<Instant> = Vec::new();
     let mut shots = options.shots.then(|| crate::shots::Shots::open(&dir, options.shots_mb));
     let mut setup_restarted = false;
+    let mut stalled = 0u32;
     loop {
         let history_len = read_events(&dir).len();
+        let records_before = read_events(&dir).iter().filter(|e| matches!(e, Event::Command(_))).count();
         let before = protocol::progress(&read_events(&dir));
         let ended = segment(&env, &options, &guest_args, &mut screens, deadline, &mut executable, &mut meter, &mut shots)?;
         let mut after = protocol::progress(&read_events(&dir));
@@ -933,8 +935,12 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 _ => None,
             })
             .unwrap_or((reason.into(), String::new()));
-        if after.done.len() == before.done.len() {
-            notes.push(format!("после перезапуска обход не продвинулся ни на одну команду ({} {}); дальше не перезапускаю", last.0, last.1));
+        // Progress is any new command record (a retried command counts too); the command that
+        // hung is recorded and never run again. Stop only after three restarts in a row with none.
+        let records = read_events(&dir).iter().filter(|e| matches!(e, Event::Command(_))).count();
+        stalled = if records > records_before { 0 } else { stalled + 1 };
+        if stalled >= 3 {
+            notes.push(format!("три перезапуска подряд обход не продвинулся ни на одну команду ({} {}); дальше не перезапускаю", last.0, last.1));
             break;
         }
         if options.max_restarts == 0 {

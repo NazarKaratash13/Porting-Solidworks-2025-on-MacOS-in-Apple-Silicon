@@ -489,7 +489,7 @@ impl Sweep {
     }
 
     /// Run the command once: what it opened (closed again), whether it returned, how.
-    fn attempt(&mut self, id: i32, frame: Option<u64>, view: Option<Rect>) -> Attempt {
+    fn attempt(&mut self, id: i32, frame: Option<u64>, view: Option<Rect>, interactive: bool) -> Attempt {
         let before = win::visible(self.pid);
         let worker = run_command(id);
         let (mut answer, after) = self.settle(&before, &worker);
@@ -519,8 +519,11 @@ impl Sweep {
         let mut known: BTreeSet<u64> = before.union(&after).copied().collect();
         let mut modal = String::new();
         if answer.is_none() {
-            let until = Instant::now() + Duration::from_secs(self.options.command_seconds);
-            let mut next_cancel = Instant::now() + Duration::from_secs(8);
+            // A tool that waits for clicks in the graphics area (dimensions, sketch entities,
+            // Measure) is cancelled at once and given a few seconds, not the full time.
+            let limit = if interactive { 8 } else { self.options.command_seconds };
+            let until = Instant::now() + Duration::from_secs(limit);
+            let mut next_cancel = Instant::now() + Duration::from_secs(if interactive { 1 } else { 8 });
             while answer.is_none() && Instant::now() < until {
                 if let Ok(result) = worker.recv_timeout(Duration::from_millis(700)) {
                     answer = Some(result);
@@ -546,7 +549,7 @@ impl Sweep {
                     if let Some(f) = frame {
                         modal = win::cancel_modal(f);
                     }
-                    next_cancel = Instant::now() + Duration::from_secs(8);
+                    next_cancel = Instant::now() + Duration::from_secs(if interactive { 2 } else { 8 });
                 }
             }
         }
@@ -677,19 +680,20 @@ impl Sweep {
         let started = Instant::now();
         emit(&Event::Begin { context: context.into(), name: name.into(), id });
         let chrome_before = frame.map(win::frame_parts);
-        let mut result = self.attempt(id, frame, view);
+        let interactive = crate::policy::interactive(name);
+        let mut result = self.attempt(id, frame, view, interactive);
         // Nothing opened on the bare part: many commands want something selected first. Try the
         // usual kinds and keep the first try that opens a window; put the part back after each.
         let mut tried = Vec::new();
-        if context == "part" && self.options.select && matches!(result.status, "NO_UI" | "UNAVAILABLE") {
+        if context == "part" && self.options.select && !interactive && matches!(result.status, "NO_UI" | "UNAVAILABLE") {
             if let Some(baseline) = self.baseline {
                 self.restore_part(baseline, &format!("{context} / {name}"));
-                for what in ["face", "edge", "feature", "plane"] {
+                for what in crate::policy::selections(name) {
                     if !self.select(what) {
                         continue;
                     }
                     tried.push(what.to_string());
-                    let again = self.attempt(id, frame, view);
+                    let again = self.attempt(id, frame, view, interactive);
                     if let Some(model) = self.part.as_ref() {
                         let _ = model.call("ClearSelection2", &[Arg::B(true)]);
                     }
@@ -737,7 +741,10 @@ impl Sweep {
         let seconds = self.options.command_seconds;
         let seen = if modal.is_empty() { String::new() } else { format!("; {modal}") };
         if status == "NO_RETURN" {
-            self.no_return_in_a_row += 1;
+            // A cancelled click tool that does not return is expected; it does not count.
+            if !interactive {
+                self.no_return_in_a_row += 1;
+            }
             if self.no_return_in_a_row < 3 {
                 problem(
                     "COMMAND_NO_RETURN",
