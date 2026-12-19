@@ -89,6 +89,15 @@ impl Finding {
         self
     }
 
+    /// Identity from language-independent parts (command names, control ids), so a run in
+    /// English and a run in Russian name the same finding the same way.
+    pub fn with_key(mut self, parts: &[&str]) -> Finding {
+        let mut all = vec![self.part.as_str(), self.kind.as_str()];
+        all.extend_from_slice(parts);
+        self.id = stable_id(&all);
+        self
+    }
+
     pub fn with_evidence(mut self, file: impl Into<String>) -> Finding {
         self.evidence.push(file.into());
         self
@@ -210,7 +219,7 @@ fn part_name(part: &str) -> &'static str {
 pub fn confirmed(f: &Finding) -> bool {
     f.part != "stubs"
         && (f.verified == "screen"
-            || ["CRASH", "COMMAND_HUNG", "FRAME_ELEMENT_LOST", "DIALOG_STUCK", "SETTINGS_CHANGED"].contains(&f.kind.as_str()))
+            || ["CRASH", "CRASH_ON_CLOSE", "COMMAND_HUNG", "SETTINGS_CHANGED"].contains(&f.kind.as_str()))
 }
 
 fn line(f: &Finding) -> String {

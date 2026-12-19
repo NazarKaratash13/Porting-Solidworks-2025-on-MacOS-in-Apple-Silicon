@@ -195,22 +195,42 @@ fn popup_candidates(w: &WindowRecord) -> Vec<&'static str> {
 
 fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
     let place = format!("{}/{}", record.context, record.name.trim_start_matches("swCommands_"));
+    let (context, command) = (record.context.as_str(), record.name.as_str());
     if record.stuck {
-        out.push(Finding::new("ui", "DIALOG_STUCK", Severity::Medium, place.clone(), "окно не закрылось по Cancel, Close и Escape".into(), "guest"));
+        out.push(
+            Finding::new("ui", "DIALOG_STUCK", Severity::Medium, place.clone(), "окно не закрылось по Cancel, Close и Escape (может быть ошибкой закрытия обходчика)".into(), "guest")
+                .with_key(&[context, command]),
+        );
     }
     if !record.lost.is_empty() {
         let shown: Vec<_> = record.lost.iter().take(6).cloned().collect();
-        out.push(Finding::new(
-            "ui",
-            "FRAME_ELEMENT_LOST",
-            Severity::High,
-            place.clone(),
-            format!("после команды и её закрытия в главном окне пропало ({}): {}", record.lost.len(), shown.join("; ")),
-            "guest",
-        ));
+        out.push(
+            Finding::new(
+                "ui",
+                "FRAME_ELEMENT_LOST",
+                Severity::Medium,
+                place.clone(),
+                format!(
+                    "после команды и её закрытия в главном окне пропало ({}): {}. Может быть штатным (Task Pane сворачивается), не подтверждено",
+                    record.lost.len(),
+                    shown.join("; ")
+                ),
+                "guest",
+            )
+            .with_key(&[context, command]),
+        );
     }
     for w in &record.windows {
         let window = if w.title.is_empty() { format!("{place} → [{}]", w.class) } else { format!("{place} → «{}»", short(&w.title)) };
+        let wclass = w.class.as_str();
+        // A control's identity: its dialog id when it has one, else its class and position.
+        let control_key = |c: &sweep_core::protocol::ControlRecord| -> String {
+            if c.ctrl_id != 0 {
+                format!("{}#{}", c.class, c.ctrl_id)
+            } else {
+                format!("{}@{}x{}", c.class, c.rect[0] - w.frame[0], c.rect[1] - w.frame[1])
+            }
+        };
         // Controls that should show text but have no area at all.
         for c in &w.controls {
             if c.has_content && area(c.rect) == 0 {
@@ -221,7 +241,8 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                     format!("{window} → {} «{}»", c.class, short(&c.text)),
                     "видимый элемент с текстом имеет нулевой размер".into(),
                     "guest",
-                ));
+                )
+                .with_key(&[context, command, wclass, &control_key(c)]));
             }
         }
         let (meta, image) = match w.capture {
@@ -238,6 +259,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                 format!("в Win32 окно видимо, в macOS окна нет. Вероятная причина: {}", candidates.join("; или ")),
                 "screen",
             )
+            .with_key(&[context, command, wclass])
             .with_evidence(format!("captures/{:04}.json", w.capture.unwrap_or(0))));
             continue;
         }
@@ -251,7 +273,8 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                     format!("{window} → {} «{}»", c.class, short(&c.text)),
                     "Wine не нарисовал содержимое (PrintWindow); снимка экрана нет, не подтверждено".into(),
                     "guest",
-                ));
+                )
+                .with_key(&[context, command, wclass, &control_key(c)]));
             }
             continue;
         };
@@ -277,7 +300,11 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
             } else {
                 "окно на экране пустое".to_string()
             };
-            out.push(Finding::new("ui", "BLANK_WINDOW", Severity::High, window.clone(), detail, "screen").with_evidence(evidence.clone()));
+            out.push(
+                Finding::new("ui", "BLANK_WINDOW", Severity::High, window.clone(), detail, "screen")
+                    .with_key(&[context, command, wclass])
+                    .with_evidence(evidence.clone()),
+            );
             continue;
         }
         for c in w.controls.iter().filter(|c| c.has_content) {
@@ -319,7 +346,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                     "screen",
                 ),
             };
-            out.push(finding.with_evidence(crop_name).with_evidence(evidence.clone()));
+            out.push(finding.with_key(&[context, command, wclass, &control_key(c)]).with_evidence(crop_name).with_evidence(evidence.clone()));
         }
     }
 }
@@ -450,7 +477,7 @@ mod tests {
     use sweep_core::protocol::ControlRecord;
 
     fn control(rect: Rect, text: &str, guest_ink: Option<u32>) -> ControlRecord {
-        ControlRecord { hwnd: 1, class: "Button".into(), text: text.into(), rect, has_content: true, guest_ink, style: 9 }
+        ControlRecord { hwnd: 1, class: "Button".into(), text: text.into(), rect, has_content: true, guest_ink, style: 9, ctrl_id: rect[0] }
     }
 
     fn window(frame: Rect, controls: Vec<ControlRecord>, capture: Option<u32>) -> WindowRecord {
@@ -547,6 +574,24 @@ mod tests {
         ui_findings(&run, &record, &mut out);
         let kinds: Vec<(&str, &str)> = out.iter().map(|f| (f.kind.as_str(), f.subject.rsplit('«').next().unwrap())).collect();
         assert_eq!(kinds, [("DIALOG_STUCK", "none/Options"), ("FRAME_ELEMENT_LOST", "none/Options"), ("LAYOUT_EMPTY", "Zero»"), ("NOT_PRESENTED", "Cancel»"), ("NO_GLYPHS", "Apply»")]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn findings_keep_their_id_across_interface_languages() {
+        let dir = temp("lang");
+        write_run(&dir, &[]);
+        let run = Run { dir: dir.clone(), events: vec![] };
+        let mut ids = Vec::new();
+        for (title, text) in [("Фаска", "Реверс направления"), ("Chamfer", "Reverse Direction")] {
+            let mut w = window([0, 0, 300, 200], vec![control([10, 10, 60, 30], text, Some(0))], None);
+            w.title = title.into();
+            let record = CommandRecord { context: "part".into(), name: "swCommands_Chamfer".into(), id: 7, status: "OPENED_UI".into(), seconds: 1.0, windows: vec![w], stuck: false, lost: vec![] };
+            let mut out = Vec::new();
+            ui_findings(&run, &record, &mut out);
+            ids.push(out[0].id.clone());
+        }
+        assert_eq!(ids[0], ids[1]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

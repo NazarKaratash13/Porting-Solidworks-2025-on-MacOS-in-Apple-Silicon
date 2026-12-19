@@ -15,7 +15,7 @@ use windows::Win32::UI::Controls::{LVM_GETITEMCOUNT, TB_BUTTONCOUNT, TVM_GETCOUN
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetParent, GetWindowLongW, GetWindowRect,
-    GetLayeredWindowAttributes, GetMenu, GetMenuItemCount, GetWindowThreadProcessId, IsWindow, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, IsWindowVisible, PostMessageW, SendMessageTimeoutW, CB_GETCOUNT, GA_ROOT,
+    GetDlgCtrlID, GetGUIThreadInfo, GetLayeredWindowAttributes, GetMenu, GUITHREADINFO, GetMenuItemCount, GetWindowThreadProcessId, IsWindow, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, IsWindowVisible, PostMessageW, SendMessageTimeoutW, CB_GETCOUNT, GA_ROOT,
     GWL_STYLE, LB_GETCOUNT, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
 };
 
@@ -293,7 +293,8 @@ pub fn describe(top: u64, roots: &[u64], view: Option<Rect>) -> WindowRecord {
             let has_content = handle(h) != top && content(h, &class, &text);
             let guest_ink = if has_content { painted_ink(h, rect) } else { None };
             let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
-            controls.push(ControlRecord { hwnd: handle(h), class, text, rect, has_content, guest_ink, style });
+            let ctrl_id = unsafe { GetDlgCtrlID(h) };
+            controls.push(ControlRecord { hwnd: handle(h), class, text, rect, has_content, guest_ink, style, ctrl_id });
         }
     }
     let guest_ink = if is_new_top { painted_ink(hwnd(top), frame) } else { None };
@@ -318,6 +319,22 @@ pub fn describe(top: u64, roots: &[u64], view: Option<Rect>) -> WindowRecord {
         layered_attributes,
         over_view,
         controls,
+    }
+}
+
+/// Press Escape where SOLIDWORKS has the keyboard focus (its GUI thread's focus window), or on
+/// the frame: a PropertyManager page cancels on Escape, not on WM_CLOSE.
+pub fn escape_at_focus(frame: u64) {
+    let thread = unsafe { GetWindowThreadProcessId(hwnd(frame), None) };
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let target = if unsafe { GetGUIThreadInfo(thread, &mut info) }.is_ok() && !info.hwndFocus.is_invalid() {
+        handle(info.hwndFocus)
+    } else {
+        frame
+    };
+    dismiss(target, 2);
+    if target != frame {
+        dismiss(frame, 2);
     }
 }
 

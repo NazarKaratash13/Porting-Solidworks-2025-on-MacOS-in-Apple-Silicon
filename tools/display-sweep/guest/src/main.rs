@@ -7,7 +7,7 @@
 //!
 //!   sw-sweep.exe [--contexts none,part,sketch] [--limit N] [--only a,b] [--deny a,b]
 //!                [--allow swCommands_X] [--plan] [--no-views] [--out-dir C:\DisplaySweep\run]
-//!                [--tlb PATH] [--host]
+//!                [--tlb PATH] [--host] [--use-open-document]
 //!   sw-sweep.exe --inspect-pid PID [--host]     windows of one process, no COM
 //!   sw-sweep.exe --selftest-com                 IDispatch plumbing against Scripting.Dictionary
 
@@ -82,6 +82,7 @@ fn main() {
         views: true,
         tlb: None,
         host: false,
+        use_open_document: false,
     };
     let mut inspect_pid = None;
     while let Some(arg) = args.next() {
@@ -96,6 +97,7 @@ fn main() {
             "--out-dir" => options.out_dir = args.next().unwrap_or_default(),
             "--tlb" => options.tlb = args.next(),
             "--host" => options.host = true,
+            "--use-open-document" => options.use_open_document = true,
             "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),
             "--selftest-com" => std::process::exit(selftest()),
             other => {

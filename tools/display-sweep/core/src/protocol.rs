@@ -97,6 +97,9 @@ pub struct ControlRecord {
     /// GWL_STYLE: for a Button its low bits say push, check box, radio or owner-drawn.
     #[serde(default)]
     pub style: u32,
+    /// GetDlgCtrlID: the same in every interface language, unlike the text.
+    #[serde(default)]
+    pub ctrl_id: i32,
 }
 
 /// The kind of a Win32 button from its style, as the Windows headers name it.

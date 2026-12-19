@@ -25,6 +25,9 @@ pub struct Options {
     pub views: bool,
     pub tlb: Option<String>,
     pub host: bool,
+    /// Work in the document that is already open instead of a scratch part (for test benches
+    /// that open their own copy). Nothing is saved, but commands change that document in memory.
+    pub use_open_document: bool,
 }
 
 pub fn allowed(name: &str, options: &Options) -> bool {
@@ -43,7 +46,7 @@ mod tests {
     use super::*;
 
     fn options() -> Options {
-        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false }
+        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false }
     }
 
     #[test]

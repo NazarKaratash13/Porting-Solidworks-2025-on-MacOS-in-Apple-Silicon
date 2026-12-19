@@ -1,6 +1,6 @@
 //! display-sweep: finds display bugs of the SOLIDWORKS port without Claude. See ../README_RU.md.
 //!
-//!   display-sweep night [--quick] [--config FILE] [--out DIR] [--guest sw-sweep.exe]
+//!   display-sweep night [--quick] [--use-open-document] [--config FILE] [--out DIR] [--guest sw-sweep.exe]
 //!                       [--replay-host PATH] [--host-pid PID] [--wine-src DIR] [--risks FILE]
 //!                       [--baseline report.json] [--no-stubs] [--max-hours H] [-- GUEST ARGS...]
 //!   display-sweep analyze --run DIR [--baseline report.json]
@@ -98,6 +98,7 @@ fn night(mut args: Args) -> Result<i32, String> {
         None => Vec::new(),
     };
     let quick = args.flag("--quick");
+    let open_document = args.flag("--use-open-document");
     let out = args.path("--out").unwrap_or_else(|| home().join("Library/Logs/SOLIDWORKS-ARM64/display-sweep"));
     let config = args.path("--config").unwrap_or_else(|| home().join("Library/Application Support/SOLIDWORKS ARM64/config.json"));
     let default_guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/x86_64-pc-windows-gnullvm/release/sw-sweep.exe");
@@ -111,6 +112,9 @@ fn night(mut args: Args) -> Result<i32, String> {
     let mut guest_args = guest_args;
     if quick && guest_args.is_empty() {
         guest_args = ["--contexts", "part", "--limit", "15"].map(OsString::from).to_vec();
+    }
+    if open_document {
+        guest_args.push("--use-open-document".into());
     }
     let options = night::Options {
         config,

@@ -338,10 +338,21 @@ impl Sweep {
         for step in 0..3 {
             let mut open = false;
             for (top, roots) in groups {
-                let targets: Vec<u64> = if Some(*top) == frame || !roots.contains(top) { roots.clone() } else { vec![*top] };
-                for target in targets.into_iter().filter(|t| win::alive(*t)) {
-                    open = true;
-                    win::dismiss(target, if Some(*top) == frame { 2 } else { step });
+                let in_frame = Some(*top) == frame;
+                let targets: Vec<u64> = if in_frame || !roots.contains(top) { roots.clone() } else { vec![*top] };
+                let targets: Vec<u64> = targets.into_iter().filter(|t| win::alive(*t)).collect();
+                if targets.is_empty() {
+                    continue;
+                }
+                open = true;
+                if in_frame {
+                    // A PropertyManager page: Escape at the focus, then on the page itself.
+                    match step {
+                        0 => win::escape_at_focus(*top),
+                        _ => targets.iter().for_each(|t| win::dismiss(*t, 2)),
+                    }
+                } else {
+                    targets.iter().for_each(|t| win::dismiss(*t, step));
                 }
             }
             if !open {
@@ -365,15 +376,17 @@ impl Sweep {
             record.capture = self.host.capture(*top, record.frame, &record.title);
             windows.push(record);
         }
-        let stuck = !groups.is_empty() && !self.dismiss(&groups, frame);
-        // A command that opened a PropertyManager page keeps running until cancelled.
-        if !groups.is_empty() && groups.iter().any(|(top, _)| Some(*top) == frame) {
-            if let Ok(app) = com::active("SldWorks.Application") {
-                if answer.is_some() {
+        // A PropertyManager page (new windows inside the main frame) keeps its command running
+        // until cancelled: ask SOLIDWORKS first, then press Escape where the keyboard focus is.
+        if groups.iter().any(|(top, _)| Some(*top) == frame) {
+            if answer.is_some() {
+                if let Ok(app) = com::active("SldWorks.Application") {
                     let _ = app.call("RunCommand", &[Arg::I(-1), Arg::S("")]);
                 }
             }
+            std::thread::sleep(Duration::from_millis(400));
         }
+        let stuck = !groups.is_empty() && !self.dismiss(&groups, frame);
         if answer.is_none() {
             answer = worker.recv_timeout(Duration::from_secs(10)).ok();
         }
@@ -618,12 +631,29 @@ pub fn run(options: Options) -> i32 {
     let chrome_at_start = frame.map(win::frame_parts);
     let contexts = sweep.options.contexts.clone();
     let mut go = true;
-    if contexts.iter().any(|c| c == "none") {
+    if contexts.iter().any(|c| c == "none") && !sweep.options.use_open_document {
         go = matches!(sweep.walk("none", frame, None), Next::Go);
     }
     let mut scratch = None;
-    if go && (sweep.options.views || contexts.iter().any(|c| c == "part" || c == "sketch")) {
+    let mut opened_by_us = false;
+    if sweep.options.use_open_document {
+        if contexts.iter().any(|c| c == "none") {
+            problem("SETUP", "info", "контекст none", "с --use-open-document контекст без документа пропущен");
+        }
+        match app.object("ActiveDoc", &[]) {
+            Ok(model) => {
+                let title = model.call("GetTitle", &[]).ok().and_then(|v| v.string()).unwrap_or_default();
+                let part = Scratch { model, title, solid: true };
+                if sweep.options.views {
+                    sweep.views(&part, false);
+                }
+                scratch = Some(part);
+            }
+            Err(e) => problem("SETUP", "critical", "открытый документ", format!("нет активного документа: {e}")),
+        }
+    } else if go && (sweep.options.views || contexts.iter().any(|c| c == "part" || c == "sketch")) {
         scratch = sweep.scratch();
+        opened_by_us = scratch.is_some();
     }
     if let (true, Some(part)) = (go, scratch.as_ref()) {
         let model = part.model.clone();
@@ -641,9 +671,14 @@ pub fn run(options: Options) -> i32 {
             }
         }
     }
-    if let Some(part) = scratch {
+    if let (Some(part), true) = (scratch, opened_by_us) {
         if !(sweep.process.as_ref().is_some_and(|p| p.exited())) {
             let _ = app.call("QuitDoc", &[Arg::S(&part.title)]);
+            // SOLIDWORKS has been seen to quit (exit code 253) right after a document closes.
+            std::thread::sleep(Duration::from_millis(2500));
+            if sweep.process.as_ref().is_some_and(|p| p.exited()) {
+                problem("CRASH_ON_CLOSE", "high", "закрытие документа", "SOLIDWORKS завершился сразу после закрытия временной детали (QuitDoc)");
+            }
         }
     }
     if let (Some(f), Some(start)) = (frame, chrome_at_start.as_ref()) {
