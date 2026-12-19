@@ -2,7 +2,6 @@
 //! walk opened (shots/), and contact sheets of nine with the command written on each (sheets/).
 //! The checks of the report catch blank controls; colour, shifts and crooked drawing need eyes.
 
-use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,13 +23,20 @@ pub struct Shot {
     pub width: u32,
     pub height: u32,
     pub bytes: u64,
-    /// Title and picture fingerprint: the same window seen again is not kept twice.
+    /// Picture fingerprint (difference hash): the same picture is stored once, every command
+    /// that showed it points to that one file.
     pub key: String,
+    /// This entry wrote the file (false: it reuses an earlier one).
+    #[serde(default)]
+    pub new: bool,
+    /// "window" (what the command opened) or "main" (the main window after a command with none).
+    #[serde(default)]
+    pub what: String,
 }
 
 pub struct Shots {
     dir: PathBuf,
-    seen: HashSet<String>,
+    seen: std::collections::HashMap<String, String>,
     bytes: u64,
     limit: u64,
     pub skipped_for_space: u32,
@@ -56,51 +62,61 @@ impl Shots {
     pub fn open(run: &Path, limit_mb: u64) -> Shots {
         let dir = run.join("shots");
         let _ = fs::create_dir_all(&dir);
-        let mut shots = Shots { dir, seen: HashSet::new(), bytes: 0, limit: limit_mb * 1024 * 1024, skipped_for_space: 0 };
+        let mut shots = Shots { dir, seen: Default::default(), bytes: 0, limit: limit_mb * 1024 * 1024, skipped_for_space: 0 };
         for shot in load(run) {
             shots.bytes += shot.bytes;
-            shots.seen.insert(shot.key);
+            shots.seen.entry(shot.key).or_insert(shot.file);
         }
         shots
     }
 
-    /// Keep one compact copy of this window picture, unless the same window was kept before or
-    /// the space for pictures is used up.
-    pub fn add(&mut self, png: &Path, seq: u32, context: &str, command: &str, title: &str) -> Option<Shot> {
+    /// Record the picture for this command: a new file when nobody showed the same picture
+    /// before, else a pointer to the earlier file. Past 80% of the space the pictures get smaller
+    /// and coarser instead of being dropped; only a full space drops them.
+    pub fn add(&mut self, png: &Path, seq: u32, context: &str, command: &str, title: &str, what: &str) -> Option<Shot> {
         let image = image::open(png).ok()?.to_rgb8();
-        let key = format!("{}|{:016x}", title.trim(), dhash(&image));
-        if self.seen.contains(&key) {
-            return None;
-        }
-        if self.bytes >= self.limit {
-            self.skipped_for_space += 1;
-            return None;
-        }
-        let (w, h) = image.dimensions();
-        let image = if w.max(h) > LONG_SIDE {
-            let k = LONG_SIDE as f64 / w.max(h) as f64;
-            image::imageops::resize(&image, ((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1), FilterType::Triangle)
-        } else {
-            image
-        };
-        let name = format!("{seq:04}-{context}-{}.jpg", safe(command.trim_start_matches("swCommands_")));
-        let path = self.dir.join(&name);
-        let mut out = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, QUALITY).encode_image(&image).ok()?;
-        fs::write(&path, &out).ok()?;
-        self.seen.insert(key.clone());
-        self.bytes += out.len() as u64;
-        let shot = Shot {
-            file: format!("shots/{name}"),
+        let key = format!("{:016x}", dhash(&image));
+        let mut shot = Shot {
+            file: String::new(),
             seq,
             context: context.into(),
             command: command.into(),
             title: title.into(),
-            width: image.width(),
-            height: image.height(),
-            bytes: out.len() as u64,
-            key,
+            width: 0,
+            height: 0,
+            bytes: 0,
+            key: key.clone(),
+            new: false,
+            what: what.into(),
         };
+        if let Some(file) = self.seen.get(&key) {
+            shot.file = file.clone();
+        } else {
+            if self.bytes >= self.limit {
+                self.skipped_for_space += 1;
+                return None;
+            }
+            let used = self.bytes as f64 / self.limit.max(1) as f64;
+            let (side, quality) = if used < 0.8 { (LONG_SIDE, QUALITY) } else if used < 0.95 { (800, 50) } else { (500, 35) };
+            let (w, h) = image.dimensions();
+            let image = if w.max(h) > side {
+                let k = side as f64 / w.max(h) as f64;
+                image::imageops::resize(&image, ((w as f64 * k) as u32).max(1), ((h as f64 * k) as u32).max(1), FilterType::Triangle)
+            } else {
+                image
+            };
+            let name = format!("{seq:04}-{context}-{}.jpg", safe(command.trim_start_matches("swCommands_")));
+            let mut out = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode_image(&image).ok()?;
+            fs::write(self.dir.join(&name), &out).ok()?;
+            self.bytes += out.len() as u64;
+            shot.file = format!("shots/{name}");
+            shot.width = image.width();
+            shot.height = image.height();
+            shot.bytes = out.len() as u64;
+            shot.new = true;
+            self.seen.insert(key, shot.file.clone());
+        }
         if let Ok(mut index) = fs::OpenOptions::new().create(true).append(true).open(self.dir.join("index.jsonl")) {
             let _ = writeln!(index, "{}", serde_json::to_string(&shot).unwrap_or_default());
         }
@@ -188,7 +204,12 @@ pub fn write(image: &mut RgbImage, x: u32, y: u32, text: &str, size: u32, colour
 
 /// Contact sheets of nine shots (3×3) with "#seq context/command" on each tile.
 pub fn sheets(run: &Path) -> Result<usize, String> {
-    let shots = load(run);
+    let all = load(run);
+    let mut uses: std::collections::HashMap<&str, usize> = Default::default();
+    for s in &all {
+        *uses.entry(s.file.as_str()).or_default() += 1;
+    }
+    let shots: Vec<Shot> = all.iter().filter(|s| s.new).cloned().collect();
     let dir = run.join("sheets");
     let _ = fs::remove_dir_all(&dir);
     if shots.is_empty() {
@@ -203,7 +224,14 @@ pub fn sheets(run: &Path) -> Result<usize, String> {
         let mut sheet = RgbImage::from_pixel(TILE_W * 3, (TILE_H + CAPTION) * chunk.len().div_ceil(3) as u32, Rgb([255, 255, 255]));
         for (i, shot) in chunk.iter().enumerate() {
             let (cx, cy) = ((i as u32 % 3) * TILE_W, (i as u32 / 3) * (TILE_H + CAPTION));
-            let caption = format!("#{} {}/{}", shot.seq, shot.context, shot.command.trim_start_matches("swCommands_"));
+            let more = uses.get(shot.file.as_str()).copied().unwrap_or(1).saturating_sub(1);
+            let caption = format!(
+                "#{} {}/{}{}",
+                shot.seq,
+                shot.context,
+                shot.command.trim_start_matches("swCommands_"),
+                if more > 0 { format!(" +{more}") } else { String::new() }
+            );
             let caption: String = caption.chars().take(((TILE_W - 8) / 12) as usize).collect();
             write(&mut sheet, cx + 4, cy + 4, &caption, 2, Rgb([0, 0, 160]));
             if let Ok(picture) = image::open(run.join(&shot.file)) {
@@ -218,7 +246,7 @@ pub fn sheets(run: &Path) -> Result<usize, String> {
         fs::write(dir.join(format!("sheet-{:03}.jpg", n + 1)), out).map_err(|e| e.to_string())?;
         written += 1;
     }
-    let index = serde_json::to_string_pretty(&shots).map_err(|e| e.to_string())?;
+    let index = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
     fs::write(run.join("shots/index.json"), index + "\n").map_err(|e| e.to_string())?;
     Ok(written)
 }
@@ -228,7 +256,18 @@ mod tests {
     use super::*;
 
     fn picture(seed: u8) -> RgbImage {
-        RgbImage::from_fn(1600, 900, |x, y| Rgb([((x / 40) as u8).wrapping_mul(seed), ((y / 30) as u8).wrapping_add(seed), 128]))
+        // Blocks of pseudo-random grey, different for each seed, so the fingerprints differ.
+        let level = |bx: u32, by: u32| -> u8 {
+            // splitmix64
+            let mut z = ((seed as u64) << 32 | (by as u64) << 16 | bx as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 56) as u8
+        };
+        RgbImage::from_fn(1600, 900, |x, y| {
+            let g = level(x / 180, y / 115);
+            Rgb([g, g, g])
+        })
     }
 
     #[test]
@@ -239,19 +278,22 @@ mod tests {
         let png = run.join("captures/0001.png");
         picture(3).save(&png).unwrap();
         let mut shots = Shots::open(&run, 1000);
-        let shot = shots.add(&png, 1, "part", "swCommands_Fillet", "Fillet").unwrap();
-        assert_eq!((shot.width, shot.height), (1200, 675));
+        let shot = shots.add(&png, 1, "part", "swCommands_Fillet", "Fillet", "window").unwrap();
+        assert_eq!((shot.width, shot.height, shot.new), (1200, 675, true));
         assert!(shot.bytes < 400_000, "{}", shot.bytes);
-        // The same window again: not kept twice, also after a restart (index reloaded).
-        assert!(shots.add(&png, 2, "part", "swCommands_Fillet", "Fillet").is_none());
+        // The same picture again: recorded for the command, stored once, also after a restart.
+        let twice = shots.add(&png, 2, "part", "swCommands_Fillet", "Fillet", "window").unwrap();
+        assert!(!twice.new && twice.file == shot.file && twice.bytes == 0);
         let mut again = Shots::open(&run, 1000);
-        assert!(again.add(&png, 3, "part", "swCommands_Fillet", "Fillet").is_none());
+        assert!(!again.add(&png, 3, "part", "swCommands_Chamfer", "", "main").unwrap().new);
         for seq in 4..14u32 {
             let other = run.join(format!("captures/{seq:04}.png"));
             picture(seq as u8 * 7).save(&other).unwrap();
-            again.add(&other, seq, "part", &format!("swCommands_Cmd{seq}"), &format!("Window {seq}"));
+            again.add(&other, seq, "part", &format!("swCommands_Cmd{seq}"), &format!("Window {seq}"), "window");
         }
-        assert_eq!(load(&run).len(), 11);
+        let index = load(&run);
+        assert_eq!(index.len(), 13);
+        assert_eq!(index.iter().filter(|s| s.new).count(), 11);
         assert_eq!(sheets(&run).unwrap(), 2);
         let sheet = fs::metadata(run.join("sheets/sheet-001.jpg")).unwrap().len();
         assert!(sheet < 1_500_000, "{sheet}");
@@ -260,7 +302,7 @@ mod tests {
         let mut full = Shots::open(&run, 0);
         let last = run.join("captures/0099.png");
         picture(99).save(&last).unwrap();
-        assert!(full.add(&last, 99, "part", "x", "New").is_none() && full.skipped_for_space == 1);
+        assert!(full.add(&last, 99, "part", "x", "New", "window").is_none() && full.skipped_for_space == 1);
         let _ = fs::remove_dir_all(&run);
     }
 

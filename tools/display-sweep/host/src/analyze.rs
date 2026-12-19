@@ -83,13 +83,38 @@ pub struct Mapper {
 
 impl Mapper {
     pub fn new(frame: Rect, meta: Option<&CaptureMeta>, size: (u32, u32)) -> Option<Mapper> {
+        let candidates = Self::candidates(frame, meta, size);
+        let (iw, ih) = (size.0 as f64, size.1 as f64);
+        // A picture of the owner window: the Win32 window is a part of it, at the Cocoa position.
+        if meta.is_some_and(|m| m.containing) {
+            return candidates.into_iter().find(|m| m.method == "cocoa-absolute" && m.map(frame).is_some());
+        }
+        // The first way under which the window itself lands in the picture, nearly whole.
+        candidates.into_iter().find(|m| {
+            m.map(frame).is_some_and(|px| {
+                let covered = ((px[2] - px[0]) as f64 * (px[3] - px[1]) as f64) / (iw * ih);
+                covered > 0.75
+            })
+        })
+    }
+
+    /// The first way that places `part` (a piece of `frame`) wholly inside the picture, even if
+    /// the frame does not cover it.
+    pub fn any_for(frame: Rect, part: Rect, meta: Option<&CaptureMeta>, size: (u32, u32)) -> Option<Mapper> {
+        Self::candidates(frame, meta, size).into_iter().find(|m| m.map(part).is_some()).map(|mut m| {
+            m.method = "part-inside";
+            m
+        })
+    }
+
+    fn candidates(frame: Rect, meta: Option<&CaptureMeta>, size: (u32, u32)) -> Vec<Mapper> {
         let f = frame.map(|v| v as f64);
+        let mut candidates: Vec<Mapper> = Vec::new();
         if f[2] <= f[0] || f[3] <= f[1] || size.0 == 0 || size.1 == 0 {
-            return None;
+            return candidates;
         }
         let (fw, fh) = (f[2] - f[0], f[3] - f[1]);
         let (iw, ih) = (size.0 as f64, size.1 as f64);
-        let mut candidates: Vec<Mapper> = Vec::new();
         if let (Some(b), Some(scale)) = (meta.and_then(|m| m.cocoa_bounds), meta.and_then(|m| m.scale)) {
             let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
             if bw > 0.0 && bh > 0.0 && scale > 0.0 {
@@ -105,31 +130,14 @@ impl Mapper {
         let d = iw / fw;
         let extra = ih - fh * d;
         if extra >= -2.0 && extra <= 0.2 * ih {
-            candidates.push(Mapper {
-                scale: 1.0,
-                shift: (0.0, extra / d),
-                origin: (f[0], f[1]),
-                density: (d, d),
-                size,
-                method: "width-fit-bottom",
-            });
+            candidates.push(Mapper { scale: 1.0, shift: (0.0, extra / d), origin: (f[0], f[1]), density: (d, d), size, method: "width-fit-bottom" });
         }
         // 4. The picture is exactly the window.
         let (sx, sy) = (iw / fw, ih / fh);
         if (sx / sy - 1.0).abs() <= 0.04 {
             candidates.push(Mapper { scale: 1.0, shift: (0.0, 0.0), origin: (f[0], f[1]), density: (sx, sy), size, method: "exact" });
         }
-        // A picture of the owner window: the Win32 window is a part of it, at the Cocoa position.
-        if meta.is_some_and(|m| m.containing) {
-            return candidates.into_iter().find(|m| m.method == "cocoa-absolute" && m.map(frame).is_some());
-        }
-        // The first way under which the window itself lands in the picture, nearly whole.
-        candidates.into_iter().find(|m| {
-            m.map(frame).is_some_and(|px| {
-                let covered = ((px[2] - px[0]) as f64 * (px[3] - px[1]) as f64) / (iw * ih);
-                covered > 0.75
-            })
-        })
+        candidates
     }
 
     pub fn map(&self, rect: Rect) -> Option<[u32; 4]> {
@@ -176,6 +184,22 @@ fn shrink(r: [u32; 4], by: u32) -> [u32; 4] {
     } else {
         r
     }
+}
+
+/// Keep the piece of screen that was judged, enlarged three times, so a glance confirms it.
+fn save_crop(run: &Run, image: &RgbImage, px: [u32; 4], name: &str) -> String {
+    let crop_name = format!("crops/{name}.png");
+    let pad = 6;
+    let (w, h) = image.dimensions();
+    let (l, t) = (px[0].saturating_sub(pad), px[1].saturating_sub(pad));
+    let (r, b) = ((px[2] + pad).min(w), (px[3] + pad).min(h));
+    if r > l && b > t {
+        let piece = imageops::crop_imm(image, l, t, r - l, b - t).to_image();
+        let big = imageops::resize(&piece, piece.width() * 3, piece.height() * 3, imageops::FilterType::Nearest);
+        let _ = fs::create_dir_all(run.dir.join("crops"));
+        let _ = big.save(run.dir.join(&crop_name));
+    }
+    crop_name
 }
 
 fn shows_something(image: &RgbImage, rect: [u32; 4]) -> bool {
@@ -252,6 +276,12 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                 )
                 .with_key(&[context, command, wclass, &control_key(c)]));
             }
+            if let Some(detail) = crate::checks::text_clipped(c) {
+                out.push(
+                    Finding::new("ui", "TEXT_CLIPPED", Severity::Low, format!("{window} → {} «{}»", c.class, short(&c.text)), format!("{detail}; эвристика по шрифту, проверить глазами"), "heuristic")
+                        .with_key(&[context, command, wclass, &control_key(c)]),
+                );
+            }
         }
         let (meta, image) = match w.capture {
             Some(seq) => run.capture(seq),
@@ -315,6 +345,50 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
             );
             continue;
         }
+        // Heuristics on the picture: empty icons, black holes, faint text; layout of the dialog.
+        let seq = w.capture.unwrap_or(0);
+        for c in &w.controls {
+            let Some(px) = mapper.map(c.rect) else { continue };
+            if c.has_content && !shows_something(&image, px) {
+                continue; // NO_GLYPHS or NOT_PRESENTED below
+            }
+            if let Some((kind, sev, detail)) = crate::checks::picture_problem(c, &image, shrink(px, 1)) {
+                let crop = save_crop(run, &image, px, &format!("{seq:04}-{:x}-{}", c.hwnd & 0xffff_ffff, kind.to_ascii_lowercase()));
+                out.push(
+                    Finding::new("ui", kind, severity(sev), format!("{window} → {} «{}»", c.class, short(&c.text)), format!("{detail}; эвристика, проверить глазами"), "heuristic")
+                        .with_key(&[context, command, wclass, &control_key(c)])
+                        .with_evidence(crop),
+                );
+            }
+            if w.top_level && c.parent == w.hwnd && crate::checks::off_window(c) {
+                let crop = save_crop(run, &image, px, &format!("{seq:04}-{:x}-off", c.hwnd & 0xffff_ffff));
+                out.push(
+                    Finding::new("ui", "OFF_WINDOW", Severity::Low, format!("{window} → {} «{}»", c.class, short(&c.text)), format!("элемент выходит за окно на {} px; эвристика, проверить глазами", c.outside), "heuristic")
+                        .with_key(&[context, command, wclass, &control_key(c)])
+                        .with_evidence(crop),
+                );
+            }
+        }
+        if w.top_level {
+            for (i, j, share) in crate::checks::overlaps(&w.controls) {
+                let (a, b) = (&w.controls[i], &w.controls[j]);
+                let union = [a.rect[0].min(b.rect[0]), a.rect[1].min(b.rect[1]), a.rect[2].max(b.rect[2]), a.rect[3].max(b.rect[3])];
+                let evidence = mapper.map(union).map(|px| save_crop(run, &image, px, &format!("{seq:04}-{:x}-{:x}-overlap", a.hwnd & 0xffff_ffff, b.hwnd & 0xffff_ffff)));
+                let mut finding = Finding::new(
+                    "ui",
+                    "OVERLAP",
+                    Severity::Low,
+                    format!("{window} → {} «{}» и {} «{}»", a.class, short(&a.text), b.class, short(&b.text)),
+                    format!("элементы перекрывают друг друга на {share}% меньшего; эвристика, проверить глазами"),
+                    "heuristic",
+                )
+                .with_key(&[context, command, wclass, &control_key(a), &control_key(b)]);
+                if let Some(e) = evidence {
+                    finding = finding.with_evidence(e);
+                }
+                out.push(finding);
+            }
+        }
         for c in w.controls.iter().filter(|c| c.has_content) {
             let Some(px) = mapper.map(c.rect) else { continue };
             if shows_something(&image, px) {
@@ -375,7 +449,11 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
         out.push(Finding::new("view", "NO_SCREEN_CAPTURE", Severity::Info, subject, "снимка экрана нет".into(), "guest"));
         return;
     };
-    let mapper = Mapper::new(view.frame, meta.as_ref(), screen.dimensions());
+    // The graphics view is a part of the frame: if the frame does not cover the picture (another
+    // window was captured, or a title bar or panel of macOS around it), any way that puts the
+    // whole view inside the picture will do.
+    let mapper = Mapper::new(view.frame, meta.as_ref(), screen.dimensions())
+        .or_else(|| Mapper::any_for(view.frame, view.view, meta.as_ref(), screen.dimensions()));
     log_mapping(run, view.seq, view.frame, meta.as_ref(), screen.dimensions(), mapper.as_ref());
     let Some(px) = mapper.as_ref().and_then(|m| m.map(view.view)) else {
         out.push(Finding::new(
@@ -395,6 +473,7 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
         ));
         return;
     };
+    let loose = mapper.as_ref().is_some_and(|m| m.method == "part-inside");
     let crop = imageops::crop_imm(&screen, px[0], px[1], px[2] - px[0], px[3] - px[1]).to_image();
     let scaled = imageops::resize(&crop, reference.width(), reference.height(), imageops::FilterType::Triangle);
     let result = imagecmp::compare(&reference, &scaled, options);
@@ -413,7 +492,14 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
         Verdict::Extra => ("VIEW_EXTRA", Severity::Medium, "на экране есть то, чего SOLIDWORKS не рисовал (мусор или старый кадр)"),
     };
     out.push(
-        Finding::new("view", kind, severity, subject, format!("{text}; {numbers}"), "screen")
+        Finding::new(
+            "view",
+            kind,
+            severity,
+            subject,
+            if loose { format!("{text}; {numbers}; вид найден на снимке только приблизительно, проверить глазами") } else { format!("{text}; {numbers}") },
+            if loose { "heuristic" } else { "screen" },
+        )
             .with_evidence(diff)
             .with_evidence(format!("captures/{:04}.png", view.seq)),
     );
@@ -490,7 +576,7 @@ mod tests {
     use sweep_core::protocol::ControlRecord;
 
     fn control(rect: Rect, text: &str, guest_ink: Option<u32>) -> ControlRecord {
-        ControlRecord { hwnd: 1, class: "Button".into(), text: text.into(), rect, has_content: true, guest_ink, style: 9, ctrl_id: rect[0] }
+        ControlRecord { hwnd: 1, class: "Button".into(), text: text.into(), rect, has_content: true, guest_ink, style: 9, ctrl_id: rect[0], text_size: None, parent: 0, outside: 0 }
     }
 
     fn window(frame: Rect, controls: Vec<ControlRecord>, capture: Option<u32>) -> WindowRecord {

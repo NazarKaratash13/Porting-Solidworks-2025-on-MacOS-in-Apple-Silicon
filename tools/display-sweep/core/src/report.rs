@@ -239,8 +239,12 @@ pub fn summary(report: &Report, top: usize) -> String {
         out.push_str(&format!("SOLIDWORKS {}.\n\n", report.revision));
     }
     let sure: Vec<&Finding> = report.findings.iter().filter(|f| confirmed(f)).collect();
-    let unsure: Vec<&Finding> =
-        report.findings.iter().filter(|f| !confirmed(f) && f.part != "stubs" && f.severity < Severity::Info).collect();
+    let unsure: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| !confirmed(f) && f.part != "stubs" && f.verified != "heuristic" && f.severity < Severity::Info)
+        .collect();
+    let heuristic: Vec<&Finding> = report.findings.iter().filter(|f| f.verified == "heuristic" && f.severity < Severity::Info).collect();
     let stubs: Vec<&Finding> = report.findings.iter().filter(|f| f.part == "stubs" && f.severity < Severity::Info).collect();
     let by = |list: &[&Finding], s: Severity| list.iter().filter(|f| f.severity == s).count();
     out.push_str(&format!(
@@ -292,6 +296,22 @@ pub fn summary(report: &Report, top: usize) -> String {
         }
         if stubs.len() > top {
             out.push_str(&format!("- …и ещё {} в report.json\n", stubs.len() - top));
+        }
+        out.push('\n');
+    }
+    if !heuristic.is_empty() {
+        out.push_str("## Эвристики (по снимку, проверить глазами: увеличенные вырезки в crops/)\n\n");
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for f in &heuristic {
+            *kinds.entry(f.kind.as_str()).or_default() += 1;
+        }
+        let list: Vec<String> = kinds.into_iter().map(|(k, n)| format!("{k} ×{n}")).collect();
+        out.push_str(&format!("{}.\n\n", list.join(", ")));
+        for f in heuristic.iter().take(top) {
+            out.push_str(&line(f));
+        }
+        if heuristic.len() > top {
+            out.push_str(&format!("- …и ещё {} в report.json\n", heuristic.len() - top));
         }
         out.push('\n');
     }

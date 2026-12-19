@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 
 use sweep_core::protocol::{ControlRecord, Rect, WindowRecord};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+    ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW, DeleteDC, DeleteObject, GetDC, GetTextExtentPoint32W,
+    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::UI::Controls::{LVM_GETITEMCOUNT, TB_BUTTONCOUNT, TVM_GETCOUNT};
@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetParent, GetWindowLongW, GetWindowRect,
     GetDlgCtrlID, GetGUIThreadInfo, GetLayeredWindowAttributes, GetMenu, GUITHREADINFO, GetMenuItemCount, GetWindowThreadProcessId, IsWindow, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, IsWindowVisible, PostMessageW, SendMessageTimeoutW, CB_GETCOUNT, GA_ROOT,
-    GWL_STYLE, LB_GETCOUNT, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_CANCELMODE, WM_CLOSE, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
+    GWL_STYLE, LB_GETCOUNT, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_CANCELMODE, WM_GETFONT, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_CLOSE, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
 };
 
 const MAX_CONTROLS: usize = 400;
@@ -271,6 +271,75 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 }
 
 /// Describe one group: the window (or new subtree) and the controls inside it.
+/// The text as a control shows it: "&&" is "&", a single "&" marks the access key.
+pub fn shown_text(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '&' {
+            if chars.peek() == Some(&'&') {
+                out.push('&');
+                chars.next();
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Width and height of the text in the control's own font (the message font when the control's
+/// font cannot be selected from this process), in pixels.
+pub fn text_extent(h: HWND, text: &str) -> Option<[i32; 2]> {
+    let shown = shown_text(text);
+    let line = shown.lines().next().unwrap_or("").trim_end();
+    if line.trim().is_empty() || shown.contains('\n') || shown.contains('\t') {
+        return None;
+    }
+    let wide: Vec<u16> = line.encode_utf16().collect();
+    unsafe {
+        let dc = GetDC(Some(h));
+        if dc.is_invalid() {
+            return None;
+        }
+        let mut font = 0usize;
+        let _ = SendMessageTimeoutW(h, WM_GETFONT, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 300, Some(&mut font));
+        let mut created = None;
+        let mut old = if font != 0 { SelectObject(dc, HGDIOBJ(font as *mut _)) } else { HGDIOBJ::default() };
+        if old.is_invalid() {
+            let mut metrics = NONCLIENTMETRICSW { cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
+            if SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, metrics.cbSize, Some(&mut metrics as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() {
+                let made = CreateFontIndirectW(&metrics.lfMessageFont);
+                old = SelectObject(dc, HGDIOBJ(made.0));
+                created = Some(made);
+            }
+        }
+        let mut size = SIZE::default();
+        let ok = GetTextExtentPoint32W(dc, &wide, &mut size).as_bool();
+        if !old.is_invalid() {
+            SelectObject(dc, old);
+        }
+        if let Some(made) = created {
+            let _ = DeleteObject(HGDIOBJ(made.0));
+        }
+        ReleaseDC(Some(h), dc);
+        ok.then_some([size.cx, size.cy])
+    }
+}
+
+/// How far a control reaches past the client area of its parent, in pixels.
+fn outside_parent(h: HWND, rect: Rect) -> i32 {
+    let Ok(parent) = (unsafe { GetParent(h) }) else { return 0 };
+    if parent.is_invalid() {
+        return 0;
+    }
+    let p = client_on_screen(parent);
+    if p[2] <= p[0] || p[3] <= p[1] {
+        return 0;
+    }
+    [p[0] - rect[0], rect[2] - p[2], p[1] - rect[1], rect[3] - p[3]].into_iter().max().unwrap_or(0).max(0)
+}
+
 pub fn describe(top: u64, roots: &[u64], view: Option<Rect>) -> WindowRecord {
     let frame = rect_of(hwnd(top));
     let is_new_top = roots == [top];
@@ -294,7 +363,10 @@ pub fn describe(top: u64, roots: &[u64], view: Option<Rect>) -> WindowRecord {
             let guest_ink = if has_content { painted_ink(h, rect) } else { None };
             let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
             let ctrl_id = unsafe { GetDlgCtrlID(h) };
-            controls.push(ControlRecord { hwnd: handle(h), class, text, rect, has_content, guest_ink, style, ctrl_id });
+            let text_size = if (class.eq_ignore_ascii_case("button") || class.eq_ignore_ascii_case("static")) && handle(h) != top { text_extent(h, &text) } else { None };
+            let parent = unsafe { GetParent(h) }.map(handle).unwrap_or(0);
+            let outside = if handle(h) != top { outside_parent(h, rect) } else { 0 };
+            controls.push(ControlRecord { hwnd: handle(h), class, text, rect, has_content, guest_ink, style, ctrl_id, text_size, parent, outside });
         }
     }
     let guest_ink = if is_new_top { painted_ink(hwnd(top), frame) } else { None };

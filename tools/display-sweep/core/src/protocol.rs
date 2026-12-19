@@ -106,6 +106,15 @@ pub struct ControlRecord {
     /// GetDlgCtrlID: the same in every interface language, unlike the text.
     #[serde(default)]
     pub ctrl_id: i32,
+    /// Width and height of its text in its font (GetTextExtentPoint32), one line, "&" removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_size: Option<[i32; 2]>,
+    /// The parent window, to tell siblings apart.
+    #[serde(default)]
+    pub parent: u64,
+    /// Pixels the control reaches past its parent's client area.
+    #[serde(default)]
+    pub outside: i32,
 }
 
 /// The kind of a Win32 button from its style, as the Windows headers name it.

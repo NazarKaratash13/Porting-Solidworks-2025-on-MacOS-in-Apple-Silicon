@@ -12,6 +12,7 @@
 //! Exit status: 0 nothing new of high importance, 1 new high or critical findings, 2 error.
 
 mod analyze;
+mod checks;
 mod night;
 mod shots;
 mod stubs;

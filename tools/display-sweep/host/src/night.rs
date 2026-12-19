@@ -225,6 +225,28 @@ impl Screens {
         meta
     }
 
+    /// A picture of the largest on-screen window of SOLIDWORKS (its main window), by its id.
+    fn main_window(&mut self, file: &Path) -> bool {
+        if matches!(self.permission, Some(Err(_))) {
+            return false;
+        }
+        let Some(pid) = self.pid() else { return false };
+        let windows = self.inventory(pid);
+        let Some(main) = windows
+            .iter()
+            .filter(|w| w.on_screen)
+            .max_by(|a, b| ((a.bounds[2] - a.bounds[0]) * (a.bounds[3] - a.bounds[1])).total_cmp(&((b.bounds[2] - b.bounds[0]) * (b.bounds[3] - b.bounds[1]))))
+        else {
+            return false;
+        };
+        Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-o", "-l", &main.id.to_string()])
+            .arg(file)
+            .status()
+            .is_ok_and(|s| s.success())
+            && file.is_file()
+    }
+
     /// ReplayHost asks macOS (CGPreflightScreenCaptureAccess) whether this process may record
     /// the screen; without that permission every window picture fails the same way.
     fn preflight(&self, pid: u32) -> Result<(), String> {
@@ -625,11 +647,25 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
                 let _ = stdin.flush();
                 // After the answer, so the window is not held open for it.
                 if let (true, Some(shots)) = (ok, shots.as_mut()) {
-                    shots.add(&env.dir.join(format!("captures/{seq:04}.png")), seq, &current.0, &current.1, &title);
+                    shots.add(&env.dir.join(format!("captures/{seq:04}.png")), seq, &current.0, &current.1, &title, "window");
                 }
             }
             Some(Event::Begin { context, name, .. }) => current = (context, name),
-            Some(Event::Command(_)) => current = ("view".into(), "after".into()),
+            Some(Event::Command(record)) => {
+                // A command that showed no window of its own: keep the main window as it looked
+                // after it, so every command has a picture (stored once when nothing changed).
+                if let Some(shots) = shots.as_mut() {
+                    let pictured = record.windows.iter().any(|w| w.capture.is_some());
+                    if !pictured && record.status != "LOST" && record.context != "plan" {
+                        let file = env.dir.join("captures/main-after.png");
+                        if screens.main_window(&file) {
+                            shots.add(&file, 0, &record.context, &record.name, "", "main");
+                        }
+                        let _ = fs::remove_file(&file);
+                    }
+                }
+                current = ("view".into(), "after".into());
+            }
             Some(Event::Hello { executable: exe, .. }) => *executable = Some(exe),
             Some(Event::View(view)) => {
                 if let (Some(source), Some(name)) = (unix_path(env.prefix, &view.bmp), view.bmp.rsplit('\\').next()) {
@@ -900,8 +936,9 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 let megabytes = list.iter().map(|s| s.bytes).sum::<u64>() as f64 / 1048576.0;
                 report.coverage.insert(
                     "shots".into(),
-                    serde_json::json!({"окон для просмотра глазами (shots/)": list.len(), "листов по 9 (sheets/)": sheets,
-                                       "МБ": format!("{megabytes:.0}"), "не сохранено из-за предела места": kept.skipped_for_space}),
+                    serde_json::json!({"команд со снимком": list.len(), "разных картинок (shots/)": list.iter().filter(|s| s.new).count(),
+                                       "листов по 9 (sheets/)": sheets, "МБ": format!("{megabytes:.0}"),
+                                       "не сохранено из-за предела места": kept.skipped_for_space}),
                 );
             }
             Err(e) => report.not_checked.push(format!("листы снимков: {e}")),
