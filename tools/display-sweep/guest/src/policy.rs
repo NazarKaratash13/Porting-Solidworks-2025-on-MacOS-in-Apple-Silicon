@@ -102,7 +102,28 @@ pub struct Options {
     /// In the part context, retry a command that opened nothing with a face, an edge, the
     /// extrusion or a plane selected.
     pub select: bool,
+    /// Order of the walk from earlier runs ("context<TAB>command<TAB>rank", lower first): commands
+    /// that opened windows before go first, quiet ones and known hangs last. Unlisted: rank 2.
+    pub order: std::collections::BTreeMap<(String, String), u8>,
+    /// How long to keep looking for a window after a command has already returned (ms). The host
+    /// passes what earlier runs measured; a window that comes later still is caught and the wait grows.
+    pub late_ms: u64,
 }
+
+/// The order file: "context<TAB>command<TAB>rank" per line.
+pub fn parse_order(text: &str) -> std::collections::BTreeMap<(String, String), u8> {
+    text.lines()
+        .filter_map(|l| {
+            let mut parts = l.trim_end_matches('\r').split('\t');
+            let (c, n, r) = (parts.next()?, parts.next()?, parts.next()?.parse().ok()?);
+            Some(((c.to_string(), n.to_string()), r))
+        })
+        .collect()
+}
+
+/// Rank of a command not in the order file: unknown, between known window openers (0, 1) and
+/// quiet commands (3) or known hangs (4).
+pub const UNKNOWN_RANK: u8 = 2;
 
 /// The skip file: one "context<TAB>command" per line.
 pub fn parse_skip(text: &str) -> std::collections::BTreeSet<(String, String)> {
@@ -125,7 +146,7 @@ mod tests {
     use super::*;
 
     fn options() -> Options {
-        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true }
+        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true, order: Default::default(), late_ms: 1500 }
     }
 
     #[test]
@@ -163,5 +184,8 @@ mod tests {
         let skip = parse_skip("part\tswCommands_Fillet\r\nnone\tswCommands_Options\nbroken line\n");
         assert_eq!(skip.len(), 2);
         assert!(skip.contains(&("part".to_string(), "swCommands_Fillet".to_string())));
+        let order = parse_order("part\tswCommands_Fillet\t0\r\nnone\tswCommands_Options\t4\nbad\tline\n");
+        assert_eq!(order.get(&("part".to_string(), "swCommands_Fillet".to_string())), Some(&0));
+        assert_eq!(order.len(), 2);
     }
 }

@@ -10,6 +10,7 @@
 //!                [--tlb PATH] [--host] [--use-open-document]
 //!                [--skip FILE] [--wait-com SECONDS] [--seq-start N]   (continuing a run)
 //!                [--command-seconds S] [--drop-context NAME]
+//!                [--order FILE] [--late-ms MS]
 //!   sw-sweep.exe --reference [--limit N] [--contexts …]   on an ordinary Windows computer: a
 //!                reference run, pictures by PrintWindow, one folder and one zip beside the exe
 //!   sw-sweep.exe --inspect-pid PID [--host]     windows of one process, no COM
@@ -93,6 +94,8 @@ fn main() {
         command_seconds: 45,
         reference: None,
         select: true,
+        order: Default::default(),
+        late_ms: 1500,
     };
     let mut reference = false;
     let mut dropped: Vec<String> = Vec::new();
@@ -120,6 +123,17 @@ fn main() {
                     }
                 }
             }
+            "--order" => {
+                let path = args.next().unwrap_or_default();
+                match std::fs::read(&path) {
+                    Ok(bytes) => options.order = policy::parse_order(&String::from_utf8_lossy(&bytes)),
+                    Err(e) => {
+                        eprintln!("sw-sweep: {path}: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--late-ms" => options.late_ms = args.next().and_then(|v| v.parse().ok()).unwrap_or(1500).clamp(300, 3000),
             "--wait-com" => options.wait_com = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--command-seconds" => options.command_seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(45).max(10),
             "--drop-context" => dropped.push(args.next().unwrap_or_default()),

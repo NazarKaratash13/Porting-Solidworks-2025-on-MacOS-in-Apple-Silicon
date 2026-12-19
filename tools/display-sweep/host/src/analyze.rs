@@ -606,6 +606,21 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
                                "открыли окно": format!("{opened} ({}%)", if ran > 0 { opened * 100 / ran } else { 0 }), "недоступны в этом состоянии": unavailable}),
         );
     }
+    // Commands left to earlier runs (quiet there, or known hangs with --budget-hours).
+    if let Ok(text) = fs::read_to_string(run.dir.join("cached.tsv")) {
+        let (quiet, trouble) = text.lines().fold((0, 0), |(q, t), l| match l.rsplit('\t').next() {
+            Some("quiet") => (q + 1, t),
+            Some("trouble") => (q, t + 1),
+            _ => (q, t),
+        });
+        if quiet + trouble > 0 {
+            report.coverage.insert(
+                "cached".into(),
+                serde_json::json!({"не прогонялись: без окна в прошлых прогонах (--all-commands, чтобы прогнать)": quiet,
+                                   "не прогонялись: известные зависания (--budget-hours)": trouble}),
+            );
+        }
+    }
     if !restarts.is_empty() {
         report.coverage.insert("restarts".into(), serde_json::json!({"перезапусков": restarts.len(), "последний": restarts.last().cloned().unwrap_or_default()}));
     }
@@ -722,6 +737,7 @@ mod tests {
             stuck: true,
             lost: vec!["CommandManager [0, 60, 1400, 140]".into()],
             tried: vec![],
+            late_ms: None,
         };
         write_run(&dir, &[]);
         screen.save(dir.join("captures/0001.png")).unwrap();
@@ -743,7 +759,7 @@ mod tests {
         for (title, text) in [("Фаска", "Реверс направления"), ("Chamfer", "Reverse Direction")] {
             let mut w = window([0, 0, 300, 200], vec![control([10, 10, 60, 30], text, Some(0))], None);
             w.title = title.into();
-            let record = CommandRecord { context: "part".into(), name: "swCommands_Chamfer".into(), id: 7, status: "OPENED_UI".into(), seconds: 1.0, windows: vec![w], stuck: false, lost: vec![], tried: vec![] };
+            let record = CommandRecord { context: "part".into(), name: "swCommands_Chamfer".into(), id: 7, status: "OPENED_UI".into(), seconds: 1.0, windows: vec![w], stuck: false, lost: vec![], tried: vec![], late_ms: None };
             let mut out = Vec::new();
             ui_findings(&run, &record, &mut out);
             ids.push(out[0].id.clone());
@@ -761,7 +777,7 @@ mod tests {
         w.ex_style = 0x0008_0000;
         w.layered_attributes = Some(false);
         w.over_view = true;
-        let record = CommandRecord { context: "part".into(), name: "swCommands_X".into(), id: 2, status: "OPENED_UI".into(), seconds: 0.5, windows: vec![w], stuck: false, lost: vec![], tried: vec![] };
+        let record = CommandRecord { context: "part".into(), name: "swCommands_X".into(), id: 2, status: "OPENED_UI".into(), seconds: 0.5, windows: vec![w], stuck: false, lost: vec![], tried: vec![], late_ms: None };
         let run = Run { dir: dir.clone(), events: vec![] };
         let mut out = Vec::new();
         ui_findings(&run, &record, &mut out);

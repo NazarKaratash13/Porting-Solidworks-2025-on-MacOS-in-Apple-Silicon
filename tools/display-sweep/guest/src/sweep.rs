@@ -400,6 +400,18 @@ pub struct Sweep {
     part: Option<Disp>,
     part_title: String,
     baseline: Option<(i64, i64, i64)>,
+    /// The cheap half of the baseline (features, bodies), checked after every command; the full
+    /// one (with suppressed features walked) only every few commands or when it may have changed.
+    quick_baseline: Option<(i64, i64)>,
+    since_full: u32,
+    /// Current wait for a window after a command returned (ms); grows when one comes later still.
+    late_ms: u64,
+    /// The late window of the command now running, if any (ms after the late wait began).
+    last_late: Option<u32>,
+    /// Visible windows when the previous command was over, and its name: a window that appears
+    /// between two commands came late from the previous one.
+    after_last: BTreeSet<u64>,
+    last_place: String,
 }
 
 enum Next {
@@ -415,7 +427,7 @@ impl Sweep {
         Some((handle, win::client_on_screen(win::hwnd(handle))))
     }
 
-    fn settle(&self, before: &BTreeSet<u64>, worker: &Receiver<Result<bool, String>>) -> (Option<Result<bool, String>>, BTreeSet<u64>) {
+    fn settle(&mut self, before: &BTreeSet<u64>, worker: &Receiver<Result<bool, String>>) -> (Option<Result<bool, String>>, BTreeSet<u64>) {
         let start = Instant::now();
         let mut answer = None;
         // Give the command up to 1.2 s to return or to open something.
@@ -445,11 +457,13 @@ impl Sweep {
         // Returned true and opened nothing yet: under FEX a dialog can come a second later, and
         // would otherwise be put down to the next command.
         if matches!(answer, Some(Ok(true))) && win::new_groups(before, &last).is_empty() {
-            let until = Instant::now() + Duration::from_millis(1500);
+            let began = Instant::now();
+            let until = began + Duration::from_millis(self.late_ms);
             while Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(Duration::from_millis(150));
                 let now = win::visible(self.pid);
                 if !win::new_groups(before, &now).is_empty() {
+                    self.last_late = Some(began.elapsed().as_millis() as u32);
                     std::thread::sleep(Duration::from_millis(500));
                     last = win::visible(self.pid);
                     break;
@@ -595,6 +609,35 @@ impl Sweep {
         !(file_dialog || about)
     }
 
+    /// Features and bodies: two COM calls, cheap enough for every command.
+    fn quick_fingerprint(&self) -> Option<(i64, i64)> {
+        let model = self.part.as_ref()?;
+        let features = model.call("GetFeatureCount", &[]).ok()?.i64()?;
+        let bodies = model.call("GetBodies2", &[Arg::I(0), Arg::B(true)]).ok().map(|v| v.dispatch_count() as i64).unwrap_or(-1);
+        Some((features, bodies))
+    }
+
+    /// Set both baselines from the part as it is now.
+    fn take_baseline(&mut self) {
+        self.baseline = self.fingerprint();
+        self.quick_baseline = self.quick_fingerprint();
+        self.since_full = 0;
+    }
+
+    /// Whether the part is as it should be: the quick check always, the full one every 20 checks
+    /// or when asked (a feature was selected, so a command may have suppressed or hidden it).
+    fn part_intact(&mut self, baseline: (i64, i64, i64), full: bool) -> bool {
+        if self.quick_baseline.is_some() && self.quick_fingerprint() != self.quick_baseline {
+            return false;
+        }
+        self.since_full += 1;
+        if !full && self.quick_baseline.is_some() && self.since_full < 20 {
+            return true;
+        }
+        self.since_full = 0;
+        self.fingerprint() == Some(baseline)
+    }
+
     /// The scratch part as it should stay: features, suppressed ones, visible bodies.
     fn fingerprint(&self) -> Option<(i64, i64, i64)> {
         let model = self.part.as_ref()?;
@@ -653,8 +696,8 @@ impl Sweep {
     }
 
     /// Put the part back as it was after a command changed it: undo, else a new scratch part.
-    fn restore_part(&mut self, baseline: (i64, i64, i64), place: &str) {
-        if self.fingerprint() == Some(baseline) {
+    fn restore_part(&mut self, baseline: (i64, i64, i64), place: &str, full: bool) {
+        if self.part_intact(baseline, full) {
             return;
         }
         if let Some(model) = self.part.as_ref() {
@@ -671,12 +714,41 @@ impl Sweep {
         if let Some(fresh) = self.scratch() {
             self.part = Some(fresh.model);
             self.part_title = fresh.title;
-            self.baseline = self.fingerprint();
+            self.take_baseline();
         }
         self.options.views = views;
     }
 
+    /// A window that appeared after the previous command was over came late from it: closed here,
+    /// reported against it, and the wait for late windows grows so the next one is caught in time.
+    fn late_leftovers(&mut self, frame: Option<u64>, view: Option<Rect>) {
+        if self.after_last.is_empty() {
+            return;
+        }
+        let now = win::visible(self.pid);
+        let late: Vec<(u64, Vec<u64>)> = win::new_groups(&self.after_last, &now).into_iter().filter(|(top, _)| Some(*top) != frame).collect();
+        if late.is_empty() {
+            return;
+        }
+        let titles: Vec<String> = late.iter().map(|(top, roots)| win::describe(*top, roots, view).title).map(|t| if t.is_empty() { "без заголовка".into() } else { t }).collect();
+        let closed = self.dismiss(&late, frame);
+        problem(
+            "LATE_WINDOW",
+            "low",
+            self.last_place.clone(),
+            format!(
+                "окно «{}» появилось позже {} мс после возврата команды{}; ожидание увеличено",
+                titles.join("», «"),
+                self.late_ms,
+                if closed { ", закрыто" } else { ", закрыть не удалось" }
+            ),
+        );
+        self.late_ms = (self.late_ms + 500).min(3000);
+    }
+
     fn one(&mut self, context: &str, name: &str, id: i32, frame: Option<u64>, view: Option<Rect>) -> Next {
+        self.late_leftovers(frame, view);
+        self.last_late = None;
         let started = Instant::now();
         emit(&Event::Begin { context: context.into(), name: name.into(), id });
         let chrome_before = frame.map(win::frame_parts);
@@ -687,7 +759,7 @@ impl Sweep {
         let mut tried = Vec::new();
         if context == "part" && self.options.select && !interactive && matches!(result.status, "NO_UI" | "UNAVAILABLE") {
             if let Some(baseline) = self.baseline {
-                self.restore_part(baseline, &format!("{context} / {name}"));
+                self.restore_part(baseline, &format!("{context} / {name}"), false);
                 for what in crate::policy::selections(name) {
                     if !self.select(what) {
                         continue;
@@ -702,10 +774,11 @@ impl Sweep {
                         result = again;
                         break;
                     }
-                    self.restore_part(baseline, &format!("{context} / {name}"));
+                    self.restore_part(baseline, &format!("{context} / {name}"), what == "feature");
                 }
                 if !result.lost && !matches!(result.status, "TIMEOUT" | "NO_RETURN") {
-                    self.restore_part(baseline, &format!("{context} / {name}"));
+                    let feature = tried.iter().any(|t| t == "feature");
+                    self.restore_part(baseline, &format!("{context} / {name}"), feature);
                 }
             }
         }
@@ -713,7 +786,7 @@ impl Sweep {
         // The command is closed: the main window should look as it did before it.
         let mut gone = Vec::new();
         if let (Some(f), Some(old), false) = (frame, chrome_before.as_ref(), lost) {
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(if windows.is_empty() { 150 } else { 400 }));
             gone = win::lost_parts(old, &win::frame_parts(f));
             if !gone.is_empty() {
                 // A toolbar may be rebuilt a moment later; look once more before calling it lost.
@@ -732,7 +805,12 @@ impl Sweep {
             stuck,
             lost: gone,
             tried,
+            late_ms: self.last_late,
         }));
+        if !lost {
+            self.after_last = win::visible(self.pid);
+            self.last_place = format!("{context} / {name}");
+        }
         if lost {
             self.fatal = true;
             problem("CRASH", "critical", format!("{context} / {name}"), "SOLIDWORKS завершился во время команды");
@@ -878,9 +956,15 @@ impl Sweep {
     }
 
     fn walk(&mut self, context: &str, frame: Option<u64>, view: Option<Rect>) -> Next {
-        let list: Vec<(String, i32)> = self.commands.iter().filter(|(n, _)| allowed(n, &self.options) && fits(n, context)).cloned().collect();
+        let mut list: Vec<(String, i32)> = self.commands.iter().filter(|(n, _)| allowed(n, &self.options) && fits(n, context)).cloned().collect();
         let limit = if self.options.limit == 0 { list.len() } else { self.options.limit };
-        for (name, id) in list.into_iter().take(limit) {
+        // --limit keeps the first N by id, as before; the order file only reorders what is left.
+        list.truncate(limit);
+        let rank = |n: &str| self.options.order.get(&(context.to_string(), n.to_string())).copied().unwrap_or(crate::policy::UNKNOWN_RANK);
+        list.sort_by_key(|(n, _)| rank(n)); // stable: by id within a rank
+        // Windows that came with setting up this context (the part, the sketch) are not late ones.
+        self.after_last.clear();
+        for (name, id) in list {
             if self.options.skip.contains(&(context.to_string(), name.clone())) {
                 continue;
             }
@@ -938,13 +1022,13 @@ pub fn run(options: Options) -> i32 {
     let pid = app.call("GetProcessID", &[]).ok().and_then(|v| v.i64()).unwrap_or(0) as u32;
     if options.wait_com > 30 {
         // Just restarted: SOLIDWORKS answers COM before it has finished loading. Wait until its
-        // main window has been there and responsive for 20 s in a row (at most 3 minutes).
+        // main window has been there and responsive for 12 s in a row (at most 3 minutes).
         let give_up = Instant::now() + Duration::from_secs(180);
         let mut calm_since: Option<Instant> = None;
         while Instant::now() < give_up {
             let calm = frame_of(pid).is_some_and(|f| !unsafe { IsHungAppWindow(win::hwnd(f)) }.as_bool()) && probe(Duration::from_secs(5));
             calm_since = if calm { calm_since.or(Some(Instant::now())) } else { None };
-            if calm_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(20)) {
+            if calm_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(12)) {
                 break;
             }
             std::thread::sleep(Duration::from_secs(2));
@@ -1007,7 +1091,7 @@ pub fn run(options: Options) -> i32 {
     if options.plan {
         for (name, id) in &commands {
             let status = if allowed(name, &options) { "PLANNED" } else { "SKIPPED" };
-            emit(&Event::Command(CommandRecord { context: "plan".into(), name: name.clone(), id: *id, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
+            emit(&Event::Command(CommandRecord { context: "plan".into(), name: name.clone(), id: *id, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![], late_ms: None }));
         }
         return 0;
     }
@@ -1037,7 +1121,14 @@ pub fn run(options: Options) -> i32 {
         part: None,
         part_title: String::new(),
         baseline: None,
+        quick_baseline: None,
+        since_full: 0,
+        late_ms: 0,
+        last_late: None,
+        after_last: BTreeSet::new(),
+        last_place: String::new(),
     };
+    sweep.late_ms = sweep.options.late_ms;
     let frame = frame_of(pid);
     let chrome_at_start = frame.map(win::frame_parts);
     let contexts = sweep.options.contexts.clone();
@@ -1070,7 +1161,7 @@ pub fn run(options: Options) -> i32 {
     if let Some(part) = scratch.as_ref() {
         sweep.part = Some(part.model.clone());
         sweep.part_title = part.title.clone();
-        sweep.baseline = sweep.fingerprint();
+        sweep.take_baseline();
     }
     if let (true, Some(part)) = (go, scratch.as_ref()) {
         let view = sweep.view_rect(&part.model).map(|(_, r)| r);
@@ -1176,6 +1267,7 @@ pub fn inspect(pid: u32, host: bool) -> i32 {
         stuck: false,
         lost: vec![],
         tried: vec![],
+        late_ms: None,
     }));
     0
 }

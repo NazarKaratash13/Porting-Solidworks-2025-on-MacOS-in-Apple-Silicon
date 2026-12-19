@@ -119,6 +119,10 @@ pub struct Options {
     pub keep_captures: bool,
     /// Run again the part commands that opened nothing in an earlier version without selections.
     pub retry_no_ui: bool,
+    /// Run again the commands earlier runs found quiet (no window even with a selection).
+    pub all_commands: bool,
+    /// --budget-hours: the time limit, with known hangs left out as well (unless --all-commands).
+    pub budget_hours: Option<f64>,
     /// The whole run folder (pictures, crops, logs) may take this much.
     pub max_gb: u64,
 }
@@ -418,11 +422,12 @@ fn wait_for_solidworks(screens: &mut Screens, deadline: Instant) -> bool {
         if let Some(pid) = screens.pid() {
             let big = screens.inventory(pid).iter().any(|w| w.on_screen && w.bounds[2] - w.bounds[0] >= 600.0 && w.bounds[3] - w.bounds[1] >= 400.0);
             if big {
-                std::thread::sleep(Duration::from_secs(20));
+                // The guest itself waits until SOLIDWORKS has been calm for a while.
+                std::thread::sleep(Duration::from_secs(5));
                 return true;
             }
         }
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(2));
     }
     false
 }
@@ -607,7 +612,52 @@ struct Env<'a> {
 
 /// One start of sw-sweep.exe: from SOLIDWORKS start (or the run's start) to the end of the walk,
 /// a crash or a hang.
-fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], screens: &mut Screens, deadline: Instant, executable: &mut Option<String>, meter: &mut Meter, shots: &mut Option<crate::shots::Shots>) -> Result<Ended, String> {
+/// What earlier runs and this one know, as the guest's skip list, order and waits.
+struct Plan {
+    skip: String,
+    order: String,
+    cached: String,
+    late_ms: u64,
+    command_seconds: Option<u64>,
+}
+
+fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event]) -> Plan {
+    let done = protocol::progress(history);
+    // --retry-no-ui: part commands that opened nothing before selections were tried run again.
+    let mut again = std::collections::HashSet::new();
+    if options.retry_no_ui {
+        let mut last: std::collections::HashMap<(String, String), bool> = Default::default();
+        for e in history {
+            if let Event::Command(c) = e {
+                let bare = matches!(c.status.as_str(), "NO_UI" | "UNAVAILABLE") && c.tried.is_empty();
+                last.insert((c.context.clone(), c.name.clone()), bare);
+            }
+        }
+        again = last.into_iter().filter(|((c, _), bare)| c == "part" && *bare).map(|(k, _)| k).collect();
+    }
+    let mut learner = past.clone();
+    learner.add_run(history);
+    let known = learner.knowledge();
+    let mut cached: Vec<(&(String, String), &str)> = Vec::new();
+    if !options.all_commands {
+        cached.extend(known.quiet.iter().filter(|k| !done.done.contains(*k)).map(|k| (k, "quiet")));
+        if options.budget_hours.is_some() {
+            cached.extend(known.trouble.iter().filter(|k| !done.done.contains(*k)).map(|k| (k, "trouble")));
+        }
+    }
+    let mut skip: String = done.done.iter().filter(|k| !again.contains(*k)).map(|(c, n)| format!("{c}\t{n}\n")).collect();
+    skip.extend(cached.iter().filter(|(k, _)| !again.contains(*k)).map(|((c, n), _)| format!("{c}\t{n}\n")));
+    Plan {
+        skip,
+        order: crate::knowledge::order_file(&known.ranks),
+        cached: cached.iter().map(|((c, n), why)| format!("{c}\t{n}\t{why}\n")).collect(),
+        late_ms: known.late_ms,
+        command_seconds: known.command_seconds,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest_args: &[std::ffi::OsString], screens: &mut Screens, deadline: Instant, executable: &mut Option<String>, meter: &mut Meter, shots: &mut Option<crate::shots::Shots>) -> Result<Ended, String> {
     let stamp = now();
     let windows_dir = format!("C:\\DisplaySweep\\{stamp}");
     let guest_dir = unix_path(env.prefix, &windows_dir).ok_or("bad prefix path")?;
@@ -623,21 +673,24 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
     }
     let history = read_events(env.dir);
     let done = protocol::progress(&history);
-    // --retry-no-ui: part commands that opened nothing before selections were tried run again.
-    let mut again = std::collections::HashSet::new();
-    if options.retry_no_ui {
-        let mut last: std::collections::HashMap<(String, String), (bool, bool)> = Default::default();
-        for e in &history {
-            if let Event::Command(c) = e {
-                let bare = matches!(c.status.as_str(), "NO_UI" | "UNAVAILABLE") && c.tried.is_empty();
-                last.insert((c.context.clone(), c.name.clone()), (bare, !c.tried.is_empty()));
-            }
-        }
-        again = last.into_iter().filter(|((c, _), (bare, _))| c == "part" && *bare).map(|(k, _)| k).collect();
+    let plan = plan(options, past, &history);
+    fs::write(guest_dir.join("skip.txt"), &plan.skip).map_err(|e| e.to_string())?;
+    fs::write(guest_dir.join("order.txt"), &plan.order).map_err(|e| e.to_string())?;
+    // Which commands this run leaves to earlier ones, for the report.
+    let _ = fs::write(env.dir.join("cached.tsv"), &plan.cached);
+    let mut extra: Vec<String> = vec![
+        "--skip".into(),
+        format!("{windows_dir}\\skip.txt"),
+        "--order".into(),
+        format!("{windows_dir}\\order.txt"),
+        "--late-ms".into(),
+        plan.late_ms.to_string(),
+        "--seq-start".into(),
+        done.last_seq.to_string(),
+    ];
+    if let (Some(seconds), false) = (plan.command_seconds, guest_args.iter().any(|a| a == "--command-seconds")) {
+        extra.extend(["--command-seconds".into(), seconds.to_string()]);
     }
-    let skip: String = done.done.iter().filter(|k| !again.contains(*k)).map(|(c, n)| format!("{c}\t{n}\n")).collect();
-    fs::write(guest_dir.join("skip.txt"), skip).map_err(|e| e.to_string())?;
-    let mut extra: Vec<String> = vec!["--skip".into(), format!("{windows_dir}\\skip.txt"), "--seq-start".into(), done.last_seq.to_string()];
     if done.views {
         extra.push("--no-views".into());
     }
@@ -818,6 +871,26 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     }
 
     let env = Env { wine: &wine, server: &server, prefix: &config.prefix, dir: &dir };
+    // Earlier runs next to this one: the order of the walk, quiet commands, waits.
+    let past = crate::knowledge::earlier_runs(dir.parent().unwrap_or(&options.out), &dir);
+    {
+        let mut all = past.clone();
+        all.add_run(&read_events(&dir));
+        let known = all.knowledge();
+        let opened = known.ranks.values().filter(|r| **r == crate::knowledge::OPENED).count();
+        let mut line = format!(
+            "Из прошлых прогонов ({}): сначала {opened} команд, открывавших окна; без окна даже с выделением, не повторяются: {}{}; известные зависания: {} ({}).",
+            all.runs,
+            known.quiet.len(),
+            if options.all_commands { " (--all-commands: повторяются)" } else { "" },
+            known.trouble.len(),
+            if options.budget_hours.is_some() && !options.all_commands { "пропускаются" } else { "в конце" },
+        );
+        if let (Some(hours), Some(per)) = (options.budget_hours, known.per_command) {
+            line.push_str(&format!(" За {hours} ч успеет примерно {} команд (по {per:.1} с на команду с перезапусками).", (hours * 3600.0 / per) as u64));
+        }
+        println!("{line}");
+    }
     let mut executable = None;
     let mut exit_note = None;
     let history = read_events(&dir);
@@ -832,7 +905,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         let history_len = read_events(&dir).len();
         let records_before = read_events(&dir).iter().filter(|e| matches!(e, Event::Command(_))).count();
         let before = protocol::progress(&read_events(&dir));
-        let ended = segment(&env, &options, &guest_args, &mut screens, deadline, &mut executable, &mut meter, &mut shots)?;
+        let ended = segment(&env, &options, &past, &guest_args, &mut screens, deadline, &mut executable, &mut meter, &mut shots)?;
         let mut after = protocol::progress(&read_events(&dir));
         if after.finished {
             if let Ended::Exited(Some(code)) = ended {
@@ -866,7 +939,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 match after.in_flight.clone() {
                     Some((context, name, id)) => {
                         let status = if alive { "TIMEOUT" } else { "LOST" };
-                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: status.into(), seconds: seconds as f64, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
+                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: status.into(), seconds: seconds as f64, windows: vec![], stuck: false, lost: vec![], tried: vec![], late_ms: None }));
                         append(&dir, &Event::Problem { kind: kind.into(), severity: severity.into(), subject: format!("{context} / {name}"), detail: why });
                     }
                     None => append(&dir, &Event::Problem { kind: kind.into(), severity: severity.into(), subject: "вне команды".into(), detail: format!("{why} (между командами: создание детали, виды или закрытие)") }),
@@ -909,11 +982,11 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                         let exit = code.map_or("нет".into(), |c| c.to_string());
                         if sldworks_running() {
                             // SOLIDWORKS still runs: the guest itself failed, not the command.
-                            append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "TIMEOUT".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
+                            append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "TIMEOUT".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![], late_ms: None }));
                             append(&dir, &Event::Problem { kind: "GUEST_FAILED".into(), severity: "medium".into(), subject: format!("{context} / {name}"), detail: format!("sw-sweep.exe завершился во время команды (код {exit}), SOLIDWORKS при этом запущен") });
                             "GUEST_FAILED"
                         } else {
-                            append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "LOST".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
+                            append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "LOST".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![], late_ms: None }));
                             append(&dir, &Event::Problem { kind: "CRASH".into(), severity: "critical".into(), subject: format!("{context} / {name}"), detail: format!("обходчик и SOLIDWORKS пропали во время команды (код выхода {exit})") });
                             "CRASH"
                         }
@@ -1096,6 +1169,73 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn options(budget: Option<f64>, all: bool) -> Options {
+        Options {
+            config: PathBuf::new(),
+            out: PathBuf::new(),
+            guest: PathBuf::new(),
+            replay_host: None,
+            host_pid: None,
+            guest_args: vec![],
+            stubs: false,
+            wine_source: None,
+            register: None,
+            baseline: None,
+            max_hours: 1.0,
+            guest_args_given: false,
+            resume: None,
+            max_restarts: 60,
+            hang_seconds: 180,
+            launcher_app: None,
+            restart_command: None,
+            shots: false,
+            shots_mb: 0,
+            keep_captures: false,
+            retry_no_ui: true,
+            all_commands: all,
+            budget_hours: budget,
+            max_gb: 4,
+        }
+    }
+
+    #[test]
+    fn a_run_of_the_older_version_continues_with_what_earlier_runs_know() {
+        // Lines as the 19.12 version (71e640c) wrote them: no late_ms.
+        let old = [
+            r#"{"t":"command","context":"part","name":"swCommands_Fillet","id":1,"status":"OPENED_UI","seconds":3.0,"windows":[],"stuck":false}"#,
+            r#"{"t":"command","context":"part","name":"swCommands_Rebuild","id":2,"status":"NO_UI","seconds":1.0,"windows":[],"stuck":false}"#,
+            r#"{"t":"problem","kind":"COMMAND_HUNG","severity":"high","subject":"part / swCommands_Measure","detail":""}"#,
+        ];
+        let history: Vec<Event> = old.iter().filter_map(|l| protocol::parse_line(l)).collect();
+        assert_eq!(history.len(), 3);
+        let mut past = crate::knowledge::Learner::default();
+        let earlier: Vec<Event> = [
+            r#"{"t":"command","context":"part","name":"swCommands_ZoomIn","id":3,"status":"NO_UI","seconds":1.0,"windows":[],"stuck":false,"tried":["face","edge"]}"#,
+            r#"{"t":"command","context":"part","name":"swCommands_Shell","id":4,"status":"OPENED_UI","seconds":2.0,"windows":[],"stuck":false}"#,
+            r#"{"t":"problem","kind":"COMMAND_HUNG","severity":"high","subject":"part / swCommands_Loft","detail":""}"#,
+        ]
+        .iter()
+        .filter_map(|l| protocol::parse_line(l))
+        .collect();
+        past.add_run(&earlier);
+        let plan = plan(&options(None, false), &past, &history);
+        // Done in this run: skipped; Rebuild opened nothing without a selection: run again.
+        assert!(plan.skip.contains("part\tswCommands_Fillet\n") && !plan.skip.contains("swCommands_Rebuild"));
+        // Quiet in an earlier run, even with selections: not run again, and listed for the report.
+        assert!(plan.skip.contains("part\tswCommands_ZoomIn\n") && plan.cached.contains("swCommands_ZoomIn\tquiet"));
+        // Opened a window before: first; a known hang: last, but still run.
+        assert!(plan.order.contains("part\tswCommands_Shell\t0\n") && plan.order.contains("part\tswCommands_Loft\t4\n"));
+        assert!(!plan.skip.contains("swCommands_Loft"));
+        assert_eq!(plan.late_ms, 1000);
+        // --budget-hours leaves known hangs out; --all-commands runs everything again.
+        assert!(plan_skips(&options(Some(4.0), false), &past, &history, "swCommands_Loft"));
+        assert!(!plan_skips(&options(None, true), &past, &history, "swCommands_ZoomIn"));
+    }
+
+    fn plan_skips(o: &Options, past: &crate::knowledge::Learner, history: &[Event], name: &str) -> bool {
+        plan(o, past, history).skip.contains(name)
+    }
 
     fn w(id: u32, bounds: [f64; 4]) -> CocoaWindow {
         CocoaWindow { id, bounds, on_screen: true }

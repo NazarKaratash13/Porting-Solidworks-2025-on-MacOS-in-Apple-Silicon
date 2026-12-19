@@ -28,7 +28,7 @@ fn window(frame: [i32; 4], controls: Vec<ControlRecord>, capture: Option<u32>) -
 }
 
 fn record(windows: Vec<WindowRecord>) -> CommandRecord {
-    CommandRecord { context: "part".into(), name: "swCommands_X".into(), id: 1, status: "OPENED_UI".into(), seconds: 1.0, windows, stuck: false, lost: vec![], tried: vec![] }
+    CommandRecord { context: "part".into(), name: "swCommands_X".into(), id: 1, status: "OPENED_UI".into(), seconds: 1.0, windows, stuck: false, lost: vec![], tried: vec![], late_ms: None }
 }
 
 /// A dialog that WineMac does not show at all (no Cocoa window of its own) was captured through

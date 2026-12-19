@@ -65,6 +65,10 @@ pub struct CommandRecord {
     /// "feature", "plane"); the last one is what the record shows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tried: Vec<String>,
+    /// A window that came after the command had already returned: how many milliseconds later.
+    /// The host learns from these how long to wait for such windows (older runs have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,7 +260,7 @@ mod tests {
     }
 
     fn command(context: &str, name: &str, status: &str) -> Event {
-        Event::Command(CommandRecord { context: context.into(), name: name.into(), id: 1, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] })
+        Event::Command(CommandRecord { context: context.into(), name: name.into(), id: 1, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![], late_ms: None })
     }
 
     #[test]

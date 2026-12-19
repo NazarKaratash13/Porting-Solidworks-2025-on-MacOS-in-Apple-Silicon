@@ -4,7 +4,8 @@
 //!                       [--replay-host PATH] [--host-pid PID] [--wine-src DIR] [--risks FILE]
 //!                       [--baseline report.json] [--no-stubs] [--max-hours H] [--max-restarts N]
 //!                       [--hang-seconds S] [--launcher-app APP] [--restart-command SH] [--no-restart]
-//!                       [--resume RUN_DIR] [--no-shots] [--shots-max-mb MB] [--retry-no-ui] [--max-gb GB] [-- GUEST ARGS...]
+//!                       [--resume RUN_DIR] [--no-shots] [--shots-max-mb MB] [--retry-no-ui] [--max-gb GB] [--budget-hours H] [--all-commands]
+//!                       [-- GUEST ARGS...]
 //!   display-sweep analyze --run DIR [--baseline report.json]
 //!   display-sweep reference --zip sw-reference-….zip --run DIR   compare with a Windows reference
 //!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
@@ -16,6 +17,7 @@ mod analyze;
 #[cfg(test)]
 mod audit_tests;
 mod checks;
+mod knowledge;
 mod night;
 mod reference;
 mod shots;
@@ -126,6 +128,7 @@ fn night(mut args: Args) -> Result<i32, String> {
         guest_args.push("--use-open-document".into());
     }
     let no_restart = args.flag("--no-restart");
+    let budget: Option<f64> = args.number("--budget-hours");
     let options = night::Options {
         config,
         out: out.clone(),
@@ -137,7 +140,9 @@ fn night(mut args: Args) -> Result<i32, String> {
         wine_source: args.path("--wine-src"),
         register,
         baseline: args.path("--baseline"),
-        max_hours: args.number("--max-hours").unwrap_or(if quick { 0.25 } else { 6.0 }),
+        max_hours: budget.or(args.number("--max-hours")).unwrap_or(if quick { 0.25 } else { 6.0 }),
+        budget_hours: budget,
+        all_commands: args.flag("--all-commands"),
         guest_args_given: explicit || quick || open_document,
         resume: args.path("--resume"),
         max_restarts: if no_restart { 0 } else { args.number("--max-restarts").unwrap_or(60) },
