@@ -57,18 +57,20 @@
 
 ## Сборка на Mac
 
-Нужны Rust (`rustup`) и LLVM-MinGW из лаборатории:
+Нужны Rust через `rustup` (Rust из Homebrew не умеет собирать под Windows) и LLVM-MinGW из
+лаборатории. `build.sh` сам добавит цель `x86_64-pc-windows-gnullvm` и скажет, чего не хватает.
 
 ```sh
-cd tools/display-sweep
-LAB=<корень FEX-лаборатории> ./build.sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # если rustup ещё нет
+source "$HOME/.cargo/env"
+LAB=<папка с .local лаборатории> tools/display-sweep/build.sh
 ```
 
 ## Короткая проверка (один раз, около 5 минут)
 
 1. Запустите SOLIDWORKS из лаунчера, документы не открывайте.
 2. Дайте Терминалу «Запись экрана» (Системные настройки → Конфиденциальность).
-3. В корне репозитория:
+3. В корне репозитория (после успешного `build.sh`):
 
 ```sh
 tools/display-sweep/target/release/display-sweep night --quick \
