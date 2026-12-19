@@ -142,6 +142,7 @@ fn night(mut args: Args) -> Result<i32, String> {
         restart_command: args.take("--restart-command"),
         shots: !args.flag("--no-shots"),
         shots_mb: args.number("--shots-max-mb").unwrap_or(1000),
+        keep_captures: args.flag("--keep-captures"),
     };
     args.done()?;
     let (dir, failed) = night::run(options)?;

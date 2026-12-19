@@ -115,6 +115,7 @@ pub struct Options {
     /// Keep a compact picture of every distinct window and make contact sheets (shots/, sheets/).
     pub shots: bool,
     pub shots_mb: u64,
+    pub keep_captures: bool,
 }
 
 fn now() -> String {
@@ -978,6 +979,27 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         .and_then(|p| fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok());
     report.finish(baseline.as_ref());
+    // Full-size window pictures take most of the space: keep those a finding cites (and only
+    // when the run is over), the rest lives on as compact copies in shots/.
+    if options.shots && !options.keep_captures && completed(&dir) {
+        let cited: std::collections::HashSet<&str> = report.findings.iter().flat_map(|f| f.evidence.iter().map(String::as_str)).collect();
+        let mut freed = 0u64;
+        if let Ok(entries) = fs::read_dir(dir.join("captures")) {
+            for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if name.ends_with(".png") && !cited.contains(format!("captures/{name}").as_str()) {
+                    freed += fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+        if freed > 0 {
+            report.not_checked.push(format!(
+                "полноразмерные снимки окон без находок удалены ({:.0} МБ), их сжатые копии в shots/; оставить: --keep-captures",
+                freed as f64 / 1048576.0
+            ));
+        }
+    }
     crate::write_outputs(&dir, &report)?;
     Ok((dir, report.gate_failed))
 }
