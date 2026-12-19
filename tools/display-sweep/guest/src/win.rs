@@ -292,7 +292,8 @@ pub fn describe(top: u64, roots: &[u64], view: Option<Rect>) -> WindowRecord {
             let text = text_of(h);
             let has_content = handle(h) != top && content(h, &class, &text);
             let guest_ink = if has_content { painted_ink(h, rect) } else { None };
-            controls.push(ControlRecord { hwnd: handle(h), class, text, rect, has_content, guest_ink });
+            let style = unsafe { GetWindowLongW(h, GWL_STYLE) } as u32;
+            controls.push(ControlRecord { hwnd: handle(h), class, text, rect, has_content, guest_ink, style });
         }
     }
     let guest_ink = if is_new_top { painted_ink(hwnd(top), frame) } else { None };

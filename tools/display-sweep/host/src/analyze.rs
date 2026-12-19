@@ -61,25 +61,67 @@ fn area(r: Rect) -> i64 {
     ((r[2] - r[0]).max(0) as i64) * ((r[3] - r[1]).max(0) as i64)
 }
 
-/// Map a Win32 screen rectangle into pixels of a capture of `frame`.
+/// Maps Win32 screen rectangles into pixels of one capture.
+///
+/// The capture is the Cocoa window, which can be taller than the Win32 window (a native title
+/// bar) or offset. With the Cocoa bounds recorded at capture time, Win32 pixels become Cocoa
+/// points (÷ scale, Retina) and the edge that lines up (left or right, top or bottom) fixes the
+/// offset. Without them the capture is assumed to be exactly the Win32 window.
+pub struct Mapper {
+    /// pixel = (win32 / scale + shift - origin) * density
+    scale: f64,
+    shift: (f64, f64),
+    origin: (f64, f64),
+    density: (f64, f64),
+    size: (u32, u32),
+}
+
+impl Mapper {
+    pub fn new(frame: Rect, meta: Option<&CaptureMeta>, size: (u32, u32)) -> Option<Mapper> {
+        let f = frame.map(|v| v as f64);
+        if f[2] <= f[0] || f[3] <= f[1] || size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        if let (Some(b), Some(scale)) = (meta.and_then(|m| m.cocoa_bounds), meta.and_then(|m| m.scale)) {
+            let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
+            if bw > 0.0 && bh > 0.0 && scale > 0.0 {
+                let p = f.map(|v| v / scale);
+                // Same coordinates (the usual case): the Win32 window lies inside the Cocoa one,
+                // below its title bar. Otherwise (another display) line up the edges, bottom
+                // first, since a title bar only ever adds height on top.
+                let inside = p[0] >= b[0] - 2.0 && p[1] >= b[1] - 2.0 && p[2] <= b[2] + 2.0 && p[3] <= b[3] + 2.0;
+                let pick = |a: f64, b: f64| if a.abs() <= b.abs() { a } else { b };
+                let shift = if inside { (0.0, 0.0) } else { (pick(b[0] - p[0], b[2] - p[2]), b[3] - p[3]) };
+                return Some(Mapper { scale, shift, origin: (b[0], b[1]), density: (size.0 as f64 / bw, size.1 as f64 / bh), size });
+            }
+        }
+        // No Cocoa bounds: the picture must have the window's own shape.
+        let (sx, sy) = (size.0 as f64 / (f[2] - f[0]), size.1 as f64 / (f[3] - f[1]));
+        if (sx / sy - 1.0).abs() > 0.04 {
+            return None;
+        }
+        Some(Mapper { scale: 1.0, shift: (0.0, 0.0), origin: (f[0], f[1]), density: (sx, sy), size })
+    }
+
+    pub fn map(&self, rect: Rect) -> Option<[u32; 4]> {
+        let x = |v: i32| ((v as f64 / self.scale + self.shift.0 - self.origin.0) * self.density.0).round();
+        let y = |v: i32| ((v as f64 / self.scale + self.shift.1 - self.origin.1) * self.density.1).round();
+        let raw = [x(rect[0]), y(rect[1]), x(rect[2]), y(rect[3])];
+        let (w, h) = (self.size.0 as f64, self.size.1 as f64);
+        // Mostly outside the picture: say nothing rather than judge a sliver.
+        let inside = (raw[2].min(w) - raw[0].max(0.0)).max(0.0) * (raw[3].min(h) - raw[1].max(0.0)).max(0.0);
+        let full = (raw[2] - raw[0]).max(0.0) * (raw[3] - raw[1]).max(0.0);
+        if full <= 0.0 || inside < 0.8 * full {
+            return None;
+        }
+        let c = |v: f64, max: f64| v.clamp(0.0, max) as u32;
+        Some([c(raw[0], w), c(raw[1], h), c(raw[2], w), c(raw[3], h)])
+    }
+}
+
+/// Map a Win32 screen rectangle into pixels of a capture of exactly `frame` (no Cocoa bounds).
 pub fn to_pixels(rect: Rect, frame: Rect, image: (u32, u32)) -> Option<[u32; 4]> {
-    let (fw, fh) = ((frame[2] - frame[0]) as f64, (frame[3] - frame[1]) as f64);
-    if fw <= 0.0 || fh <= 0.0 {
-        return None;
-    }
-    let (sx, sy) = (image.0 as f64 / fw, image.1 as f64 / fh);
-    // The capture must have the window's shape; otherwise it is some other window or has a title bar.
-    if (sx / sy - 1.0).abs() > 0.04 {
-        return None;
-    }
-    let clamp = |v: f64, max: u32| v.round().clamp(0.0, max as f64) as u32;
-    let px = [
-        clamp((rect[0] - frame[0]) as f64 * sx, image.0),
-        clamp((rect[1] - frame[1]) as f64 * sy, image.1),
-        clamp((rect[2] - frame[0]) as f64 * sx, image.0),
-        clamp((rect[3] - frame[1]) as f64 * sy, image.1),
-    ];
-    (px[2] > px[0] && px[3] > px[1]).then_some(px)
+    Mapper::new(frame, None, image)?.map(rect)
 }
 
 fn shrink(r: [u32; 4], by: u32) -> [u32; 4] {
@@ -177,7 +219,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
         };
         let evidence = format!("captures/{:04}.png", w.capture.unwrap_or(0));
         let size = image.dimensions();
-        if to_pixels(w.frame, w.frame, size).is_none() {
+        let Some(mapper) = Mapper::new(w.frame, meta.as_ref(), size) else {
             out.push(Finding::new(
                 "ui",
                 "CAPTURE_MISMATCH",
@@ -187,7 +229,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                 "screen",
             ));
             continue;
-        }
+        };
         // A real dialog has borders and text: a few dozen ink pixels at least.
         if w.top_level && imagecmp::region_ink(&image, [0, 0, size.0, size.1]).0 < 20 {
             let detail = if w.over_view {
@@ -199,18 +241,33 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
             continue;
         }
         for c in w.controls.iter().filter(|c| c.has_content) {
-            let Some(px) = to_pixels(c.rect, w.frame, size) else { continue };
+            let Some(px) = mapper.map(c.rect) else { continue };
             if shows_something(&image, px) {
                 continue;
             }
+            // Keep the piece of screen that was judged, enlarged, so a glance confirms it.
+            let crop_name = format!("crops/{:04}-{:x}.png", w.capture.unwrap_or(0), c.hwnd & 0xffff_ffff);
+            let pad = 6;
+            let (l, t) = (px[0].saturating_sub(pad), px[1].saturating_sub(pad));
+            let (r, b) = ((px[2] + pad).min(size.0), (px[3] + pad).min(size.1));
+            let piece = imageops::crop_imm(&image, l, t, r - l, b - t).to_image();
+            let big = imageops::resize(&piece, piece.width() * 3, piece.height() * 3, imageops::FilterType::Nearest);
+            let _ = fs::create_dir_all(run.dir.join("crops"));
+            let _ = big.save(run.dir.join(&crop_name));
             let subject = format!("{window} → {} «{}»", c.class, short(&c.text));
+            // The button kind tells check box/radio painting (ReleaseDC, risk W03) from the rest.
+            let kind = if c.class.eq_ignore_ascii_case("button") {
+                format!(" [{}{}]", sweep_core::protocol::button_kind(c.style), if c.style & 0x1000 != 0 { ", BS_PUSHLIKE" } else { "" })
+            } else {
+                String::new()
+            };
             let finding = match c.guest_ink {
                 Some(n) if n > 0 => Finding::new(
                     "ui",
                     "NOT_PRESENTED",
                     Severity::High,
                     subject,
-                    "Wine нарисовал элемент, а на экране macOS его нет (кадр не дошёл до окна Cocoa)".into(),
+                    format!("Wine нарисовал элемент, а на экране macOS его нет (кадр не дошёл до окна Cocoa){kind}"),
                     "screen",
                 ),
                 _ => Finding::new(
@@ -218,11 +275,11 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                     "NO_GLYPHS",
                     Severity::High,
                     subject,
-                    "элемент должен показывать текст или пункты, а на экране пусто".into(),
+                    format!("элемент должен показывать текст или пункты, а на экране пусто{kind}"),
                     "screen",
                 ),
             };
-            out.push(finding.with_evidence(evidence.clone()));
+            out.push(finding.with_evidence(crop_name).with_evidence(evidence.clone()));
         }
     }
 }
@@ -238,12 +295,12 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
         out.push(Finding::new("view", "REFERENCE_MISSING", Severity::Low, subject, format!("нет файла views/{name}"), "guest"));
         return;
     };
-    let (_, screen) = run.capture(view.seq);
+    let (meta, screen) = run.capture(view.seq);
     let Some(screen) = screen else {
         out.push(Finding::new("view", "NO_SCREEN_CAPTURE", Severity::Info, subject, "снимка экрана нет".into(), "guest"));
         return;
     };
-    let Some(px) = to_pixels(view.view, view.frame, screen.dimensions()) else {
+    let Some(px) = Mapper::new(view.frame, meta.as_ref(), screen.dimensions()).and_then(|m| m.map(view.view)) else {
         out.push(Finding::new("view", "CAPTURE_MISMATCH", Severity::Info, subject, "снимок не совпадает с окном по форме".into(), "screen"));
         return;
     };
@@ -337,7 +394,7 @@ mod tests {
     use sweep_core::protocol::ControlRecord;
 
     fn control(rect: Rect, text: &str, guest_ink: Option<u32>) -> ControlRecord {
-        ControlRecord { hwnd: 1, class: "Button".into(), text: text.into(), rect, has_content: true, guest_ink }
+        ControlRecord { hwnd: 1, class: "Button".into(), text: text.into(), rect, has_content: true, guest_ink, style: 9 }
     }
 
     fn window(frame: Rect, controls: Vec<ControlRecord>, capture: Option<u32>) -> WindowRecord {
@@ -369,6 +426,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sweep-analyze-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_cocoa_title_bar_and_retina_are_accounted_for() {
+        // Win32 window 1000x700 px at (0,0) in Retina (2 px per point); the Cocoa window is
+        // 500 points wide and 378 tall (28-point title bar on top), captured at 2x: 1000x756.
+        // The Win32 window starts below the title bar: at y = 28 points = 56 px.
+        let meta = CaptureMeta { seq: 1, status: "ok".into(), cocoa_bounds: Some([0.0, 0.0, 500.0, 378.0]), scale: Some(2.0), ..Default::default() };
+        let mapper = Mapper::new([0, 56, 1000, 756], Some(&meta), (1000, 756)).unwrap();
+        // A button at Win32 (100,600)-(200,640) is at the same pixels: title bar included.
+        assert_eq!(mapper.map([100, 600, 200, 640]), Some([100, 600, 200, 640]));
+        // The old way (capture = Win32 window) would have looked 56 px too high on a 3% aspect error.
+        assert!(Mapper::new([0, 56, 1000, 756], None, (1000, 756)).is_none());
+        // Same window matched on another display: edges line up, bottom first.
+        let meta = CaptureMeta { cocoa_bounds: Some([1000.0, 0.0, 1500.0, 378.0]), ..meta };
+        let mapper = Mapper::new([0, 56, 1000, 756], Some(&meta), (1000, 756)).unwrap();
+        assert_eq!(mapper.map([100, 600, 200, 640]), Some([100, 600, 200, 640]));
     }
 
     #[test]

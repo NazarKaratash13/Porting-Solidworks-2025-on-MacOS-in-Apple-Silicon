@@ -94,6 +94,26 @@ pub struct ControlRecord {
     /// Ink pixels in the control's own PrintWindow image; None when PrintWindow failed.
     #[serde(default)]
     pub guest_ink: Option<u32>,
+    /// GWL_STYLE: for a Button its low bits say push, check box, radio or owner-drawn.
+    #[serde(default)]
+    pub style: u32,
+}
+
+/// The kind of a Win32 button from its style, as the Windows headers name it.
+pub fn button_kind(style: u32) -> &'static str {
+    match style & 0x0f {
+        0x0 => "BS_PUSHBUTTON",
+        0x1 => "BS_DEFPUSHBUTTON",
+        0x2 => "BS_CHECKBOX",
+        0x3 => "BS_AUTOCHECKBOX",
+        0x4 => "BS_RADIOBUTTON",
+        0x5 => "BS_3STATE",
+        0x6 => "BS_AUTO3STATE",
+        0x7 => "BS_GROUPBOX",
+        0x9 => "BS_AUTORADIOBUTTON",
+        0xb => "BS_OWNERDRAW",
+        _ => "BS_OTHER",
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

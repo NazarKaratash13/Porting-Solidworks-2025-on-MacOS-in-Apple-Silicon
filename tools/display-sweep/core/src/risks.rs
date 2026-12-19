@@ -104,6 +104,7 @@ pub enum Status {
     /// Between two modules of SOLIDWORKS itself: SOLIDWORKS loads, so this is the analysis
     /// (a copy or an export form it could not read), not Wine. Counted, never listed.
     AppInternal,
+    OrdinalBySource,
     MissingDll,
     MissingExport,
     Stub,
@@ -116,6 +117,7 @@ impl Status {
     fn kind(&self) -> &'static str {
         match self {
             Status::AppInternal => "APP_INTERNAL_UNRESOLVED",
+            Status::OrdinalBySource => "ORDINAL_IN_SPEC",
             Status::MissingDll => "MISSING_DLL",
             Status::MissingExport => "MISSING_EXPORT",
             Status::Stub => "WINE_STUB",
@@ -148,6 +150,12 @@ pub struct Totals {
     pub unreadable_files: usize,
     /// Imports between SOLIDWORKS modules this analysis could not match (not Wine's fault).
     pub app_internal_unresolved: usize,
+    /// Modules for another architecture (32-bit), not checked against x64 Wine.
+    pub other_architecture: usize,
+    /// Modules SLDWORKS.exe loads at start through its import tables.
+    pub startup_modules: usize,
+    /// Imports by ordinal that the built Wine DLL did not show but Wine's .spec declares.
+    pub ordinal_by_source: usize,
     pub source_checked: bool,
 }
 
@@ -159,11 +167,48 @@ struct Hit {
 }
 
 /// Resolve every import of `modules` and return findings worst first.
+/// Modules SLDWORKS.exe loads through its import tables (static and delayed), transitively.
+/// Add-ins and plug-ins loaded with LoadLibrary are not in it; separate programs never are.
+pub fn startup_closure(modules: &[(PathBuf, Image)]) -> BTreeSet<String> {
+    let mut by_name: HashMap<String, Vec<&Image>> = HashMap::new();
+    for (path, image) in modules {
+        by_name.entry(path.file_name().unwrap().to_string_lossy().to_ascii_lowercase()).or_default().push(image);
+    }
+    let mut seen = BTreeSet::new();
+    let mut queue = vec!["sldworks.exe".to_string()];
+    while let Some(name) = queue.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        for image in by_name.get(&name).into_iter().flatten() {
+            for import in &image.imports {
+                if by_name.contains_key(&import.dll) && !seen.contains(&import.dll) {
+                    queue.push(import.dll.clone());
+                }
+            }
+        }
+    }
+    seen.retain(|n| by_name.contains_key(n));
+    seen
+}
+
+/// x64 code: what the SOLIDWORKS process runs (ARM64X/ARM64EC images count too).
+fn runs_in_solidworks(image: &Image) -> bool {
+    matches!(image.machine, 0x8664 | 0xAA64 | 0xA641)
+}
+
 pub fn analyze(modules: &[(PathBuf, Image)], providers: &Providers, source: Option<&SourceIndex>) -> (Vec<Finding>, Totals) {
     let mut totals = Totals { modules: modules.len(), source_checked: source.is_some(), ..Default::default() };
     totals.unreadable_files = providers.unreadable.len();
+    let startup = startup_closure(modules);
+    totals.startup_modules = startup.len();
     let mut hits: BTreeMap<(String, Symbol), Hit> = BTreeMap::new();
     for (path, image) in modules {
+        if !runs_in_solidworks(image) {
+            // 32-bit helpers run in their own process against 32-bit Wine DLLs.
+            totals.other_architecture += 1;
+            continue;
+        }
         let importer = path.file_name().unwrap().to_string_lossy().to_string();
         for import in &image.imports {
             totals.imports += 1;
@@ -176,6 +221,10 @@ pub fn analyze(modules: &[(PathBuf, Image)], providers: &Providers, source: Opti
             }
             if status == Status::AppInternal {
                 totals.app_internal_unresolved += 1;
+                continue;
+            }
+            if status == Status::OrdinalBySource {
+                totals.ordinal_by_source += 1;
                 continue;
             }
             // A missing DLL is one problem, however many of its functions are imported.
@@ -207,6 +256,25 @@ pub fn analyze(modules: &[(PathBuf, Image)], providers: &Providers, source: Opti
             (_, _) if ui => Severity::Medium,
             _ => Severity::Low,
         };
+        // Only what SLDWORKS.exe loads at start keeps its weight; separate programs and
+        // modules loaded later (add-ins, simulation) drop one level and say so.
+        let loaded = hit.importers.iter().any(|i| startup.contains(&i.to_ascii_lowercase()));
+        let only_programs = hit.importers.iter().all(|i| i.to_ascii_lowercase().ends_with(".exe") && !i.eq_ignore_ascii_case("sldworks.exe"));
+        let severity = match (loaded, only_programs) {
+            (true, _) => severity,
+            (false, true) => Severity::Low.max(severity),
+            (false, false) => match severity {
+                Severity::Critical | Severity::High => Severity::Medium,
+                other => Severity::Low.max(other),
+            },
+        };
+        let place = if loaded {
+            "грузится при старте SLDWORKS.exe"
+        } else if only_programs {
+            "отдельная программа, не процесс SOLIDWORKS"
+        } else {
+            "модуль не из стартовой загрузки (дополнение или по требованию)"
+        };
         let count = hit.importers.len();
         let shown: Vec<_> = hit.importers.iter().take(4).cloned().collect();
         let more = if count > shown.len() { format!(" и ещё {}", count - shown.len()) } else { String::new() };
@@ -216,7 +284,7 @@ pub fn analyze(modules: &[(PathBuf, Image)], providers: &Providers, source: Opti
             hit.status.kind(),
             severity,
             format!("{dll}!{symbol}"),
-            format!("{}; {load}; вызывают {}{more}", hit.detail, shown.join(", ")),
+            format!("{}; {load}; {place}; вызывают {}{more}", hit.detail, shown.join(", ")),
             "static",
         )
         .with_area(area)
@@ -264,8 +332,17 @@ fn resolve(dll: &str, symbol: &Symbol, providers: &Providers, source: Option<&So
         if copies.iter().all(|p| p.origin == Origin::App) {
             return Some((Status::AppInternal, String::new()));
         }
-        let place = if copies.iter().any(|p| p.origin == Origin::Wine) { "Wine" } else { "нативная DLL префикса" };
-        return Some((Status::MissingExport, format!("{place} не экспортирует эту функцию")));
+        let in_wine = copies.iter().any(|p| p.origin == Origin::Wine);
+        // An ordinal the built DLL does not show but the .spec declares: the binary's export view
+        // (ARM64X keeps two) differs from what x64 code sees. Not a Wine gap.
+        if let (true, Symbol::Ordinal(_), Some(index)) = (in_wine, symbol, source) {
+            if !matches!(index.judge(dll, symbol), SourceVerdict::NotInSpec | SourceVerdict::NoSpec) {
+                return Some((Status::OrdinalBySource, String::new()));
+            }
+        }
+        let place = if in_wine { "Wine" } else { "нативная DLL префикса" };
+        let how = if matches!(symbol, Symbol::Ordinal(_)) { " (импорт по номеру; без --wine-src не проверено по .spec)" } else { "" };
+        return Some((Status::MissingExport, format!("{place} не экспортирует эту функцию{how}")));
     };
     if let Symbol::Name(name) = symbol {
         if depth < 4 {
@@ -317,6 +394,9 @@ mod tests {
             },
         );
         write(&sw.join("sub"), "sldhelper.dll", Spec { imports: &[], delayed: &[], exports: &["Help"], forwards: &[], wine: false });
+        // SLDWORKS.exe loads sldui.dll at start; tool.exe is a separate program with the same gap.
+        write(&sw, "SLDWORKS.exe", Spec { imports: &[("sldui.dll", &["UiThing"])], delayed: &[], exports: &[], forwards: &[], wine: false });
+        write(&sw, "tool.exe", Spec { imports: &[("user32.dll", &["AlsoMissing"])], delayed: &[], exports: &[], forwards: &[], wine: false });
         // A second, different copy of the same DLL elsewhere in the installation.
         std::fs::create_dir_all(sw.join("other")).unwrap();
         write(&sw.join("other"), "sldhelper.dll", Spec { imports: &[], delayed: &[], exports: &["OnlyInTheOtherCopy"], forwards: &[], wine: false });
@@ -342,12 +422,15 @@ mod tests {
                 ("MISSING_EXPORT".into(), "user32.dll!NoSuchExport".into(), Severity::High),
                 ("WINE_FIXME_STUB".into(), "uxtheme.dll!LayoutThing".into(), Severity::Medium),
                 ("MISSING_DLL".into(), "nothere.dll!*".into(), Severity::Medium),
+                ("MISSING_EXPORT".into(), "user32.dll!AlsoMissing".into(), Severity::Low),
             ]
         );
+        assert!(findings.last().unwrap().detail.contains("отдельная программа"));
+        assert_eq!(startup_closure(&modules).into_iter().collect::<Vec<_>>(), ["sldcore.dll", "sldhelper.dll", "sldui.dll", "sldworks.exe"]);
         assert_eq!(totals.unresolved_apiset, 1);
         // sldcore.dll!Gone: between SOLIDWORKS modules, counted but not listed.
         assert_eq!(totals.app_internal_unresolved, 1);
-        assert_eq!(totals.modules, 4);
+        assert_eq!(totals.modules, 6);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

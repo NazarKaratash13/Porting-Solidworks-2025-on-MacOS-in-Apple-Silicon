@@ -129,6 +129,9 @@ pub fn run(inputs: &Inputs, report: &mut Report) -> Result<(), String> {
         "нечитаемых файлов": totals.unreadable_files,
         "API-наборов без файла": totals.unresolved_apiset,
         "внутренних импортов SOLIDWORKS не сопоставлено (не Wine, не в списке)": totals.app_internal_unresolved,
+        "модулей при старте SLDWORKS.exe": totals.startup_modules,
+        "32-битных модулей (не в процессе SOLIDWORKS, пропущены)": totals.other_architecture,
+        "импортов по номеру, найденных только в .spec": totals.ordinal_by_source,
     });
     report.findings.extend(findings);
     if source.is_none() {
