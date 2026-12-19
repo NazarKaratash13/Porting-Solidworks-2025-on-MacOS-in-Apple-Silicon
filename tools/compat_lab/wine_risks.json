@@ -1,14 +1,61 @@
 {
   "schema": 1,
-  "comment": "Register of possible Wine weak points for SOLIDWORKS 2025 on the FEX/ARM64EC port. Human description: docs/WINE_RISK_REGISTER_RU.md. Wine line numbers refer to upstream wine-11.0 (db11d0f) and shift in the MetalSharp/CrossOver fork. status: confirmed_open (seen with SOLIDWORKS, not fixed), confirmed_fixed (seen and fixed; check for regression and for the same pattern elsewhere), stub_confirmed (Wine code is a stub, use by SOLIDWORKS unproven), hypothesis (reasoned from Wine source, docs or community, not seen yet). likelihood and severity are 1..5. check.kind: log (run with check.winedebug and search check.log_regex), trace (relay trace via tools.api_compat trace, apis listed), crawl (UI crawler visits check.window_classes and compares Win32 tree, PrintWindow/SaveBMP and screen), contract (isolated API contract in tools/api_compat), scenario (scripted or manual SOLIDWORKS scenario). apis use the tools/api_compat key format dll!Function.",
-  "wine_source": {"upstream": "wine-11.0", "commit": "db11d0f", "fork_note": "Port runtime is MetalSharp Wine 4baf68bd767aff04f3671cb8a80adca41c9a3eaf plus experiments/native-arm64-fex patches."},
+  "comment": "Register of possible Wine weak points for SOLIDWORKS 2025 on the FEX/ARM64EC port. Human description: docs/WINE_RISK_REGISTER_RU.md. Wine line numbers refer to the runtime the port ships: MetalSharp Wine 4baf68bd767 (wine-11.22-150, release v11.0) before the port's own patches. in_release lists the port patches that the release build (ui-lab/CADNativeUI/build_release.py) applies on top. status: confirmed_open (seen with SOLIDWORKS, not fixed), confirmed_fixed (seen and fixed; check for regression and for the same pattern elsewhere), stub_confirmed (Wine code is a stub or certainly behaves differently from Windows; effect on SOLIDWORKS not yet observed), hypothesis (reasoned from Wine source, docs or community, not seen yet). likelihood and severity are 1..5. check.kind: log (run with check.winedebug and search check.log_regex), trace (relay trace via tools.api_compat trace, apis listed), crawl (UI crawler visits check.window_classes and compares Win32 tree, PrintWindow/SaveBMP and screen), contract (isolated API contract in tools/api_compat), scenario (scripted or manual SOLIDWORKS scenario). apis use the tools/api_compat key format dll!Function.",
+  "wine_source": {
+    "runtime": "MetalSharp Wine 4baf68bd767aff04f3671cb8a80adca41c9a3eaf (wine-11.22-150-g4baf68bd767), see experiments/native-arm64-fex/runtime.lock.json",
+    "port_patches_in_release": {
+      "winemac.so": [
+        "winemac-native-ui",
+        "winemac-foreground",
+        "winemac-partial-flush",
+        "winemac-native-menu",
+        "winemac-documents",
+        "winemac-flush-lock-order"
+      ],
+      "win32u.so": [
+        "win32u-solidworks-compat",
+        "win32u-glyph-matrix-sign",
+        "win32u-window-tree-cache"
+      ],
+      "wineserver": [
+        "wineserver-window-tree-serial"
+      ],
+      "ntdll.so": [
+        "ntdll-macos-commit",
+        "ntdll-no-stack"
+      ],
+      "PE": [
+        "mshtml-document-open-null",
+        "user32-mdi-children",
+        "ntdll-arm64ec-exec-tracking"
+      ],
+      "lab_only_not_in_release": [
+        "taskpane-layout-arm64",
+        "taskpane-visibility-damage-arm64",
+        "taskpane-motion-damage-arm64",
+        "borderless-resize-arm64",
+        "timing-appkit-win32-arm64",
+        "surface-provenance (trace)"
+      ]
+    },
+    "checked_against_upstream_first": "wine-11.0 db11d0f; every entry was re-checked in MetalSharp on 2026-12-19"
+  },
   "risks": [
     {
       "id": "W01-capture-double-setcapture",
       "area": "win32u input / mouse capture",
-      "wine_location": ["dlls/win32u/input.c:1883 set_capture_window"],
-      "apis": ["user32.dll!SetCapture", "user32.dll!ReleaseCapture"],
-      "messages": ["WM_CAPTURECHANGED", "WM_LBUTTONDOWN", "BN_CLICKED"],
+      "wine_location": [
+        "dlls/win32u/input.c:2016 set_capture_window"
+      ],
+      "apis": [
+        "user32.dll!SetCapture",
+        "user32.dll!ReleaseCapture"
+      ],
+      "messages": [
+        "WM_CAPTURECHANGED",
+        "WM_LBUTTONDOWN",
+        "BN_CLICKED"
+      ],
       "solidworks_usage": "PropertyManager buttons take capture on hover and call SetCapture on themselves again on WM_LBUTTONDOWN; Wine sends WM_CAPTURECHANGED to the same window and MFC drops the click.",
       "status": "confirmed_fixed",
       "fix": "win32u-solidworks-compat.patch under CADNATIVEUI_SW_COMPAT=1 (on in release launches)",
@@ -16,22 +63,43 @@
       "severity": 4,
       "residual": "Other MFC buttons with the same pattern outside PropertyManager; any launch path without CADNATIVEUI_SW_COMPAT.",
       "evidence": [
-        {"kind": "repo", "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/WINDOWS_RU.md section 3"},
-        {"kind": "upstream", "ref": "WineHQ bug 27403; Wine MR 11578 and 10104 discussion"}
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/WINDOWS_RU.md section 3"
+        },
+        {
+          "kind": "upstream",
+          "ref": "WineHQ bug 27403; Wine MR 11578 and 10104 discussion"
+        }
       ],
       "check": {
         "kind": "crawl",
-        "window_classes": ["Button"],
+        "window_classes": [
+          "Button"
+        ],
         "how": "For each visible owner-drawn button under a dvePage ScrollView or dialog: hover, click, expect BN_CLICKED or WM_COMMAND to the parent. Fail if WM_CAPTURECHANGED(lParam=self) precedes ReleaseCapture with no click.",
-        "trace_include": ["user32.SetCapture", "user32.ReleaseCapture"]
-      }
+        "trace_include": [
+          "user32.SetCapture",
+          "user32.ReleaseCapture"
+        ]
+      },
+      "metalsharp_rechecked": true,
+      "in_release": [
+        "win32u-solidworks-compat"
+      ]
     },
     {
       "id": "W02-topmost-restack-child",
       "area": "win32u window position",
-      "wine_location": ["dlls/win32u/window.c:4005 NtUserSetWindowPos"],
-      "apis": ["user32.dll!SetWindowPos"],
-      "messages": ["WM_WINDOWPOSCHANGED"],
+      "wine_location": [
+        "dlls/win32u/window.c:4301 NtUserSetWindowPos"
+      ],
+      "apis": [
+        "user32.dll!SetWindowPos"
+      ],
+      "messages": [
+        "WM_WINDOWPOSCHANGED"
+      ],
       "solidworks_usage": "PropertyManager section headers (child Button two levels under dvePage ScrollView) get SetWindowPos(HWND_TOPMOST) as a restack request; applying geometry retriggers MFC layout until the caption has zero width.",
       "status": "confirmed_fixed",
       "fix": "win32u-solidworks-compat.patch (geometry kept for exactly that call)",
@@ -39,110 +107,238 @@
       "severity": 3,
       "residual": "Other child windows that receive HWND_TOPMOST with geometry (Task Pane, ConfigurationManager pages) are not covered by the narrow match.",
       "evidence": [
-        {"kind": "repo", "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/win32u-solidworks-compat.patch"},
-        {"kind": "repo", "ref": "docs/patches/win32u-solidworks-propertymanager-topmost.patch (old V3)"}
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/win32u-solidworks-compat.patch"
+        },
+        {
+          "kind": "repo",
+          "ref": "docs/patches/win32u-solidworks-propertymanager-topmost.patch (old V3)"
+        }
       ],
       "check": {
         "kind": "trace",
         "how": "Relay-trace SetWindowPos; list calls with hWndInsertAfter=-1 on windows with WS_CHILD and report class and parent class. Any class besides the patched header is a candidate.",
-        "trace_include": ["user32.SetWindowPos"]
-      }
+        "trace_include": [
+          "user32.SetWindowPos"
+        ]
+      },
+      "metalsharp_rechecked": true,
+      "in_release": [
+        "win32u-solidworks-compat"
+      ]
     },
     {
       "id": "W03-releasedc-foreign-dc",
       "area": "win32u DC cache",
-      "wine_location": ["dlls/win32u/dce.c:1226 release_dc"],
-      "apis": ["user32.dll!ReleaseDC", "user32.dll!GetDC", "user32.dll!GetDCEx"],
-      "messages": ["WM_PAINT"],
+      "wine_location": [
+        "dlls/win32u/dce.c:1457 release_dc"
+      ],
+      "apis": [
+        "user32.dll!ReleaseDC",
+        "user32.dll!GetDC",
+        "user32.dll!GetDCEx"
+      ],
+      "messages": [
+        "WM_PAINT"
+      ],
       "solidworks_usage": "SOLIDWORKS calls ReleaseDC with an HWND that does not own the DC while painting check boxes. Wine release_dc ignores the hwnd argument and releases the cache DC anyway.",
       "status": "confirmed_fixed",
       "fix": "Mac task 03, commit 5688a17 on local branch task/03-display (not pushed), SW_COMPAT only",
       "likelihood": 3,
       "severity": 3,
-      "residual": "Same call pattern in other owner-drawn controls; fix exists only on the Mac until pushed.",
+      "residual": "MetalSharp release_dc still ignores hwnd; the fix exists only in local Mac commit 5688a17 and is not in the release build. Same call pattern may exist in other owner-drawn controls.",
       "evidence": [
-        {"kind": "repo", "ref": "project notes 2026-12-19, Mac task 03"},
-        {"kind": "source", "ref": "dce.c release_dc: get_dc_dce(hdc) is used, hwnd only traced"}
+        {
+          "kind": "repo",
+          "ref": "project notes 2026-12-19, Mac task 03"
+        },
+        {
+          "kind": "source",
+          "ref": "dce.c release_dc: get_dc_dce(hdc) is used, hwnd only traced"
+        }
       ],
       "check": {
         "kind": "trace",
         "how": "Trace GetDC/GetDCEx/ReleaseDC pairs; flag ReleaseDC(hwnd, hdc) where WindowFromDC(hdc) != hwnd. Report caller module and RVA.",
-        "trace_include": ["user32.GetDC", "user32.GetDCEx", "user32.ReleaseDC", "user32.WindowFromDC"]
-      }
+        "trace_include": [
+          "user32.GetDC",
+          "user32.GetDCEx",
+          "user32.ReleaseDC",
+          "user32.WindowFromDC"
+        ]
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W04-mdi-tile-moves-nondocument",
       "area": "user32 MDI",
-      "wine_location": ["dlls/user32/mdi.c"],
-      "apis": ["user32.dll!TileWindows", "user32.dll!CascadeWindows", "user32.dll!DefMDIChildProcW"],
-      "messages": ["WM_MDITILE", "WM_MDICASCADE"],
+      "wine_location": [
+        "dlls/user32/mdi.c"
+      ],
+      "apis": [
+        "user32.dll!TileWindows",
+        "user32.dll!CascadeWindows",
+        "user32.dll!DefMDIChildProcW"
+      ],
+      "messages": [
+        "WM_MDITILE",
+        "WM_MDICASCADE"
+      ],
       "solidworks_usage": "Task Pane lives in the MDI client; Wine tiled it with the documents and left caption buttons at old positions.",
       "status": "confirmed_fixed",
       "fix": "user32-mdi-children.patch",
       "likelihood": 2,
       "severity": 3,
-      "evidence": [{"kind": "repo", "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/user32-mdi-children.patch"}],
-      "check": {"kind": "scenario", "how": "Open 3 documents, Window > Tile Horizontally/Vertically/Cascade; Task Pane must not move, document caption buttons at the new edges."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/user32-mdi-children.patch"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "Open 3 documents, Window > Tile Horizontally/Vertically/Cascade; Task Pane must not move, document caption buttons at the new edges."
+      },
+      "metalsharp_rechecked": true,
+      "in_release": [
+        "user32-mdi-children"
+      ]
     },
     {
       "id": "W05-mshtml-gecko-arm64",
       "area": "mshtml / Gecko",
-      "wine_location": ["dlls/mshtml", "share/wine/gecko"],
-      "apis": ["mshtml.dll!*", "ieframe.dll!*"],
+      "wine_location": [
+        "dlls/mshtml",
+        "share/wine/gecko"
+      ],
+      "apis": [
+        "mshtml.dll!*",
+        "ieframe.dll!*"
+      ],
       "solidworks_usage": "Task Pane 'SOLIDWORKS Resources' and other HTML panes host the IE engine. The runtime bundles only wine-gecko-2.47.4-x86_64, no ARM64 Gecko, so the pane body stays white.",
       "status": "confirmed_open",
       "likelihood": 5,
       "severity": 3,
       "evidence": [
-        {"kind": "repo", "ref": "experiments/native-arm64-fex/launch.py temporary_bundled_gecko, --taskpane-gecko"},
-        {"kind": "repo", "ref": "ui-lab/CADNativeUI/TEST_REPORT_2026-12-09_RU.md section 6"},
-        {"kind": "community", "ref": "cryinkfly/SOLIDWORKS-for-Linux issue 60 'Gecko failed to init'"}
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/launch.py temporary_bundled_gecko, --taskpane-gecko"
+        },
+        {
+          "kind": "repo",
+          "ref": "ui-lab/CADNativeUI/TEST_REPORT_2026-12-09_RU.md section 6"
+        },
+        {
+          "kind": "community",
+          "ref": "cryinkfly/SOLIDWORKS-for-Linux issue 60 'Gecko failed to init'"
+        }
       ],
-      "check": {"kind": "crawl", "window_classes": ["Internet Explorer_Server", "Shell Embedding", "Shell DocObject View"], "how": "Pane HWND exists, compare screen pixels of the pane body with a uniform fill; uniform white means no engine.", "winedebug": "err+mshtml,fixme+mshtml", "log_regex": "(?i)gecko|err:mshtml"}
+      "check": {
+        "kind": "crawl",
+        "window_classes": [
+          "Internet Explorer_Server",
+          "Shell Embedding",
+          "Shell DocObject View"
+        ],
+        "how": "Pane HWND exists, compare screen pixels of the pane body with a uniform fill; uniform white means no engine.",
+        "winedebug": "err+mshtml,fixme+mshtml",
+        "log_regex": "(?i)gecko|err:mshtml"
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W06-mshtml-document-open-null",
       "area": "mshtml",
-      "wine_location": ["dlls/mshtml/htmldoc.c:1443 HTMLDocument_open"],
-      "apis": ["mshtml.dll!IHTMLDocument2::open"],
+      "wine_location": [
+        "dlls/mshtml/htmldoc.c:1437 HTMLDocument_open"
+      ],
+      "apis": [
+        "mshtml.dll!IHTMLDocument2::open"
+      ],
       "solidworks_usage": "SOLIDWORKS Simulation passes NULL for the window result.",
       "status": "confirmed_fixed",
       "fix": "mshtml-document-open-null.patch",
       "likelihood": 2,
       "severity": 3,
-      "evidence": [{"kind": "repo", "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/mshtml-document-open-null.patch"}],
-      "check": {"kind": "scenario", "how": "Open a Simulation study report pane; no crash in mshtml."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/mshtml-document-open-null.patch"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "Open a Simulation study report pane; no crash in mshtml."
+      },
+      "metalsharp_rechecked": true,
+      "in_release": [
+        "mshtml-document-open-null"
+      ]
     },
     {
       "id": "W07-glyph-matrix-sign",
       "area": "win32u FreeType glyphs",
-      "wine_location": ["dlls/win32u/freetype.c:275"],
-      "apis": ["gdi32.dll!GetGlyphOutlineW"],
+      "wine_location": [
+        "dlls/win32u/freetype.c:264"
+      ],
+      "apis": [
+        "gdi32.dll!GetGlyphOutlineW"
+      ],
       "solidworks_usage": "Sketch text and annotations request glyph outlines with a negative MAT2 entry; FT_Fixed is 64-bit and -1.0 became +65535.0.",
       "status": "confirmed_fixed",
       "fix": "win32u-glyph-matrix-sign.patch",
       "likelihood": 2,
       "severity": 3,
-      "evidence": [{"kind": "repo", "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/win32u-glyph-matrix-sign.patch"}],
-      "check": {"kind": "contract", "how": "GetGlyphOutlineW with eM11=-1.0 and eM22=1.0 must mirror the outline; compare with Windows result."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/win32u-glyph-matrix-sign.patch"
+        }
+      ],
+      "check": {
+        "kind": "contract",
+        "how": "GetGlyphOutlineW with eM11=-1.0 and eM22=1.0 must mirror the outline; compare with Windows result."
+      },
+      "metalsharp_rechecked": true,
+      "in_release": [
+        "win32u-glyph-matrix-sign"
+      ]
     },
     {
       "id": "W08-glu-nurbs",
       "area": "glu32",
-      "wine_location": ["dlls/glu32/glu.c"],
-      "apis": ["glu32.dll!gluNewNurbsRenderer", "glu32.dll!gluNurbsCurve"],
+      "wine_location": [
+        "dlls/glu32/glu.c"
+      ],
+      "apis": [
+        "glu32.dll!gluNewNurbsRenderer",
+        "glu32.dll!gluNurbsCurve"
+      ],
       "solidworks_usage": "Equation Driven Curve and other NURBS preview paths. Wine glu32 returned NULL / assert(0).",
       "status": "confirmed_fixed",
       "fix": "glu32-nurbs.patch (Mesa NURBS), v0.7.2",
       "likelihood": 1,
       "severity": 5,
-      "evidence": [{"kind": "repo", "ref": "docs/WINDOWS_API_COMPAT_RU.md first acceptance"}],
-      "check": {"kind": "contract", "how": "Existing contract in tools/api_compat/contracts.json; rerun after any glu32 rebuild."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "docs/WINDOWS_API_COMPAT_RU.md first acceptance"
+        }
+      ],
+      "check": {
+        "kind": "contract",
+        "how": "Existing contract in tools/api_compat/contracts.json; rerun after any glu32 rebuild."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W09-flush-trylock-stale-frame",
       "area": "winemac surface flush",
-      "wine_location": ["dlls/winemac.drv/surface.c:80 macdrv_surface_flush", "dlls/win32u/window.c:1964 update_surface_region"],
+      "wine_location": [
+        "dlls/winemac.drv/surface.c:137 macdrv_surface_flush",
+        "dlls/win32u/window.c:2125 update_surface_region"
+      ],
       "apis": [],
       "solidworks_usage": "Main thread and model loading thread deadlocked (user lock vs win_data_mutex) while opening an assembly. The trylock patch leaves the surface dirty when busy and relies on a later flush.",
       "status": "hypothesis",
@@ -150,364 +346,1047 @@
       "likelihood": 3,
       "severity": 3,
       "residual": "If nothing paints after a skipped flush, the last frame is never published: a panel or caption looks missing until the mouse moves over it. Matches the 'frame not published' class in docs/agent-tasks/03.",
-      "evidence": [{"kind": "repo", "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/winemac-flush-lock-order.patch"}],
-      "check": {"kind": "crawl", "how": "After the UI is idle for 2 s, compare Win32 surface content (PrintWindow or SaveBMP) with the screen for every top-level window; a mismatch that disappears after a mouse move points here. Count skipped flushes if the patch logs them."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/winemac-flush-lock-order.patch"
+        }
+      ],
+      "check": {
+        "kind": "crawl",
+        "how": "After the UI is idle for 2 s, compare Win32 surface content (PrintWindow or SaveBMP) with the screen for every top-level window; a mismatch that disappears after a mouse move points here. Count skipped flushes if the patch logs them."
+      },
+      "metalsharp_rechecked": true,
+      "in_release": [
+        "winemac-flush-lock-order",
+        "winemac-partial-flush"
+      ]
     },
     {
       "id": "W10-window-tree-cache-stale",
       "area": "win32u GetWindow cache / wineserver",
-      "wine_location": ["dlls/win32u/window.c:672 get_window_relative", "server/window.c"],
-      "apis": ["user32.dll!GetWindow", "user32.dll!GetNextWindow", "user32.dll!GetTopWindow"],
+      "wine_location": [
+        "dlls/win32u/window.c:836 get_window_relative",
+        "server/window.c"
+      ],
+      "apis": [
+        "user32.dll!GetWindow",
+        "user32.dll!GetNextWindow",
+        "user32.dll!GetTopWindow"
+      ],
       "solidworks_usage": "SOLIDWORKS walks the window tree very often (each mouse event). The cache answers from win32u while the server's tree serial is unchanged.",
       "status": "hypothesis",
       "fix": "win32u-window-tree-cache.patch + wineserver-window-tree-serial.patch, CADNATIVEUI_WINDOW_TREE_CACHE=1",
       "likelihood": 2,
       "severity": 4,
       "residual": "Any tree change the server does not count (other process, reparent, z-order only) returns a stale sibling/child: hidden or misplaced controls, wrong focus.",
-      "evidence": [{"kind": "repo", "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/win32u-window-tree-cache.patch"}],
-      "check": {"kind": "scenario", "how": "Run the same crawler pass with window_tree_cache true and false in the config; any difference in the window tree or in visible controls is this risk."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/win32u-window-tree-cache.patch"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "Run the same crawler pass with window_tree_cache true and false in the config; any difference in the window tree or in visible controls is this risk."
+      },
+      "metalsharp_rechecked": true,
+      "in_release": [
+        "win32u-window-tree-cache",
+        "wineserver-window-tree-serial"
+      ]
     },
     {
       "id": "W11-exit-com-teardown",
       "area": "ole32 cross-apartment calls during window destruction",
-      "wine_location": ["dlls/ole32/compobj.c", "dlls/ole32/marshal.c"],
-      "apis": ["ole32.dll!CoUninitialize", "oleaut32.dll!IDispatch::Invoke"],
+      "wine_location": [
+        "dlls/ole32/compobj.c",
+        "dlls/ole32/marshal.c"
+      ],
+      "apis": [
+        "ole32.dll!CoUninitialize",
+        "oleaut32.dll!IDispatch::Invoke"
+      ],
       "solidworks_usage": "The native menu bridge calls GetMenu, Unadvise and Release into SOLIDWORKS during teardown; slduiu.dll then dereferences NULL and the exit looks like a hang.",
       "status": "confirmed_open",
       "fix": "Partial: bridge defers release (local commit 55575a7), 2 of 20 exits still hang",
       "likelihood": 4,
       "severity": 4,
-      "evidence": [{"kind": "repo", "ref": "docs/agent-tasks/02-exit-hang.md; project notes 2026-12-19"}],
-      "check": {"kind": "log", "how": "Exit 20 times with the bridge; triage rule hang.shutdown and crash.unhandled in slduiu.dll.", "log_regex": "closed its window but did not quit|slduiu"}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "docs/agent-tasks/02-exit-hang.md; project notes 2026-12-19"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "how": "Exit 20 times with the bridge; triage rule hang.shutdown and crash.unhandled in slduiu.dll.",
+        "log_regex": "closed its window but did not quit|slduiu"
+      },
+      "metalsharp_rechecked": true,
+      "in_release": [
+        "winemac-native-menu (bridge)"
+      ]
     },
     {
       "id": "W12-popup-in-tree-not-on-screen",
       "area": "winemac window visibility / CADMetalGL overlay",
-      "wine_location": ["dlls/winemac.drv/window.c:628 show_window", "dlls/winemac.drv/window.c:1632 layered windows not shown until attributes set", "dlls/win32u/window.c:3780 owned popups FIXME", "dlls/user32/win.c:835 AnimateWindow partial stub"],
-      "apis": ["user32.dll!ShowWindow", "user32.dll!SetLayeredWindowAttributes", "user32.dll!UpdateLayeredWindow", "user32.dll!AnimateWindow"],
+      "wine_location": [
+        "dlls/winemac.drv/window.c:723 show_window",
+        "dlls/winemac.drv/window.c:1841 layered windows not shown until attributes set",
+        "dlls/win32u/window.c:4076 owned popups FIXME",
+        "dlls/user32/win.c:810 AnimateWindow partial stub"
+      ],
+      "apis": [
+        "user32.dll!ShowWindow",
+        "user32.dll!SetLayeredWindowAttributes",
+        "user32.dll!UpdateLayeredWindow",
+        "user32.dll!AnimateWindow"
+      ],
       "solidworks_usage": "A popup with placeholder text 'Title/Description' exists and is visible in the Win32 tree but never appears on the macOS screen.",
       "status": "confirmed_open",
       "likelihood": 5,
       "severity": 3,
       "residual": "Cause not known. Candidates in order: (a) the popup overlaps the OpenGL view and the Metal layer covers it (same class as the Heads-Up View bug fixed by cadmetalgl-window-shape-holes); (b) WS_EX_LAYERED without SetLayeredWindowAttributes/UpdateLayeredWindow, so winemac never orders the Cocoa window in; (c) shown through AnimateWindow, which Wine reduces to ShowWindow; (d) empty window rect at the moment of showing.",
       "evidence": [
-        {"kind": "repo", "ref": "project notes 2026-12-19, Mac task 03"},
-        {"kind": "repo", "ref": "ui-lab/CADNativeUI/TEST_REPORT_2026-12-09_RU.md 5.1 (Metal layer above Wine content)"},
-        {"kind": "source", "ref": "winemac.drv/window.c:1631 comment 'layered windows are not shown until their attributes are set'"}
+        {
+          "kind": "repo",
+          "ref": "project notes 2026-12-19, Mac task 03"
+        },
+        {
+          "kind": "repo",
+          "ref": "ui-lab/CADNativeUI/TEST_REPORT_2026-12-09_RU.md 5.1 (Metal layer above Wine content)"
+        },
+        {
+          "kind": "source",
+          "ref": "winemac.drv/window.c:1631 comment 'layered windows are not shown until their attributes are set'"
+        }
       ],
       "check": {
         "kind": "crawl",
-        "window_classes": ["tooltips_class32", "HwndWrapper*", "Afx*"],
+        "window_classes": [
+          "tooltips_class32",
+          "HwndWrapper*",
+          "Afx*"
+        ],
         "how": "For every visible WS_POPUP: record ex_style (WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_NOACTIVATE), GetLayeredWindowAttributes result, rect, owner, and whether the rect intersects an OpenGL child. Then check if winemac created a Cocoa window (macdrv_get_cocoa_window on_screen). Trace AnimateWindow and UpdateLayeredWindow for that HWND.",
-        "trace_include": ["user32.AnimateWindow", "user32.SetLayeredWindowAttributes", "user32.UpdateLayeredWindow", "user32.ShowWindow"],
+        "trace_include": [
+          "user32.AnimateWindow",
+          "user32.SetLayeredWindowAttributes",
+          "user32.UpdateLayeredWindow",
+          "user32.ShowWindow"
+        ],
         "winedebug": "fixme+win",
         "log_regex": "fixme:win:AnimateWindow partial stub"
-      }
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W13-createdibsection-zero-width",
       "area": "win32u DIB sections",
-      "wine_location": ["dlls/win32u/dib.c:1471 NtGdiCreateDIBSection"],
-      "apis": ["gdi32.dll!CreateDIBSection"],
+      "wine_location": [
+        "dlls/win32u/dib.c:1473 NtGdiCreateDIBSection"
+      ],
+      "apis": [
+        "gdi32.dll!CreateDIBSection"
+      ],
       "solidworks_usage": "Layout code creates a DIB section with width 0; failure_signals catches the NULL return.",
       "status": "confirmed_open",
       "likelihood": 4,
       "severity": 2,
       "residual": "May be a harmless intermediate size or the reason a label does not draw. Do not change 0 to 1 in GDI.",
-      "evidence": [{"kind": "repo", "ref": "docs/agent-tasks/03-disappearing-ui.md step 2"}],
-      "check": {"kind": "trace", "how": "Link the call to the HWND and caller RVA (Explorer failure_signals); check if the same control later paints with a non-zero size.", "trace_include": ["gdi32.CreateDIBSection"]}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "docs/agent-tasks/03-disappearing-ui.md step 2"
+        }
+      ],
+      "check": {
+        "kind": "trace",
+        "how": "Link the call to the HWND and caller RVA (Explorer failure_signals); check if the same control later paints with a non-zero size.",
+        "trace_include": [
+          "gdi32.CreateDIBSection"
+        ]
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W14-listview-group-view",
       "area": "comctl32 ListView",
-      "wine_location": ["dlls/comctl32/listview.c:93 TODO list (LVM_ENABLEGROUPVIEW, LVM_ISGROUPVIEWENABLED, LVM_INSERTGROUP...)", "dlls/comctl32/listview.c:6631 LVSIL_GROUPHEADER", "dlls/comctl32/listview.c:7523 item group ignored", "dlls/comctl32/listview.c:9317 LV_VIEW_TILE"],
-      "apis": ["comctl32.dll!#ListView"],
-      "messages": ["LVM_ENABLEGROUPVIEW", "LVM_ISGROUPVIEWENABLED", "LVM_SETVIEW"],
+      "wine_location": [
+        "dlls/comctl32/listview.c:93 TODO list and 11474 commented-out case LVM_ENABLEGROUPVIEW",
+        "dlls/comctl32/listview.c:6631 LVSIL_GROUPHEADER",
+        "dlls/comctl32/listview.c:7523 item group ignored",
+        "dlls/comctl32/listview.c:9317 LV_VIEW_TILE"
+      ],
+      "apis": [
+        "comctl32.dll!#ListView"
+      ],
+      "messages": [
+        "LVM_ENABLEGROUPVIEW",
+        "LVM_ISGROUPVIEWENABLED",
+        "LVM_SETVIEW"
+      ],
       "solidworks_usage": "Messages 0x109d and 0x10af observed unhandled. The page that needs grouping is not identified.",
       "status": "confirmed_open",
       "likelihood": 4,
       "severity": 2,
       "residual": "Grouped lists show flat; a page that relies on LVM_ISGROUPVIEWENABLED returning TRUE may lay out wrong. Tile view (LV_VIEW_TILE) would show nothing.",
-      "evidence": [{"kind": "repo", "ref": "docs/agent-tasks/03-disappearing-ui.md step 3"}, {"kind": "source", "ref": "listview.c header TODO list"}],
-      "check": {"kind": "crawl", "window_classes": ["SysListView32"], "how": "For each SysListView32 record LVM_GETVIEW, item count, and whether the app sent LVM_ENABLEGROUPVIEW/LVM_INSERTGROUP (message hook). Screen vs item count: zero visible rows with items > 0 is a hit.", "winedebug": "fixme+listview", "log_regex": "fixme:listview:"}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "docs/agent-tasks/03-disappearing-ui.md step 3"
+        },
+        {
+          "kind": "source",
+          "ref": "listview.c header TODO list"
+        }
+      ],
+      "check": {
+        "kind": "crawl",
+        "window_classes": [
+          "SysListView32"
+        ],
+        "how": "For each SysListView32 record LVM_GETVIEW, item count, and whether the app sent LVM_ENABLEGROUPVIEW/LVM_INSERTGROUP (message hook). Screen vs item count: zero visible rows with items > 0 is a hit.",
+        "winedebug": "fixme+listview",
+        "log_regex": "fixme:listview:"
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W15-taskpane-colorkey",
       "area": "win32u layered child / winemac color key",
-      "wine_location": ["dlls/win32u/window.c:2522 NtUserSetLayeredWindowAttributes", "dlls/win32u/dce.c:340-554 shape bits", "dlls/winemac.drv/window.c:1426 uniform opacity only"],
-      "apis": ["user32.dll!SetLayeredWindowAttributes", "user32.dll!GetLayeredWindowAttributes"],
+      "wine_location": [
+        "dlls/win32u/window.c:2724 NtUserSetLayeredWindowAttributes",
+        "dlls/winemac.drv/window.c:1426 macdrv_SetLayeredWindowAttributes (uniform opacity only)"
+      ],
+      "apis": [
+        "user32.dll!SetLayeredWindowAttributes",
+        "user32.dll!GetLayeredWindowAttributes"
+      ],
       "solidworks_usage": "Task Pane showed a solid magenta rectangle: the color key on a layered child is not applied on the Cocoa path.",
       "status": "confirmed_open",
       "likelihood": 3,
       "severity": 3,
-      "evidence": [{"kind": "repo", "ref": "experiments/native-arm64-fex/ui-lab/task-pane-regression/COLOR_KEY_DIAGNOSIS.md"}],
-      "check": {"kind": "crawl", "how": "Search screen captures for exact (255,0,255) areas larger than 8x8 px inside SOLIDWORKS windows; report HWND and GetLayeredWindowAttributes of the window under them."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/ui-lab/task-pane-regression/COLOR_KEY_DIAGNOSIS.md"
+        }
+      ],
+      "check": {
+        "kind": "crawl",
+        "how": "Search screen captures for exact (255,0,255) areas larger than 8x8 px inside SOLIDWORKS windows; report HWND and GetLayeredWindowAttributes of the window under them."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W16-v3-fixes-not-ported",
       "area": "win32u / winemac (old V3 patch series)",
-      "wine_location": ["docs/patches/v3.series"],
+      "wine_location": [
+        "docs/patches/v3.series"
+      ],
       "apis": [],
-      "solidworks_usage": "The old V3 stack carried fixes for Task Pane splitter, tabs, caption, live header, docked release, drag repaint, deferred invalidation, PropertyManager cancel, OpenGL clip fallback and clip resize. FEX has taskpane-layout/motion/visibility and the SW_COMPAT capture rule only. The ✓/✗ bug already came back this way.",
-      "status": "hypothesis",
+      "solidworks_usage": "The old V3 stack carried fixes for Task Pane splitter, tabs, caption, live header, docked release, drag repaint, deferred invalidation, PropertyManager cancel, OpenGL clip fallback and clip resize. The release build applies only win32u-solidworks-compat, glyph-matrix-sign and window-tree-cache to win32u; even the FEX-era taskpane-layout, taskpane-visibility-damage and taskpane-motion-damage patches are lab-only (task-pane-regression/RUNTIME_LOADING.md). The ✓/✗ bug already came back this way.",
+      "status": "confirmed_open",
       "likelihood": 4,
       "severity": 3,
-      "evidence": [{"kind": "repo", "ref": "docs/patches/MANIFEST.md, v3.series"}, {"kind": "repo", "ref": "ui-lab/CADNativeUI/WINDOWS_RU.md section 3 (regression precedent)"}],
-      "check": {"kind": "scenario", "how": "Replay each V3 patch's acceptance scenario on FEX: drag the Task Pane splitter, switch its tabs, pin/unpin, resize narrow, drag-repaint, Insert Components cancel, sketch confirm corner. Record which old symptom returns."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "docs/patches/MANIFEST.md, v3.series"
+        },
+        {
+          "kind": "repo",
+          "ref": "ui-lab/CADNativeUI/WINDOWS_RU.md section 3 (regression precedent)"
+        },
+        {
+          "kind": "repo",
+          "ref": "experiments/native-arm64-fex/ui-lab/CADNativeUI/build_release.py, build_win32u.py patch lists"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "Replay each V3 patch's acceptance scenario on FEX: drag the Task Pane splitter, switch its tabs, pin/unpin, resize narrow, drag-repaint, Insert Components cancel, sketch confirm corner. Record which old symptom returns."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W17-lockwindowupdate-stub",
       "area": "win32u",
-      "wine_location": ["dlls/win32u/dce.c:2009 NtUserLockWindowUpdate partial stub"],
-      "apis": ["user32.dll!LockWindowUpdate"],
+      "wine_location": [
+        "dlls/win32u/dce.c:2245 NtUserLockWindowUpdate partial stub"
+      ],
+      "apis": [
+        "user32.dll!LockWindowUpdate"
+      ],
       "solidworks_usage": "MFC code commonly locks updates while rebuilding trees and during drags. Wine only remembers the HWND and keeps drawing.",
       "status": "stub_confirmed",
       "likelihood": 3,
       "severity": 2,
       "residual": "Flicker and half-drawn trees during rebuilds; not missing content.",
-      "evidence": [{"kind": "source", "ref": "dce.c NtUserLockWindowUpdate"}],
-      "check": {"kind": "log", "winedebug": "fixme+win", "log_regex": "fixme:win:NtUserLockWindowUpdate", "how": "Count hits during rebuild (Ctrl+Q) and FeatureManager drag; if present, look for flicker in a screen recording."}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "dce.c NtUserLockWindowUpdate"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "winedebug": "fixme+win",
+        "log_regex": "fixme:win:NtUserLockWindowUpdate",
+        "how": "Count hits during rebuild (Ctrl+Q) and FeatureManager drag; if present, look for flicker in a screen recording."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W18-printwindow-no-gl",
       "area": "win32u PrintWindow",
-      "wine_location": ["dlls/win32u/dce.c:2233 NtUserPrintWindow"],
-      "apis": ["user32.dll!PrintWindow"],
-      "solidworks_usage": "Wine implements PrintWindow as WM_PRINT and always returns TRUE; PW_RENDERFULLCONTENT is ignored and OpenGL/Metal content is not captured.",
+      "wine_location": [
+        "dlls/win32u/dce.c:2469 NtUserPrintWindow"
+      ],
+      "apis": [
+        "user32.dll!PrintWindow"
+      ],
+      "solidworks_usage": "In MetalSharp PrintWindow redraws the window with RDW_UPDATENOW and BitBlts from its window DC; PW_RENDERFULLCONTENT only logs a WARN, a hidden window gives a black image, and the call always returns TRUE. OpenGL/Metal content lives in the CADMetalGL layer, not in the Wine surface, so it is missing from the image.",
       "status": "stub_confirmed",
       "likelihood": 5,
       "severity": 2,
       "residual": "Important for the neighbouring crawler: a PrintWindow image is not ground truth for the graphics area or for controls that ignore WM_PRINT. SOLIDWORKS features that snapshot windows (if any) would get black areas.",
-      "evidence": [{"kind": "source", "ref": "dce.c NtUserPrintWindow"}],
-      "check": {"kind": "contract", "how": "PrintWindow a window with an OpenGL child and a WM_PRINT-ignoring control; compare with BitBlt from the screen. Use only as calibration for the crawler."}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "MetalSharp dce.c NtUserPrintWindow"
+        }
+      ],
+      "check": {
+        "kind": "contract",
+        "how": "PrintWindow a window with an OpenGL child and a WM_PRINT-ignoring control; compare with BitBlt from the screen. Use only as calibration for the crawler."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W19-uxtheme-stubs",
       "area": "uxtheme",
-      "wine_location": ["dlls/uxtheme/buffer.c:174 BufferedPaintClear", "dlls/uxtheme/buffer.c:183 BufferedPaintSetAlpha", "dlls/uxtheme/buffer.c:256-290 BeginBufferedAnimation, BufferedPaintRenderAnimation, BufferedPaintStopAllAnimations stubs", "dlls/uxtheme/draw.c:2084 GetThemeBitmap", "dlls/uxtheme/system.c:733 SetWindowThemeAttribute", "dlls/uxtheme/system.c:786 HitTestThemeBackground", "dlls/uxtheme/draw.c:1027-1056 gradient and tile backgrounds"],
-      "apis": ["uxtheme.dll!BufferedPaintSetAlpha", "uxtheme.dll!BufferedPaintClear", "uxtheme.dll!GetThemeBitmap", "uxtheme.dll!SetWindowThemeAttribute", "uxtheme.dll!HitTestThemeBackground", "uxtheme.dll!BeginBufferedAnimation"],
+      "wine_location": [
+        "dlls/uxtheme/buffer.c:174 BufferedPaintClear",
+        "dlls/uxtheme/buffer.c:183 BufferedPaintSetAlpha",
+        "dlls/uxtheme/buffer.c:256-280 BeginBufferedAnimation, BufferedPaintRenderAnimation, BufferedPaintStopAllAnimations stubs",
+        "dlls/uxtheme/draw.c:2084 GetThemeBitmap",
+        "dlls/uxtheme/system.c:733 SetWindowThemeAttribute",
+        "dlls/uxtheme/system.c:786 HitTestThemeBackground",
+        "dlls/uxtheme/draw.c:1027-1056 gradient and tile backgrounds"
+      ],
+      "apis": [
+        "uxtheme.dll!BufferedPaintSetAlpha",
+        "uxtheme.dll!BufferedPaintClear",
+        "uxtheme.dll!GetThemeBitmap",
+        "uxtheme.dll!SetWindowThemeAttribute",
+        "uxtheme.dll!HitTestThemeBackground",
+        "uxtheme.dll!BeginBufferedAnimation"
+      ],
       "solidworks_usage": "BufferedPaintSetAlpha returned E_NOTIMPL in the contract (alpha stayed 255 instead of 67). Which SOLIDWORKS control calls it is unknown.",
       "status": "stub_confirmed",
       "likelihood": 3,
       "severity": 2,
       "residual": "Translucent hover/selection highlights become opaque boxes; themed parts that need GetThemeBitmap draw flat or blank.",
-      "evidence": [{"kind": "repo", "ref": "docs/WINDOWS_API_COMPAT_RU.md first acceptance"}, {"kind": "source", "ref": "uxtheme buffer.c, draw.c, system.c"}],
-      "check": {"kind": "log", "winedebug": "fixme+uxtheme", "log_regex": "fixme:uxtheme:(BufferedPaint\\w+|GetThemeBitmap|SetWindowThemeAttribute|HitTestThemeBackground|BeginBufferedAnimation)", "how": "Normal session with fixme+uxtheme; any hit names the stub SOLIDWORKS really uses. Then add a contract for that one."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "docs/WINDOWS_API_COMPAT_RU.md first acceptance"
+        },
+        {
+          "kind": "source",
+          "ref": "uxtheme buffer.c, draw.c, system.c"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "winedebug": "fixme+uxtheme",
+        "log_regex": "fixme:uxtheme:(BufferedPaint\\w+|GetThemeBitmap|SetWindowThemeAttribute|HitTestThemeBackground|BeginBufferedAnimation)",
+        "how": "Normal session with fixme+uxtheme; any hit names the stub SOLIDWORKS really uses. Then add a contract for that one."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W20-dwm-stubs",
       "area": "dwmapi",
-      "wine_location": ["dlls/dwmapi/dwmapi_main.c:39 DwmIsCompositionEnabled returns TRUE on Windows 8.1+", "dlls/dwmapi/dwmapi_main.c:232 DwmRegisterThumbnail", "dlls/dwmapi/dwmapi_main.c:69 DwmExtendFrameIntoClientArea", "dlls/dwmapi/dwmapi_main.c:101 DwmSetWindowAttribute", "dlls/dwmapi/dwmapi_main.c:185 DwmGetWindowAttribute"],
-      "apis": ["dwmapi.dll!DwmIsCompositionEnabled", "dwmapi.dll!DwmRegisterThumbnail", "dwmapi.dll!DwmExtendFrameIntoClientArea", "dwmapi.dll!DwmSetWindowAttribute", "dwmapi.dll!DwmGetWindowAttribute"],
+      "wine_location": [
+        "dlls/dwmapi/dwmapi_main.c:39 DwmIsCompositionEnabled returns TRUE on Windows 8.1+",
+        "dlls/dwmapi/dwmapi_main.c:232 DwmRegisterThumbnail",
+        "dlls/dwmapi/dwmapi_main.c:69 DwmExtendFrameIntoClientArea",
+        "dlls/dwmapi/dwmapi_main.c:101 DwmSetWindowAttribute",
+        "dlls/dwmapi/dwmapi_main.c:185 DwmGetWindowAttribute"
+      ],
+      "apis": [
+        "dwmapi.dll!DwmIsCompositionEnabled",
+        "dwmapi.dll!DwmRegisterThumbnail",
+        "dwmapi.dll!DwmExtendFrameIntoClientArea",
+        "dwmapi.dll!DwmSetWindowAttribute",
+        "dwmapi.dll!DwmGetWindowAttribute"
+      ],
       "solidworks_usage": "Wine reports composition as enabled, so code paths that expect DWM (thumbnails, extended frames, window attributes) are taken and then fail.",
       "status": "stub_confirmed",
       "likelihood": 2,
       "severity": 2,
-      "evidence": [{"kind": "repo", "ref": "docs/WINDOWS_API_COMPAT_RU.md (DwmRegisterThumbnail E_NOTIMPL)"}, {"kind": "source", "ref": "dwmapi_main.c"}],
-      "check": {"kind": "log", "winedebug": "fixme+dwmapi", "log_regex": "fixme:dwmapi:", "how": "Normal session; list attribute numbers from 'attribute %ld not implemented'."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "docs/WINDOWS_API_COMPAT_RU.md (DwmRegisterThumbnail E_NOTIMPL)"
+        },
+        {
+          "kind": "source",
+          "ref": "dwmapi_main.c"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "winedebug": "fixme+dwmapi",
+        "log_regex": "fixme:dwmapi:",
+        "how": "Normal session; list attribute numbers from 'attribute %ld not implemented'."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W21-imagelist-scale-glow",
       "area": "comctl32 ImageList",
-      "wine_location": ["dlls/comctl32/imagelist.c:1485-1489 ILS_GLOW, ILS_SHADOW, ILD_SCALE, ILD_DPISCALE", "dlls/comctl32/imagelist.c:3588-3746 IImageList2 stubs"],
-      "apis": ["comctl32.dll!ImageList_DrawIndirect", "comctl32.dll!ImageList_Draw"],
+      "wine_location": [
+        "dlls/comctl32/imagelist.c:1486-1490 ILS_GLOW, ILS_SHADOW, ILD_SCALE, ILD_DPISCALE",
+        "dlls/comctl32/imagelist.c:3589 and following IImageList2 stubs"
+      ],
+      "apis": [
+        "comctl32.dll!ImageList_DrawIndirect",
+        "comctl32.dll!ImageList_Draw"
+      ],
       "solidworks_usage": "Toolbar, tree and menu icons go through image lists; SOLIDWORKS has small/medium/large icon size options and runs on a 2x Retina scale.",
       "status": "stub_confirmed",
       "likelihood": 3,
       "severity": 2,
       "residual": "Icons not scaled or blurry at Retina, no glow on hot items, IImageList2::Resize ignored.",
-      "evidence": [{"kind": "source", "ref": "imagelist.c FIXMEs"}],
-      "check": {"kind": "log", "winedebug": "fixme+imagelist", "log_regex": "fixme:imagelist:", "how": "Switch Tools > Options > Icon size small/medium/large; count hits and compare icon pixel size on screen."}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "imagelist.c FIXMEs"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "winedebug": "fixme+imagelist",
+        "log_regex": "fixme:imagelist:",
+        "how": "Switch Tools > Options > Icon size small/medium/large; count hits and compare icon pixel size on screen."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W22-toolbar-customdraw-erase",
       "area": "comctl32 Toolbar",
-      "wine_location": ["dlls/comctl32/toolbar.c:5430 CDDS_PREERASE response", "dlls/comctl32/toolbar.c:5467 CDDS_POSTERASE response", "dlls/comctl32/toolbar.c:4655 unknown extended style"],
-      "apis": ["comctl32.dll!#ToolbarWindow32"],
-      "messages": ["NM_CUSTOMDRAW", "TB_SETEXTENDEDSTYLE"],
+      "wine_location": [
+        "dlls/comctl32/toolbar.c:5429 CDDS_PREERASE response",
+        "dlls/comctl32/toolbar.c:5466 CDDS_POSTERASE response",
+        "dlls/comctl32/toolbar.c:4654 unknown extended style"
+      ],
+      "apis": [
+        "comctl32.dll!#ToolbarWindow32"
+      ],
+      "messages": [
+        "NM_CUSTOMDRAW",
+        "TB_SETEXTENDEDSTYLE"
+      ],
       "solidworks_usage": "If CommandManager or dialog toolbars are custom-drawn ToolbarWindow32, unhandled erase responses leave background stripes.",
       "status": "hypothesis",
       "likelihood": 2,
       "severity": 3,
-      "evidence": [{"kind": "source", "ref": "toolbar.c FIXMEs"}],
-      "check": {"kind": "log", "winedebug": "fixme+toolbar", "log_regex": "fixme:toolbar:", "how": "Normal session; first find out whether any ToolbarWindow32 exists in the SOLIDWORKS tree at all (crawler class list)."}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "toolbar.c FIXMEs"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "winedebug": "fixme+toolbar",
+        "log_regex": "fixme:toolbar:",
+        "how": "Normal session; first find out whether any ToolbarWindow32 exists in the SOLIDWORKS tree at all (crawler class list)."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W23-treeview-callbacks",
       "area": "comctl32 TreeView",
-      "wine_location": ["dlls/comctl32/treeview.c:2118 I_CHILDRENCALLBACK", "dlls/comctl32/treeview.c:2155 LPSTR_TEXTCALLBACK in GetItem", "dlls/comctl32/treeview.c:2179 extended state", "dlls/comctl32/treeview.c:3141 WM_PRINTCLIENT partial"],
-      "apis": ["comctl32.dll!#SysTreeView32"],
-      "messages": ["TVM_GETITEMW", "TVN_GETDISPINFOW", "WM_PRINTCLIENT"],
+      "wine_location": [
+        "dlls/comctl32/treeview.c:2168 I_CHILDRENCALLBACK",
+        "dlls/comctl32/treeview.c:2205 LPSTR_TEXTCALLBACK in GetItem",
+        "dlls/comctl32/treeview.c:2229 extended state",
+        "dlls/comctl32/treeview.c:3202 WM_PRINTCLIENT partial"
+      ],
+      "apis": [
+        "comctl32.dll!#SysTreeView32"
+      ],
+      "messages": [
+        "TVM_GETITEMW",
+        "TVN_GETDISPINFOW",
+        "WM_PRINTCLIENT"
+      ],
       "solidworks_usage": "Tools > Options uses a tree on the left. If it is SysTreeView32 with text callbacks, labels read back empty, and WM_PRINTCLIENT capture is partial.",
       "status": "hypothesis",
       "likelihood": 2,
       "severity": 3,
       "residual": "Possible link to 'settings page disappears' in docs/agent-tasks/03.",
-      "evidence": [{"kind": "source", "ref": "treeview.c FIXMEs"}],
-      "check": {"kind": "crawl", "window_classes": ["SysTreeView32"], "how": "For each tree: item count, text via TVM_GETITEMW, visible rows on screen. Items with empty text or rows without glyphs are hits.", "winedebug": "fixme+treeview", "log_regex": "fixme:treeview:"}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "treeview.c FIXMEs"
+        }
+      ],
+      "check": {
+        "kind": "crawl",
+        "window_classes": [
+          "SysTreeView32"
+        ],
+        "how": "For each tree: item count, text via TVM_GETITEMW, visible rows on screen. Items with empty text or rows without glyphs are hits.",
+        "winedebug": "fixme+treeview",
+        "log_regex": "fixme:treeview:"
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W24-trackmouseevent-hover",
       "area": "win32u TrackMouseEvent",
-      "wine_location": ["dlls/win32u/input.c:1822 ignored flags"],
-      "apis": ["user32.dll!TrackMouseEvent", "comctl32.dll!_TrackMouseEvent"],
-      "messages": ["WM_MOUSELEAVE", "WM_MOUSEHOVER", "WM_NCMOUSELEAVE"],
+      "wine_location": [
+        "dlls/win32u/input.c:1955 ignored flags"
+      ],
+      "apis": [
+        "user32.dll!TrackMouseEvent",
+        "comctl32.dll!_TrackMouseEvent"
+      ],
+      "messages": [
+        "WM_MOUSELEAVE",
+        "WM_MOUSEHOVER",
+        "WM_NCMOUSELEAVE"
+      ],
       "solidworks_usage": "PropertyManager buttons take capture on hover and need a reliable leave; CommandManager and FeatureManager highlight on hover.",
       "status": "hypothesis",
       "likelihood": 2,
       "severity": 3,
       "residual": "Highlight stays on after the mouse leaves, or a button keeps capture and eats the next click elsewhere.",
-      "evidence": [{"kind": "source", "ref": "input.c NtUserTrackMouseEvent"}],
-      "check": {"kind": "scenario", "how": "Move the mouse over a PM button and off the window to the macOS desktop and back; a following click on another control must work. Log 'fixme:win:NtUserTrackMouseEvent ignoring flags'.", "winedebug": "fixme+win", "log_regex": "ignoring flags"}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "input.c NtUserTrackMouseEvent"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "Move the mouse over a PM button and off the window to the macOS desktop and back; a following click on another control must work. Log 'fixme:win:NtUserTrackMouseEvent ignoring flags'.",
+        "winedebug": "fixme+win",
+        "log_regex": "ignoring flags"
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W25-owned-popups-visibility",
       "area": "win32u owned popups",
-      "wine_location": ["dlls/win32u/window.c:3780 'hide/show owned popups when owner visibility changes'"],
-      "apis": ["user32.dll!ShowWindow", "user32.dll!ShowOwnedPopups"],
+      "wine_location": [
+        "dlls/win32u/window.c:4076 'hide/show owned popups when owner visibility changes'"
+      ],
+      "apis": [
+        "user32.dll!ShowWindow",
+        "user32.dll!ShowOwnedPopups"
+      ],
       "solidworks_usage": "Floating PropertyManager, toolbars, tooltips and dialogs are owned by the main frame or a document; macOS hides and shows windows on Cmd+H, Mission Control and document switching.",
       "status": "hypothesis",
       "likelihood": 3,
       "severity": 3,
       "residual": "Popups stay visible over other apps after the main window hides, or do not come back after it is shown again.",
-      "evidence": [{"kind": "source", "ref": "window.c fixup_swp_flags FIXME"}],
-      "check": {"kind": "scenario", "how": "Open a floating dialog and a detached PM, then Cmd+H and back, minimize and restore, switch documents. Compare the list of visible owned popups before and after."}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "window.c fixup_swp_flags FIXME"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "Open a floating dialog and a detached PM, then Cmd+H and back, minimize and restore, switch documents. Compare the list of visible owned popups before and after."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W26-layered-popups-retina",
       "area": "win32u layered surfaces with DPI scaling",
-      "wine_location": ["dlls/win32u/dce.c:186 scaled_surface_flush 'implement HALFTONE with alpha for layered surfaces'", "dlls/win32u/window.c:2550 NtUserUpdateLayeredWindow"],
-      "apis": ["user32.dll!UpdateLayeredWindow"],
+      "wine_location": [
+        "dlls/win32u/dce.c:187 scaled_surface_flush 'implement HALFTONE with alpha for layered surfaces'",
+        "dlls/win32u/window.c:2752 NtUserUpdateLayeredWindow"
+      ],
+      "apis": [
+        "user32.dll!UpdateLayeredWindow"
+      ],
       "solidworks_usage": "WPF windows with transparency and some custom tooltips are per-pixel-alpha layered windows; on Retina Wine may scale them.",
       "status": "hypothesis",
       "likelihood": 2,
       "severity": 3,
       "residual": "Jagged or wrong alpha edges, or garbage in transparent parts, only on scaled surfaces.",
-      "evidence": [{"kind": "source", "ref": "dce.c scaled_surface_flush FIXME"}, {"kind": "repo", "ref": "tools/api_compat/contracts.json user32.dll!UpdateLayeredWindow"}],
-      "check": {"kind": "contract", "how": "Existing UpdateLayeredWindow contract, run at 1x and 2x scaling, sample edge alpha."}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "dce.c scaled_surface_flush FIXME"
+        },
+        {
+          "kind": "repo",
+          "ref": "tools/api_compat/contracts.json user32.dll!UpdateLayeredWindow"
+        }
+      ],
+      "check": {
+        "kind": "contract",
+        "how": "Existing UpdateLayeredWindow contract, run at 1x and 2x scaling, sample edge alpha."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W27-other-process-window-calls",
       "area": "win32u calls on windows of another process",
-      "wine_location": ["dlls/win32u/window.c:2895 GetWindowPlacement other process", "dlls/win32u/window.c:4114,4179 DeferWindowPos other process", "dlls/win32u/window.c:5078"],
-      "apis": ["user32.dll!GetWindowPlacement", "user32.dll!BeginDeferWindowPos", "user32.dll!EndDeferWindowPos"],
+      "wine_location": [
+        "dlls/win32u/window.c:3161 GetWindowPlacement other process",
+        "dlls/win32u/window.c:4410 DeferWindowPos other process"
+      ],
+      "apis": [
+        "user32.dll!GetWindowPlacement",
+        "user32.dll!BeginDeferWindowPos",
+        "user32.dll!EndDeferWindowPos"
+      ],
       "solidworks_usage": "Helper processes (menu bridge, sldProcMon, PDM, add-in hosts) inspect or move SOLIDWORKS windows from another process.",
       "status": "hypothesis",
       "likelihood": 2,
       "severity": 2,
-      "evidence": [{"kind": "source", "ref": "window.c FIXMEs"}],
-      "check": {"kind": "log", "winedebug": "fixme+win", "log_regex": "other process", "how": "Normal session with the bridge; any hit names the caller."}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "window.c FIXMEs"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "winedebug": "fixme+win",
+        "log_regex": "other process",
+        "how": "Normal session with the bridge; any hit names the caller."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W28-dragdrop-finder",
       "area": "ole32 drag and drop / winemac drag",
-      "wine_location": ["dlls/ole32/ole2.c:537 RegisterDragDrop", "dlls/ole32/ole2.c:727 DoDragDrop", "dlls/winemac.drv/dragdrop.c"],
-      "apis": ["ole32.dll!RegisterDragDrop", "ole32.dll!DoDragDrop"],
+      "wine_location": [
+        "dlls/ole32/ole2.c:540 RegisterDragDrop",
+        "dlls/ole32/ole2.c:736 DoDragDrop",
+        "dlls/winemac.drv/dragdrop.c"
+      ],
+      "apis": [
+        "ole32.dll!RegisterDragDrop",
+        "ole32.dll!DoDragDrop"
+      ],
       "solidworks_usage": "Drag files from Finder into SOLIDWORKS, drag parts from Design Library and File Explorer panes into an assembly, drag features in FeatureManager. RegisterDragDrop with an invalid HWND is already in the log (same on stock WineMac).",
       "status": "hypothesis",
       "likelihood": 3,
       "severity": 3,
-      "evidence": [{"kind": "repo", "ref": "ui-lab/CADNativeUI/TEST_REPORT_2026-12-09_RU.md section 6"}],
-      "check": {"kind": "scenario", "how": "Drag a .SLDPRT from Finder onto the graphics area and onto an open assembly; drag a part from Design Library into the assembly. Record DROPEFFECT and result."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "ui-lab/CADNativeUI/TEST_REPORT_2026-12-09_RU.md section 6"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "Drag a .SLDPRT from Finder onto the graphics area and onto an open assembly; drag a part from Design Library into the assembly. Record DROPEFFECT and result."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W29-clipboard-formats",
       "area": "winemac clipboard",
-      "wine_location": ["dlls/winemac.drv/clipboard.c:147 CF_ENHMETAFILE exported only under a Wine-private type", "dlls/winemac.drv/clipboard.c:159 CF_DIB as BMP"],
-      "apis": ["user32.dll!SetClipboardData", "ole32.dll!OleSetClipboard"],
+      "wine_location": [
+        "dlls/winemac.drv/clipboard.c:139 CF_ENHMETAFILE exported only under a Wine-private type",
+        "dlls/winemac.drv/clipboard.c:151 CF_DIB as BMP"
+      ],
+      "apis": [
+        "user32.dll!SetClipboardData",
+        "ole32.dll!OleSetClipboard"
+      ],
       "solidworks_usage": "Copy of views and drawings gives EMF/DIB and OLE embedding formats; copy of BOM tables gives text/HTML. macOS apps only see what winemac maps (no PDF from EMF, no OLE embedding).",
       "status": "hypothesis",
       "likelihood": 4,
       "severity": 2,
-      "evidence": [{"kind": "source", "ref": "winemac.drv/clipboard.c format table"}],
-      "check": {"kind": "scenario", "how": "Copy a drawing view, a model view and a BOM table; paste in Pages, Numbers, Preview (New from Clipboard). Record which paste works and which formats were on the Win32 clipboard."}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "winemac.drv/clipboard.c format table"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "Copy a drawing view, a model view and a BOM table; paste in Pages, Numbers, Preview (New from Clipboard). Record which paste works and which formats were on the Win32 clipboard."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W30-gdiplus-metafile-print",
       "area": "gdiplus metafile / printing path",
-      "wine_location": ["dlls/gdiplus/metafile.c (28 NotImplemented)", "dlls/gdiplus/image.c (21 NotImplemented)", "dlls/comdlg32/printdlg.c:4195 PrintDlgExW"],
-      "apis": ["gdiplus.dll!GdipPlayMetafileRecord", "gdiplus.dll!GdipEnumerateMetafileDestPointI", "comdlg32.dll!PrintDlgExW"],
+      "wine_location": [
+        "dlls/gdiplus/metafile.c (NotImplemented and FIXME in 70 places)",
+        "dlls/gdiplus/image.c (67 places)",
+        "dlls/comdlg32/printdlg.c:4195 PrintDlgExW"
+      ],
+      "apis": [
+        "gdiplus.dll!GdipPlayMetafileRecord",
+        "gdiplus.dll!GdipEnumerateMetafileDestPointI",
+        "comdlg32.dll!PrintDlgExW"
+      ],
       "solidworks_usage": "Print preview and printing of drawings, sheet thumbnails, image effects. Printing is not available in the port yet (docs/agent-tasks/04).",
       "status": "hypothesis",
       "likelihood": 3,
       "severity": 3,
-      "evidence": [{"kind": "source", "ref": "gdiplus NotImplemented counts"}, {"kind": "repo", "ref": "docs/agent-tasks/04-print-drawings.md"}],
-      "check": {"kind": "log", "winedebug": "fixme+gdiplus,fixme+commdlg", "log_regex": "fixme:(gdiplus|commdlg):", "how": "Open File > Print and Print Preview of a drawing once task 04 has a printer route."}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "gdiplus NotImplemented counts"
+        },
+        {
+          "kind": "repo",
+          "ref": "docs/agent-tasks/04-print-drawings.md"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "winedebug": "fixme+gdiplus,fixme+commdlg",
+        "log_regex": "fixme:(gdiplus|commdlg):",
+        "how": "Open File > Print and Print Preview of a drawing once task 04 has a printer route."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W31-keyboard-layout-shortcuts",
       "area": "win32u keyboard layouts",
-      "wine_location": ["dlls/win32u/input.c:1319-1349 HKL_NEXT/HKL_PREV, locale change, aliased layouts not supported"],
-      "apis": ["user32.dll!ActivateKeyboardLayout", "user32.dll!GetKeyboardLayout", "user32.dll!ToUnicodeEx", "user32.dll!MapVirtualKeyExW"],
+      "wine_location": [
+        "dlls/win32u/input.c:1453-1483 HKL_NEXT/HKL_PREV, locale change, aliased layouts not supported"
+      ],
+      "apis": [
+        "user32.dll!ActivateKeyboardLayout",
+        "user32.dll!GetKeyboardLayout",
+        "user32.dll!ToUnicodeEx",
+        "user32.dll!MapVirtualKeyExW"
+      ],
       "solidworks_usage": "Shortcuts (Ctrl+S, Ctrl+Z, S for the shortcut bar, custom keys) and text entry in notes. The user types Russian; macOS input source switches while SOLIDWORKS runs.",
       "status": "hypothesis",
       "likelihood": 3,
       "severity": 3,
       "residual": "Shortcuts dead or mapped to the wrong command under the Russian layout; Cyrillic text in notes or file names wrong.",
-      "evidence": [{"kind": "source", "ref": "input.c keyboard FIXMEs"}],
-      "check": {"kind": "scenario", "how": "With macOS input set to Russian: Ctrl+S, Ctrl+Z, S, Enter in a sketch, then type Cyrillic in a note and a file name. Repeat after switching layout while SOLIDWORKS is in front.", "winedebug": "fixme+keyboard", "log_regex": "fixme:keyboard:"}
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "input.c keyboard FIXMEs"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "With macOS input set to Russian: Ctrl+S, Ctrl+Z, S, Enter in a sketch, then type Cyrillic in a note and a file name. Repeat after switching layout while SOLIDWORKS is in front.",
+        "winedebug": "fixme+keyboard",
+        "log_regex": "fixme:keyboard:"
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W32-fonts-metrics",
       "area": "win32u font substitution",
-      "wine_location": ["dlls/win32u/font.c", "dlls/win32u/freetype.c"],
-      "apis": ["gdi32.dll!CreateFontIndirectW", "gdi32.dll!GetTextExtentPoint32W", "gdi32.dll!EnumFontFamiliesExW"],
+      "wine_location": [
+        "dlls/win32u/font.c",
+        "dlls/win32u/freetype.c"
+      ],
+      "apis": [
+        "gdi32.dll!CreateFontIndirectW",
+        "gdi32.dll!GetTextExtentPoint32W",
+        "gdi32.dll!EnumFontFamiliesExW"
+      ],
       "solidworks_usage": "UI uses Segoe UI; the default annotation font is Century Gothic. A missing font falls back to another face with other metrics, so labels get clipped or wrap and captions look 'missing'. Installer fonts are not pinned yet (docs/agent-tasks/07).",
       "status": "hypothesis",
       "likelihood": 4,
       "severity": 3,
-      "evidence": [{"kind": "repo", "ref": "project notes 2026-12-18, task 07 fonts not pinned"}, {"kind": "repo", "ref": "triage_rules.json dotnet.exception hint (WPF font cache UriFormatException)"}],
-      "check": {"kind": "crawl", "how": "Enumerate fonts requested by SOLIDWORKS windows (WM_GETFONT, LOGFONT face) and check each exists in the prefix; for static/button text compare GetTextExtentPoint32W with the control width.", "winedebug": "warn+font", "log_regex": "(?i)substitut|not found"}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "project notes 2026-12-18, task 07 fonts not pinned"
+        },
+        {
+          "kind": "repo",
+          "ref": "triage_rules.json dotnet.exception hint (WPF font cache UriFormatException)"
+        }
+      ],
+      "check": {
+        "kind": "crawl",
+        "how": "Enumerate fonts requested by SOLIDWORKS windows (WM_GETFONT, LOGFONT face) and check each exists in the prefix; for static/button text compare GetTextExtentPoint32W with the control width.",
+        "winedebug": "warn+font",
+        "log_regex": "(?i)substitut|not found"
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W33-wpf-hwndwrapper",
       "area": "WPF windows on Wine (.NET Framework 4.8)",
-      "wine_location": ["dlls/winemac.drv", "dlls/win32u/window.c:2550 NtUserUpdateLayeredWindow"],
-      "apis": ["user32.dll!UpdateLayeredWindow", "d3d9.dll!*"],
+      "wine_location": [
+        "dlls/winemac.drv",
+        "dlls/win32u/window.c:2550 NtUserUpdateLayeredWindow"
+      ],
+      "apis": [
+        "user32.dll!UpdateLayeredWindow",
+        "d3d9.dll!*"
+      ],
       "solidworks_usage": "Newer SOLIDWORKS dialogs are WPF (HwndWrapper windows). WPF renders through D3D9 or software and uses layered windows for transparency. A WPF font cache exception is already known.",
       "status": "hypothesis",
       "likelihood": 3,
       "severity": 3,
-      "evidence": [{"kind": "repo", "ref": "ui-lab/tests/fex-popup-observer.c (wpf_hwnd_wrapper class)"}, {"kind": "repo", "ref": "diagnostics/clr-trace/README.md"}],
-      "check": {"kind": "crawl", "window_classes": ["HwndWrapper*"], "how": "For each WPF window: screen pixels vs uniform fill, layered flag, size. A black or fully transparent WPF window is a hit.", "winedebug": "err+d3d,fixme+d3d9", "log_regex": "err:d3d|System\\.\\w+Exception"}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "ui-lab/tests/fex-popup-observer.c (wpf_hwnd_wrapper class)"
+        },
+        {
+          "kind": "repo",
+          "ref": "diagnostics/clr-trace/README.md"
+        }
+      ],
+      "check": {
+        "kind": "crawl",
+        "window_classes": [
+          "HwndWrapper*"
+        ],
+        "how": "For each WPF window: screen pixels vs uniform fill, layered flag, size. A black or fully transparent WPF window is a hit.",
+        "winedebug": "err+d3d,fixme+d3d9",
+        "log_regex": "err:d3d|System\\.\\w+Exception"
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W34-activex-taskpane-addins",
       "area": "ole32/oleaut32 ActiveX hosting",
-      "wine_location": ["dlls/ole32", "dlls/oleaut32"],
-      "apis": ["ole32.dll!OleCreate", "ole32.dll!CoCreateInstance", "oleaut32.dll!OleLoadPicture"],
+      "wine_location": [
+        "dlls/ole32",
+        "dlls/oleaut32"
+      ],
+      "apis": [
+        "ole32.dll!OleCreate",
+        "ole32.dll!CoCreateInstance",
+        "oleaut32.dll!OleLoadPicture"
+      ],
       "solidworks_usage": "Task Pane tabs and add-in panes are ActiveX or .NET controls hosted through ITaskpaneView.AddControl / DisplayWindowFromHandlex64 (Toolbox, Simulation, PDM, third-party add-ins). In-place activation and windowless controls are less tested in Wine.",
       "status": "hypothesis",
       "likelihood": 3,
       "severity": 3,
-      "evidence": [{"kind": "docs", "ref": "https://help.solidworks.com/2025/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ITaskpaneView~DisplayWindowFromHandlex64.html"}],
-      "check": {"kind": "crawl", "how": "Enable Toolbox and Simulation add-ins, open each Task Pane tab; pane HWND exists but child count 0 or uniform pixels is a hit.", "winedebug": "err+ole,fixme+ole", "log_regex": "(?i)err:ole|CLASS_E_|REGDB_E_"}
+      "evidence": [
+        {
+          "kind": "docs",
+          "ref": "https://help.solidworks.com/2025/English/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ITaskpaneView~DisplayWindowFromHandlex64.html"
+        }
+      ],
+      "check": {
+        "kind": "crawl",
+        "how": "Enable Toolbox and Simulation add-ins, open each Task Pane tab; pane HWND exists but child count 0 or uniform pixels is a hit.",
+        "winedebug": "err+ole,fixme+ole",
+        "log_regex": "(?i)err:ole|CLASS_E_|REGDB_E_"
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W35-cef-missing-export",
       "area": "user32 exports used by embedded Chromium",
-      "wine_location": ["dlls/user32/user32.spec:628 (stub, not exported)"],
-      "apis": ["user32.dll!GetPointerDevice"],
+      "wine_location": [
+        "dlls/user32/user32.spec:628 (stub, not exported)"
+      ],
+      "apis": [
+        "user32.dll!GetPointerDevice"
+      ],
       "solidworks_usage": "libcef.dll in the installation delay-loads GetPointerDevice, which the expected user32 does not export. Whether SOLIDWORKS reaches that call is not known.",
       "status": "stub_confirmed",
       "likelihood": 2,
       "severity": 4,
       "residual": "A delay-load failure is a crash when the call happens (pen or touch input in a CEF view).",
-      "evidence": [{"kind": "repo", "ref": "docs/WINDOWS_API_COMPAT_RU.md first acceptance"}],
-      "check": {"kind": "log", "winedebug": "err+module", "log_regex": "GetPointerDevice", "how": "Open every page that uses CEF (3DEXPERIENCE, welcome/help views); search the log."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "docs/WINDOWS_API_COMPAT_RU.md first acceptance"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "winedebug": "err+module",
+        "log_regex": "GetPointerDevice",
+        "how": "Open every page that uses CEF (3DEXPERIENCE, welcome/help views); search the log."
+      },
+      "metalsharp_rechecked": true
     },
     {
       "id": "W36-arm64ec-exec-fault",
       "area": "ntdll ARM64EC / FEX executable memory",
-      "wine_location": ["dlls/ntdll/signal_arm64ec.c", "dlls/ntdll/unix/virtual.c:5066"],
-      "apis": ["kernel32.dll!VirtualProtect", "kernel32.dll!VirtualAlloc"],
+      "wine_location": [
+        "dlls/ntdll/signal_arm64ec.c",
+        "dlls/ntdll/unix/virtual.c:5066"
+      ],
+      "apis": [
+        "kernel32.dll!VirtualProtect",
+        "kernel32.dll!VirtualAlloc"
+      ],
       "solidworks_usage": "Top crash in the triage baseline: null execute page fault in 10 of 10 sessions. Exec tracking and the no-stack patch address parts of it.",
       "status": "confirmed_open",
       "likelihood": 5,
       "severity": 5,
       "residual": "Not a display bug, listed because it can look like a window that stops drawing.",
-      "evidence": [{"kind": "repo", "ref": "project notes 2026-12-18 Mac task 01"}, {"kind": "repo", "ref": "ui-lab/CADNativeUI/ntdll-arm64ec-exec-tracking.patch, ntdll-no-stack.patch"}],
-      "check": {"kind": "log", "log_regex": "page fault on execute access to 0x0+", "how": "Triage rule crash.unhandled; compare with exec_tracking true/false."}
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "project notes 2026-12-18 Mac task 01"
+        },
+        {
+          "kind": "repo",
+          "ref": "ui-lab/CADNativeUI/ntdll-arm64ec-exec-tracking.patch, ntdll-no-stack.patch"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "log_regex": "page fault on execute access to 0x0+",
+        "how": "Triage rule crash.unhandled; compare with exec_tracking true/false."
+      },
+      "metalsharp_rechecked": true
+    },
+    {
+      "id": "W37-cmd-click-swallowed",
+      "area": "winemac mouse (MetalSharp cursor confinement)",
+      "wine_location": [
+        "dlls/winemac.drv/cocoa_app.m:1747 Cmd+left click toggles confinement, button up not sent",
+        "dlls/winemac.drv/mouse.c:897 toggle_confine returns before the button reaches Windows",
+        "dlls/win32u/input.c:2800 confine_game_cursor"
+      ],
+      "apis": [
+        "user32.dll!ClipCursor"
+      ],
+      "messages": [
+        "WM_LBUTTONDOWN",
+        "WM_LBUTTONUP"
+      ],
+      "solidworks_usage": "MetalSharp turns every left click with the Command key held (when no window has mouse capture) into a cursor confinement toggle and does not deliver the click. The port's release maps ⌘ to Ctrl (CADNATIVEUI_MAC_KEYS=1), so ⌘+click, which a Mac user does for Ctrl+click multi-select of faces, edges or FeatureManager items, never reaches SOLIDWORKS.",
+      "status": "stub_confirmed",
+      "likelihood": 5,
+      "severity": 4,
+      "residual": "Behaviour is certain from the code; not yet observed in a SOLIDWORKS session. Physical Control+click is not affected by this path.",
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "MetalSharp cocoa_app.m and mouse.c"
+        },
+        {
+          "kind": "repo",
+          "ref": "winemac-native-menu.patch: 'with CADNATIVEUI_MAC_KEYS ⌘ is Ctrl'"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "In a part, click a face, then ⌘+click a second face: both must be selected. Repeat with physical Control+click. With trace on, a ⌘+click logs 'cursor confinement' and no WM_LBUTTONDOWN.",
+        "winedebug": "trace+cursor",
+        "log_regex": "cursor confinement (on|off)"
+      },
+      "metalsharp_rechecked": true,
+      "new_in_metalsharp": true
+    },
+    {
+      "id": "W38-remote-child-layer",
+      "area": "win32u / winemac cross-process child windows (MetalSharp remote layer)",
+      "wine_location": [
+        "dlls/win32u/window.c:2211 child whose parent is in another process",
+        "dlls/winemac.drv/surface.c:158 and 353 remote layer",
+        "dlls/winemac.drv/cocoa_window.m:3920"
+      ],
+      "apis": [
+        "user32.dll!SetParent",
+        "user32.dll!CreateWindowExW"
+      ],
+      "solidworks_usage": "MetalSharp draws a child window whose parent lives in another process into a remote Core Animation layer (made for Edge WebView2). SOLIDWORKS can host windows of other processes: WebView2 views, eDrawings and add-in host processes placed in the Task Pane with DisplayWindowFromHandlex64.",
+      "status": "hypothesis",
+      "likelihood": 3,
+      "severity": 3,
+      "residual": "Such panes may show stale pixels, wrong z-order against the CADMetalGL layer, or the wrong cursor.",
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "MetalSharp window.c, surface.c, cocoa_window.m"
+        },
+        {
+          "kind": "repo",
+          "ref": "docs/RELEASE-v0.7.5.29.md (WebView2 controller in Installation Manager)"
+        }
+      ],
+      "check": {
+        "kind": "crawl",
+        "how": "For each child HWND, compare GetWindowThreadProcessId with its parent's; list cross-process children and compare their screen pixels with their own PrintWindow/BitBlt image, before and after moving the main window."
+      },
+      "metalsharp_rechecked": true,
+      "new_in_metalsharp": true
+    },
+    {
+      "id": "W39-foreground-activation",
+      "area": "winemac activation (MetalSharp)",
+      "wine_location": [
+        "dlls/winemac.drv/cocoa_window.m:1668 bring Wine to the front whenever one of its windows is ordered",
+        "dlls/winemac.drv/cocoa_window.m:1749 cooperative activation since macOS 14"
+      ],
+      "apis": [
+        "user32.dll!SetForegroundWindow",
+        "user32.dll!SetWindowPos"
+      ],
+      "solidworks_usage": "SOLIDWORKS took focus from another app 34 s after opening MyCNC because MetalSharp activates Wine when a window is ordered in.",
+      "status": "confirmed_fixed",
+      "fix": "winemac-foreground.patch (in release)",
+      "in_release": [
+        "winemac-foreground"
+      ],
+      "likelihood": 2,
+      "severity": 3,
+      "residual": "Other ordering paths (progress dialogs during rebuild, popups from background threads) may still activate SOLIDWORKS over another app.",
+      "evidence": [
+        {
+          "kind": "repo",
+          "ref": "ui-lab/CADNativeUI/TEST_REPORT_2026-12-09_RU.md 5.3"
+        }
+      ],
+      "check": {
+        "kind": "scenario",
+        "how": "Start a long rebuild or open a large assembly, switch to another app, wait for it to finish; SOLIDWORKS must not come to the front."
+      },
+      "metalsharp_rechecked": true,
+      "new_in_metalsharp": true
+    },
+    {
+      "id": "W40-gpu-identity",
+      "area": "win32u display device registry (MetalSharp winemac.conf GPU)",
+      "wine_location": [
+        "dlls/win32u/sysparams.c:1208 GPU from winemac.conf",
+        "dlls/win32u/sysparams.c:1854 driver version is the DirectX one"
+      ],
+      "apis": [
+        "user32.dll!EnumDisplayDevicesW",
+        "dxgi.dll!*"
+      ],
+      "solidworks_usage": "SOLIDWORKS decides RealView and hardware features from the graphics card name and driver version. MetalSharp can report a GPU and driver version from a per-game winemac.conf section.",
+      "status": "hypothesis",
+      "likelihood": 2,
+      "severity": 2,
+      "residual": "If a winemac.conf section applies to SLDWORKS.exe, the reported card can change between launches and RealView can switch off. The port already sets a RealView profile (launch.py realview_profile).",
+      "evidence": [
+        {
+          "kind": "source",
+          "ref": "MetalSharp sysparams.c"
+        }
+      ],
+      "check": {
+        "kind": "log",
+        "how": "Compare EnumDisplayDevices output and SOLIDWORKS 'Graphics card' in Options > Performance across two launches; check that no winemac.conf section names SLDWORKS.exe."
+      },
+      "metalsharp_rechecked": true,
+      "new_in_metalsharp": true
     }
   ]
 }
