@@ -23,6 +23,9 @@ pub enum Event {
         /// Commands the policy allows in one context, before --limit.
         #[serde(default)]
         allowed: usize,
+        /// Of the planned commands, how many an earlier part of the run already did (skipped now).
+        #[serde(default)]
+        done_before: usize,
     },
     /// Keep the window on screen until the host answers.
     Capture { seq: u32, hwnd: u64, rect: Rect, title: String },
@@ -37,6 +40,8 @@ pub enum Event {
     /// Written by the host: SOLIDWORKS was restarted after a crash or a hang, and the walk goes on
     /// after `command`.
     Restart { number: u32, reason: String, command: String },
+    /// Every 10 s while the guest waits for SOLIDWORKS to start or settle.
+    Alive { starting: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,7 +189,7 @@ impl Progress {
 }
 
 /// Problem kinds after which the guest stops and SOLIDWORKS is restarted.
-pub const FATAL: &[&str] = &["CRASH", "COMMAND_HUNG", "DIALOG_STUCK"];
+pub const FATAL: &[&str] = &["CRASH", "COMMAND_HUNG", "DIALOG_STUCK", "GUEST_STALLED", "GUEST_FAILED"];
 
 pub fn progress<'a>(events: impl IntoIterator<Item = &'a Event>) -> Progress {
     let mut p = Progress::default();
@@ -217,7 +222,7 @@ pub fn progress<'a>(events: impl IntoIterator<Item = &'a Event>) -> Progress {
                     *p.fatal_by_context.entry(context.to_string()).or_default() += 1;
                 }
             }
-            Event::Problem { .. } => {}
+            Event::Problem { .. } | Event::Alive { .. } => {}
             Event::Done { .. } => p.finished = !p.fatal,
             Event::Restart { number, .. } => {
                 p.restarts = p.restarts.max(*number);
@@ -257,7 +262,7 @@ mod tests {
     #[test]
     fn progress_tells_what_is_done_and_what_was_running() {
         let begin = |n: &str| Event::Begin { context: "part".into(), name: n.into(), id: 7 };
-        let hello = Event::Hello { version: "1".into(), pid: 1, revision: String::new(), executable: String::new(), commands_total: 3, planned: 3, allowed: 3 };
+        let hello = Event::Hello { version: "1".into(), pid: 1, revision: String::new(), executable: String::new(), commands_total: 3, planned: 3, allowed: 3, done_before: 0 };
         let events = vec![
             hello.clone(),
             Event::Capture { seq: 4, hwnd: 1, rect: [0, 0, 1, 1], title: String::new() },

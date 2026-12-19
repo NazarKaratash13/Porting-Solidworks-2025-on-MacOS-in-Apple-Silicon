@@ -1,6 +1,5 @@
-//! Audit 2026-12-19: tests that pin down weak spots found by an independent review.
-//! Each test asserts the CURRENT behaviour; a passing test means the problem is still there.
-//! When a problem is fixed, flip the assertion.
+//! Audit 2026-12-19: tests that pinned down weak spots found by an independent review, flipped
+//! once each was fixed: a passing test now means the fix holds.
 
 use std::fs;
 use std::path::PathBuf;
@@ -32,11 +31,10 @@ fn record(windows: Vec<WindowRecord>) -> CommandRecord {
     CommandRecord { context: "part".into(), name: "swCommands_X".into(), id: 1, status: "OPENED_UI".into(), seconds: 1.0, windows, stuck: false, lost: vec![], tried: vec![] }
 }
 
-/// A dialog that WineMac does not show at all (no Cocoa window of its own) is captured through
-/// the owner (main) window. Wherever the main window has any ink under the dialog's controls,
-/// the analysis reports nothing: the invisible popup passes as "fine".
+/// A dialog that WineMac does not show at all (no Cocoa window of its own) was captured through
+/// the owner (main) window and passed as fine. Now it is POPUP_NOT_SHOWN.
 #[test]
-fn audit_invisible_popup_passes_when_owner_window_is_captured() {
+fn audit_invisible_popup_is_reported_even_when_owner_window_is_captured() {
     let dir = temp("containing");
     // Main window 1440x900 points, 1x: busy content everywhere (toolbars, model, tree).
     let mut main = RgbImage::from_pixel(1440, 900, Rgb([235, 235, 235]));
@@ -53,15 +51,15 @@ fn audit_invisible_popup_passes_when_owner_window_is_captured() {
     let run = Run { dir: dir.clone(), events: vec![] };
     let mut out = Vec::new();
     crate::analyze::ui_findings_for_audit(&run, &record(vec![w]), &mut out);
-    let serious: Vec<_> = out.iter().filter(|f| ["POPUP_NOT_SHOWN", "BLANK_WINDOW", "NO_GLYPHS", "NOT_PRESENTED"].contains(&f.kind.as_str())).collect();
-    assert!(serious.is_empty(), "now reported: {serious:?}");
+    let kinds: Vec<&str> = out.iter().map(|f| f.kind.as_str()).collect();
+    assert_eq!(kinds, ["POPUP_NOT_SHOWN"], "{out:?}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// All static labels of a dialog share the dialog id -1 (65535). Their findings get one id and
-/// are merged: 3 broken labels become one finding, and a baseline cannot tell which one broke.
+/// All static labels of a dialog share the dialog id -1 (65535). They were merged into one
+/// finding; now their place in the window tells them apart, so a new broken label is NEW.
 #[test]
-fn audit_static_labels_collapse_into_one_finding_and_hide_regressions() {
+fn audit_static_labels_are_told_apart_and_regressions_show() {
     let dir = temp("statics");
     let run = Run { dir: dir.clone(), events: vec![] };
     let mk = |texts: &[&str]| {
@@ -75,21 +73,20 @@ fn audit_static_labels_collapse_into_one_finding_and_hide_regressions() {
     };
     let mut before = mk(&["Depth", "Angle", "Direction"]);
     before.finish(None);
-    assert_eq!(before.findings.len(), 1, "three broken labels are one finding");
-    assert_eq!(before.findings[0].weight, 3);
-    // Next night: the three are fixed, a different label broke. Same id: KNOWN, nothing gone.
-    let mut after = mk(&["Offset"]);
+    assert_eq!(before.findings.len(), 3, "three broken labels are three findings");
+    // Next night: the three are fixed, a fourth label (lower in the dialog) broke.
+    let mut after = mk(&["", "", "", "Offset"]);
+    after.findings.retain(|f| f.subject.contains("Offset"));
     after.finish(Some(&before));
-    assert_eq!(after.findings[0].baseline.as_deref(), Some("KNOWN"));
-    assert!(after.gone.is_empty());
+    assert_eq!(after.findings[0].baseline.as_deref(), Some("NEW"));
+    assert_eq!(after.gone.len(), 3);
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The 64-bit difference hash used to store each distinct picture once does not tell a dialog
-/// with its text from the same dialog with the text missing: the broken picture is never stored
-/// and the contact sheets show the earlier, good one.
+/// The 64-bit difference hash did not tell a dialog with its text from the same dialog with the
+/// text missing. Pictures are now stored under a hash of their pixels, which does.
 #[test]
-fn audit_picture_dedup_glues_a_dialog_with_and_without_text() {
+fn audit_picture_dedup_keeps_a_dialog_with_and_without_text_apart() {
     // A PropertyManager-like page: title bar, three white fields, two buttons, a group frame.
     let mut base = RgbImage::from_pixel(600, 400, Rgb([236, 236, 236]));
     let fill = |img: &mut RgbImage, r: [u32; 4], c: [u8; 3]| {
@@ -126,18 +123,19 @@ fn audit_picture_dedup_glues_a_dialog_with_and_without_text() {
     let empty = broken;
     let (a, b) = (crate::shots::dhash(&good), crate::shots::dhash(&empty));
     let differing = (a ^ b).count_ones();
-    // The two keys are equal or nearly so; the store keeps one file per exact key.
+    // The difference hash still cannot tell them apart, the storage key can.
     eprintln!("dhash good={a:016x} empty={b:016x} differing bits={differing}");
-    assert_eq!(a, b, "same key: the broken picture is not stored, sheets show the good one");
+    assert_eq!(a, b);
+    assert_ne!(crate::shots::picture_key(&good), crate::shots::picture_key(&empty));
 }
 
 /// A command's windows are matched to Cocoa windows by size alone when the position does not
-/// fit: a leftover window of the same size from another command is taken instead.
+/// fit; such a match is now marked, and findings on that picture are only heuristics.
 #[test]
-fn audit_size_only_match_takes_another_window() {
+fn audit_size_only_match_is_marked() {
     use crate::night::{match_window, CocoaWindow};
     // The real dialog (300x200 at 400,300) is not on screen; an old one of the same size is.
     let leftover = CocoaWindow { id: 77, bounds: [900.0, 100.0, 1200.0, 300.0], on_screen: true };
     let main = CocoaWindow { id: 1, bounds: [0.0, 25.0, 1440.0, 900.0], on_screen: true };
-    assert_eq!(match_window([400, 300, 700, 500], &[main, leftover]).map(|m| m.0), Some(77));
+    assert_eq!(match_window([400, 300, 700, 500], &[main, leftover]).map(|m| (m.0, m.3)), Some((77, true)));
 }

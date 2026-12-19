@@ -22,8 +22,8 @@ pub struct Shot {
     pub width: u32,
     pub height: u32,
     pub bytes: u64,
-    /// Picture fingerprint (difference hash): the same picture is stored once, every command
-    /// that showed it points to that one file.
+    /// Hash of the pixels: the same picture is stored once, every command that showed it points
+    /// to that one file.
     pub key: String,
     /// This entry wrote the file (false: it reuses an earlier one).
     #[serde(default)]
@@ -41,6 +41,7 @@ pub struct Shots {
     pub skipped_for_space: u32,
 }
 
+#[cfg(test)]
 /// 64-bit difference hash of a picture: rows of 9 grey samples, one bit per neighbour pair.
 pub fn dhash(image: &RgbImage) -> u64 {
     let small = image::imageops::resize(&image::DynamicImage::ImageRgb8(image.clone()).to_luma8(), 9, 8, FilterType::Triangle);
@@ -51,6 +52,16 @@ pub fn dhash(image: &RgbImage) -> u64 {
         }
     }
     hash
+}
+
+/// The key a picture is stored under: a hash of every pixel, so a dialog with its captions and
+/// the same dialog without them are two pictures (the difference hash cannot tell them apart).
+pub fn picture_key(image: &RgbImage) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    image.dimensions().hash(&mut hasher);
+    image.as_raw().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 fn safe(text: &str) -> String {
@@ -74,7 +85,7 @@ impl Shots {
     /// coarser instead of being dropped; only a full space drops them.
     pub fn add(&mut self, png: &Path, seq: u32, context: &str, command: &str, title: &str, what: &str) -> Option<Shot> {
         let image = image::open(png).ok()?.to_rgb8();
-        let key = format!("{:016x}", dhash(&image));
+        let key = picture_key(&image);
         let mut shot = Shot {
             file: String::new(),
             seq,

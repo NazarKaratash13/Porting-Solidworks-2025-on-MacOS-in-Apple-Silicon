@@ -29,6 +29,10 @@ pub struct CaptureMeta {
     /// inside its owner), and the Win32 window is a part of that picture.
     #[serde(default)]
     pub containing: bool,
+    /// The Cocoa window was found by its size alone (position did not fit): it may be another
+    /// window of the same size, so findings on the picture are only heuristics.
+    #[serde(default)]
+    pub by_size: bool,
 }
 
 pub struct Run {
@@ -49,6 +53,11 @@ impl Run {
             .and_then(|t| serde_json::from_str::<CaptureMeta>(&t).ok());
         let image = image::open(self.dir.join(format!("captures/{seq:04}.png"))).ok().map(|i| i.to_rgb8());
         (meta, image)
+    }
+
+    /// The second picture of the same window, taken a moment later (an unfinished frame first).
+    fn later(&self, seq: u32) -> Option<RgbImage> {
+        image::open(self.dir.join(format!("captures/{seq:04}-b.png"))).ok().map(|i| i.to_rgb8())
     }
 }
 
@@ -256,8 +265,9 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
         let window = if w.title.is_empty() { format!("{place} → [{}]", w.class) } else { format!("{place} → «{}»", short(&w.title)) };
         let wclass = w.class.as_str();
         // A control's identity: its dialog id when it has one, else its class and position.
+        // Labels share the id -1 (65535) or 0: for them the place in the window is the identity.
         let control_key = |c: &sweep_core::protocol::ControlRecord| -> String {
-            if c.ctrl_id != 0 {
+            if c.ctrl_id != 0 && c.ctrl_id != -1 && c.ctrl_id != 0xffff {
                 format!("{}#{}", c.class, c.ctrl_id)
             } else {
                 format!("{}@{}x{}", c.class, c.rect[0] - w.frame[0], c.rect[1] - w.frame[1])
@@ -287,7 +297,9 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
             Some(seq) => run.capture(seq),
             None => (None, None),
         };
-        if meta.as_ref().is_some_and(|m| m.status == "no_cocoa_window") && w.top_level {
+        // A new top-level window that macOS shows no window of its own for is not on screen,
+        // even when the owner window behind its place was pictured.
+        if meta.as_ref().is_some_and(|m| m.status == "no_cocoa_window" || m.containing) && w.top_level {
             let candidates = popup_candidates(w);
             out.push(Finding::new(
                 "ui",
@@ -318,6 +330,11 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
         };
         let evidence = format!("captures/{:04}.png", w.capture.unwrap_or(0));
         let size = image.dimensions();
+        // Empty only if empty on both pictures: the first may be a frame not yet drawn.
+        let later = w.capture.and_then(|seq| run.later(seq)).filter(|l| l.dimensions() == size);
+        let shows = |px: [u32; 4]| shows_something(&image, px) || later.as_ref().is_some_and(|l| shows_something(l, px));
+        // A window matched by size alone may be another one: its findings are only heuristics.
+        let seen = if meta.as_ref().is_some_and(|m| m.by_size) { "heuristic" } else { "screen" };
         let mapper = Mapper::new(w.frame, meta.as_ref(), size);
         log_mapping(run, w.capture.unwrap_or(0), w.frame, meta.as_ref(), size, mapper.as_ref());
         let Some(mapper) = mapper else {
@@ -332,14 +349,17 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
             continue;
         };
         // A real dialog has borders and text: a few dozen ink pixels at least.
-        if w.top_level && imagecmp::region_ink(&image, [0, 0, size.0, size.1]).0 < 20 {
+        if w.top_level
+            && imagecmp::region_ink(&image, [0, 0, size.0, size.1]).0 < 20
+            && later.as_ref().is_none_or(|l| imagecmp::region_ink(l, [0, 0, size.0, size.1]).0 < 20)
+        {
             let detail = if w.over_view {
                 "окно на экране пустое; оно над OpenGL-видом, его может закрывать слой Metal".to_string()
             } else {
                 "окно на экране пустое".to_string()
             };
             out.push(
-                Finding::new("ui", "BLANK_WINDOW", Severity::High, window.clone(), detail, "screen")
+                Finding::new("ui", "BLANK_WINDOW", Severity::High, window.clone(), detail, seen)
                     .with_key(&[context, command, wclass])
                     .with_evidence(evidence.clone()),
             );
@@ -349,7 +369,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
         let seq = w.capture.unwrap_or(0);
         for c in &w.controls {
             let Some(px) = mapper.map(c.rect) else { continue };
-            if c.has_content && !shows_something(&image, px) {
+            if c.has_content && !shows(px) {
                 continue; // NO_GLYPHS or NOT_PRESENTED below
             }
             if let Some((kind, sev, detail)) = crate::checks::picture_problem(c, &image, shrink(px, 1)) {
@@ -391,7 +411,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
         }
         for c in w.controls.iter().filter(|c| c.has_content) {
             let Some(px) = mapper.map(c.rect) else { continue };
-            if shows_something(&image, px) {
+            if shows(px) {
                 continue;
             }
             // Keep the piece of screen that was judged, enlarged, so a glance confirms it.
@@ -417,7 +437,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                     Severity::High,
                     subject,
                     format!("Wine нарисовал элемент, а на экране macOS его нет (кадр не дошёл до окна Cocoa){kind}"),
-                    "screen",
+                    seen,
                 ),
                 _ => Finding::new(
                     "ui",
@@ -425,7 +445,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                     Severity::High,
                     subject,
                     format!("элемент должен показывать текст или пункты, а на экране пусто{kind}"),
-                    "screen",
+                    seen,
                 ),
             };
             out.push(finding.with_key(&[context, command, wclass, &control_key(c)]).with_evidence(crop_name).with_evidence(evidence.clone()));
@@ -528,6 +548,7 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
     let mut saw_commands = false;
     let mut saw_views = false;
     let mut restarts: Vec<String> = Vec::new();
+    let (mut failed, mut com_errors) = (0usize, 0usize);
     // A command run again (--retry-no-ui, or after a restart) counts once: its last record.
     let mut last_of: std::collections::HashMap<(&str, &str), usize> = Default::default();
     for (i, event) in run.events.iter().enumerate() {
@@ -539,17 +560,28 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
         match event {
             Event::Hello { revision, planned: p, allowed: a, .. } => {
                 report.revision = revision.clone();
-                planned = planned.max(*p);
+                planned = *p;
                 allowed = *a;
             }
             Event::Command(record) if last_of.get(&(record.context.as_str(), record.name.as_str())) != Some(&index) => {}
             Event::Command(record) => {
                 saw_commands = true;
-                ran += 1;
                 match record.status.as_str() {
-                    "OPENED_UI" => opened += 1,
-                    "UNAVAILABLE" => unavailable += 1,
-                    _ => {}
+                    // A crash or a hang is not a command done.
+                    "LOST" | "TIMEOUT" | "NO_RETURN" => failed += 1,
+                    "OPENED_UI" => {
+                        ran += 1;
+                        opened += 1
+                    }
+                    "UNAVAILABLE" => {
+                        ran += 1;
+                        unavailable += 1
+                    }
+                    "COM_ERROR" => {
+                        ran += 1;
+                        com_errors += 1
+                    }
+                    _ => ran += 1,
                 }
                 ui_findings(run, record, &mut findings);
             }
@@ -562,13 +594,14 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
             }
             Event::Done { skipped: s, .. } => skipped = *s,
             Event::Restart { number, reason, command } => restarts.push(format!("{number}: {reason} на «{command}»")),
-            Event::Capture { .. } | Event::Begin { .. } => {}
+            Event::Capture { .. } | Event::Begin { .. } | Event::Alive { .. } => {}
         }
     }
     if saw_commands {
         report.coverage.insert(
             "ui".into(),
-            serde_json::json!({"выполнено команд": format!("{ran} из {planned} запланированных"),
+            serde_json::json!({"выполнено команд": format!("{ran} (план последнего запуска {planned})"),
+                               "упали или зависли": failed, "ошибка вызова COM": com_errors,
                                "разрешено политикой": allowed, "запрещено политикой": skipped,
                                "открыли окно": format!("{opened} ({}%)", if ran > 0 { opened * 100 / ran } else { 0 }), "недоступны в этом состоянии": unavailable}),
         );

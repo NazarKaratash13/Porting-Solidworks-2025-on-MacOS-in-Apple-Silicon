@@ -28,6 +28,19 @@ pub use crate::policy::{allowed, fits, Options};
 /// Ctrl+C in reference mode: finish the current command, restore the settings, pack what is there.
 pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// True while the guest waits for SOLIDWORKS to start or settle: the heartbeat tells the host
+/// so, and the host does not count that time as a hang.
+pub static STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn heartbeat() {
+    std::thread::spawn(|| loop {
+        std::thread::sleep(Duration::from_secs(10));
+        if STARTING.load(std::sync::atomic::Ordering::SeqCst) {
+            emit(&Event::Alive { starting: true });
+        }
+    });
+}
+
 /// Reference mode writes the events into its folder instead of standard output.
 pub static EVENTS: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
 
@@ -78,6 +91,8 @@ impl Host {
                         break;
                     }
                 }
+                // display-sweep went away (Ctrl+C, killed): finish the command, restore, stop.
+                STOP.store(true, std::sync::atomic::Ordering::SeqCst);
             });
             rx
         });
@@ -186,23 +201,34 @@ fn settings() -> BTreeMap<(String, String), Value> {
         }
         let mut index = 0;
         loop {
-            let mut name = [0u16; 512];
-            let mut name_len = name.len() as u32;
-            let mut data = vec![0u8; 65536];
-            let mut data_len = data.len() as u32;
-            let mut kind = 0u32;
-            let status = unsafe {
-                RegEnumValueW(key, index, Some(PWSTR(name.as_mut_ptr())), &mut name_len, None, Some(&mut kind), Some(data.as_mut_ptr()), Some(&mut data_len))
-            };
+            let mut size = 65536usize;
+            let mut status;
+            loop {
+                let mut name = [0u16; 512];
+                let mut name_len = name.len() as u32;
+                let mut data = vec![0u8; size];
+                let mut data_len = data.len() as u32;
+                let mut kind = 0u32;
+                status = unsafe {
+                    RegEnumValueW(key, index, Some(PWSTR(name.as_mut_ptr())), &mut name_len, None, Some(&mut kind), Some(data.as_mut_ptr()), Some(&mut data_len))
+                };
+                // 234 = ERROR_MORE_DATA: a large value (panel layouts are) is read again whole.
+                if status.0 == 234 && (data_len as usize) > size && size < (64 << 20) {
+                    size = data_len as usize + 16;
+                    continue;
+                }
+                if status.0 == 0 {
+                    data.truncate(data_len as usize);
+                    let value = String::from_utf16_lossy(&name[..name_len as usize]);
+                    out.insert((path.clone(), value), (kind, data));
+                }
+                break;
+            }
             if status.0 == 259 {
                 break; // ERROR_NO_MORE_ITEMS
             }
-            if status.0 == 0 {
-                data.truncate(data_len as usize);
-                let value = String::from_utf16_lossy(&name[..name_len as usize]);
-                out.insert((path.clone(), value), (kind, data));
-            } else if status.0 != 234 {
-                break; // 234 = ERROR_MORE_DATA: a value over 64 KiB is left out of the comparison.
+            if status.0 != 0 && status.0 != 234 {
+                break;
             }
             index += 1;
         }
@@ -236,6 +262,29 @@ fn settings() -> BTreeMap<(String, String), Value> {
         }
     }
     out
+}
+
+fn sweep_parent(out_dir: &str) -> String {
+    match out_dir.trim_end_matches('\\').rfind('\\') {
+        Some(cut) => out_dir[..cut].to_string(),
+        None => out_dir.to_string(),
+    }
+}
+
+/// A copy of the SOLIDWORKS settings before the first walk (reg export), kept beside the run
+/// folder and never overwritten, so they can be put back by hand whatever happens later.
+fn backup_settings(dir: &str) -> Option<String> {
+    let path = format!("{}\\SOLIDWORKS-settings-before.reg", dir.trim_end_matches('\\'));
+    if std::path::Path::new(&path).exists() {
+        return Some(path);
+    }
+    let ok = std::process::Command::new("reg")
+        .args(["export", &format!("HKCU\\{SETTINGS_ROOT}"), &path, "/y"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    ok.then_some(path)
 }
 
 fn changed(before: &BTreeMap<(String, String), Value>, after: &BTreeMap<(String, String), Value>) -> Vec<(String, String)> {
@@ -393,7 +442,20 @@ impl Sweep {
             stable = if now == last { stable + 1 } else { 0 };
             last = now;
         }
-        let _ = before;
+        // Returned true and opened nothing yet: under FEX a dialog can come a second later, and
+        // would otherwise be put down to the next command.
+        if matches!(answer, Some(Ok(true))) && win::new_groups(before, &last).is_empty() {
+            let until = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(250));
+                let now = win::visible(self.pid);
+                if !win::new_groups(before, &now).is_empty() {
+                    std::thread::sleep(Duration::from_millis(500));
+                    last = win::visible(self.pid);
+                    break;
+                }
+            }
+        }
         (answer, last)
     }
 
@@ -435,7 +497,9 @@ impl Sweep {
         let mut windows: Vec<WindowRecord> = Vec::new();
         for (top, roots) in &groups {
             let mut record = win::describe(*top, roots, view);
-            record.capture = self.host.capture(*top, record.frame, &record.title);
+            if self.private(&mut record) {
+                record.capture = self.host.capture(*top, record.frame, &record.title);
+            }
             windows.push(record);
         }
         // A PropertyManager page (new windows inside the main frame) keeps its command running
@@ -471,7 +535,9 @@ impl Sweep {
                 if !late.is_empty() {
                     for (top, roots) in &late {
                         let mut record = win::describe(*top, roots, view);
-                        record.capture = self.host.capture(*top, record.frame, &record.title);
+                        if self.private(&mut record) {
+                            record.capture = self.host.capture(*top, record.frame, &record.title);
+                        }
                         windows.push(record);
                     }
                     stuck |= !self.dismiss(&late, frame);
@@ -500,10 +566,30 @@ impl Sweep {
             "OPENED_UI"
         } else if matches!(answer, Some(Ok(true))) {
             "NO_UI"
+        } else if matches!(answer, Some(Err(_))) {
+            "COM_ERROR" // the call itself failed (busy, rejected), not "not available here"
         } else {
             "UNAVAILABLE"
         };
         Attempt { status, windows, stuck, modal, lost }
+    }
+
+    /// On someone else's computer (reference mode) a window may show their files, paths or the
+    /// licence: file dialogs and "About" are not pictured, paths in texts are hidden. Answers
+    /// whether the window may be pictured.
+    fn private(&self, record: &mut WindowRecord) -> bool {
+        if self.options.reference.is_none() {
+            return true;
+        }
+        for c in &mut record.controls {
+            if c.text.contains(":\\") || c.text.contains("\\\\") || c.text.contains('@') || c.text.contains("/Users/") {
+                c.text = "<скрыто>".into();
+            }
+        }
+        let file_dialog = record.controls.iter().any(|c| ["DirectUIHWND", "SHELLDLL_DefView", "DUIViewWndClassName"].iter().any(|k| c.class.eq_ignore_ascii_case(k)));
+        let title = record.title.to_lowercase();
+        let about = ["about", "о программе", "лиценз", "licen", "serial", "серийн"].iter().any(|k| title.contains(k));
+        !(file_dialog || about)
     }
 
     /// The scratch part as it should stay: features, suppressed ones, visible bodies.
@@ -792,7 +878,7 @@ impl Sweep {
                 continue;
             }
             if STOP.load(std::sync::atomic::Ordering::SeqCst) {
-                problem("STOPPED", "info", "обход", "остановлен по Ctrl+C");
+                problem("STOPPED", "info", "обход", "остановлен: Ctrl+C или display-sweep закрыт");
                 return Next::Stop;
             }
             if self.options.reference.is_some() {
@@ -822,6 +908,9 @@ fn frame_of(pid: u32) -> Option<u64> {
 
 pub fn run(options: Options) -> i32 {
     let started = Instant::now();
+    if options.host {
+        heartbeat();
+    }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
@@ -868,9 +957,17 @@ pub fn run(options: Options) -> i32 {
             return 3;
         }
     };
+    // One id can have several names: a forbidden one wins, so a forbidden command cannot slip
+    // through under a harmless alias.
+    let forbidden: BTreeMap<i32, String> = commands.iter().filter(|(n, _)| crate::policy::forbidden(n, &options)).map(|(n, id)| (*id, n.clone())).collect();
     commands.sort_by_key(|(_, id)| *id);
     let mut seen = BTreeSet::new();
     commands.retain(|(_, id)| *id > 0 && seen.insert(*id));
+    for (name, id) in commands.iter_mut() {
+        if let Some(alias) = forbidden.get(id) {
+            *name = alias.clone();
+        }
+    }
     let allowed_count = commands.iter().filter(|(n, _)| allowed(n, &options)).count();
     let planned: usize = options
         .contexts
@@ -881,6 +978,15 @@ pub fn run(options: Options) -> i32 {
             if options.limit == 0 { n } else { options.limit.min(n) }
         })
         .sum();
+    let done_before: usize = options
+        .contexts
+        .iter()
+        .map(|c| {
+            let list: Vec<&(String, i32)> = commands.iter().filter(|(name, _)| allowed(name, &options) && fits(name, c)).collect();
+            let limit = if options.limit == 0 { list.len() } else { options.limit };
+            list.into_iter().take(limit).filter(|(name, _)| options.skip.contains(&(c.clone(), name.clone()))).count()
+        })
+        .sum();
     emit(&Event::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
         pid,
@@ -889,6 +995,7 @@ pub fn run(options: Options) -> i32 {
         commands_total: commands.len(),
         planned,
         allowed: allowed_count,
+        done_before,
     });
     if options.plan {
         for (name, id) in &commands {
@@ -906,6 +1013,7 @@ pub fn run(options: Options) -> i32 {
         Some(dir) => Host::local(dir),
         None => Host::new(options.host, options.seq_start),
     };
+    let backup = backup_settings(&sweep_parent(&options.out_dir));
     let registry_before = settings();
     let mut sweep = Sweep {
         app: app.clone(),
@@ -926,6 +1034,7 @@ pub fn run(options: Options) -> i32 {
     let frame = frame_of(pid);
     let chrome_at_start = frame.map(win::frame_parts);
     let contexts = sweep.options.contexts.clone();
+    STARTING.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut go = true;
     if contexts.iter().any(|c| c == "none") && !sweep.options.use_open_document {
         go = matches!(sweep.walk("none", frame, None), Next::Go);
@@ -1011,7 +1120,12 @@ pub fn run(options: Options) -> i32 {
                 "SETTINGS_RESTORED",
                 "info",
                 "реестр SOLIDWORKS",
-                format!("обход изменил значений: {}; все возвращены как были: {}", changed.len(), shown.join("; ")),
+                format!(
+                    "обход изменил значений: {}; возвращены те, что видны до выхода SOLIDWORKS (при выходе он может записать часть настроек заново; копия до обхода: {}): {}",
+                    changed.len(),
+                    backup.as_deref().unwrap_or("не сделана"),
+                    shown.join("; ")
+                ),
             );
         } else {
             problem(

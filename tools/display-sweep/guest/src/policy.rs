@@ -27,10 +27,26 @@ pub const SKETCH_ONLY: &[&str] = &[
     "scanequal", "spaceevenly", "sk_", "skt",
 ];
 
+/// Without a document only commands of the program itself make sense: options, libraries,
+/// search. Everything else waits for a document or a selection (12 such hangs on 19.12).
+pub const NONE_ONLY: &[&str] = &["option", "toolbox", "library", "search", "units", "spell", "keyboard", "shortcut", "appearance", "scene"];
+
 /// Whether a command belongs in this context.
 pub fn fits(name: &str, context: &str) -> bool {
     let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    if context == "none" {
+        return NONE_ONLY.iter().any(|p| short.contains(p)) && !SKETCH_ONLY.iter().any(|p| short.contains(p));
+    }
     context == "sketch" || !SKETCH_ONLY.iter().any(|p| short.contains(p))
+}
+
+/// Forbidden by name (the list above or --deny), whatever --only says; --allow lifts it.
+pub fn forbidden(name: &str, options: &Options) -> bool {
+    let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    if options.allow.iter().any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(&short)) {
+        return false;
+    }
+    DENY.iter().any(|d| short.contains(d)) || options.deny.iter().any(|d| short.contains(&d.to_ascii_lowercase()))
 }
 
 pub struct Options {
@@ -108,6 +124,10 @@ mod tests {
             assert!(fits(name, "sketch") && !fits(name, "part") && !fits(name, "none"), "{name}");
         }
         assert!(fits("swCommands_Fillet", "part") && fits("swCommands_Options", "none"));
+        for name in ["swCommands_Italic", "swCommands_Asm_Lin_Feat_Pattern", "swCommands_Dve_Uptosurface", "swCommands_Drw_Rebuild_All", "swCommands_Gusset"] {
+            assert!(!fits(name, "none"), "{name}");
+        }
+        assert!(forbidden("swCommands_Save_As", &options()) && !forbidden("swCommands_Fillet", &options()));
     }
 
     #[test]

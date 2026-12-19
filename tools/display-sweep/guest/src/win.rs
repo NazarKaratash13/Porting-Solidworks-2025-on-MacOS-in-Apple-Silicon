@@ -498,6 +498,10 @@ pub fn cancel_modal(frame: u64) -> String {
 
 pub fn dismiss(h: u64, step: u32) {
     let w = Some(hwnd(h));
+    // IDCANCEL only for dialogs: another control may take command 2 for something of its own.
+    if step == 0 && class_of(hwnd(h)) != "#32770" {
+        return;
+    }
     unsafe {
         let _ = match step {
             0 => PostMessageW(w, WM_COMMAND, WPARAM(2), LPARAM(0)), // IDCANCEL

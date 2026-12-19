@@ -131,6 +131,12 @@ fn events(path: &Path) -> Vec<Event> {
 pub fn import(zip: &Path, run: &Path) -> Result<PathBuf, String> {
     let stem = zip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "reference".into());
     let target = run.join("reference").join(&stem);
+    // Someone else's zip: look at the names before anything is written.
+    let listing = Command::new("/usr/bin/unzip").arg("-Z1").arg(zip).output().map_err(|e| format!("unzip: {e}"))?;
+    let names = String::from_utf8_lossy(&listing.stdout).into_owned();
+    if !listing.status.success() || names.lines().any(|n| n.starts_with('/') || n.split(['/', '\\']).any(|p| p == "..")) {
+        return Err(format!("{}: не архив эталона или в нём пути наружу", zip.display()));
+    }
     fs::create_dir_all(&target).map_err(|e| e.to_string())?;
     let status = Command::new("/usr/bin/unzip").arg("-o").arg("-q").arg(zip).arg("-d").arg(&target).status().map_err(|e| format!("unzip: {e}"))?;
     if !status.success() {

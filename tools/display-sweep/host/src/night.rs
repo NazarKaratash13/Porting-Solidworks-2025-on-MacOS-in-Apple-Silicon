@@ -30,7 +30,7 @@ struct Inventory {
 /// The Cocoa window WineMac made for a Win32 window. Win32 pixels are Cocoa points, or twice
 /// that in Retina mode; displays other than the main one may shift the origin, so a unique
 /// window of the right size is accepted too.
-pub fn match_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4], f64)> {
+pub fn match_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4], f64, bool)> {
     let mut best: Option<(f64, u32, [f64; 4], f64)> = None;
     let target = rect.map(|v| v as f64);
     let (tw, th) = (target[2] - target[0], target[3] - target[1]);
@@ -48,7 +48,7 @@ pub fn match_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4
         }
     }
     if let Some((_, id, bounds, scale)) = best {
-        return Some((id, bounds, scale));
+        return Some((id, bounds, scale, false));
     }
     let sized: Vec<(u32, [f64; 4], f64)> = windows
         .iter()
@@ -61,7 +61,8 @@ pub fn match_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4
         .map(|(w, s)| (w.id, w.bounds, s))
         .collect();
     if sized.len() == 1 {
-        return Some(sized[0]);
+        let (id, bounds, scale) = sized[0];
+        return Some((id, bounds, scale, true));
     }
     None
 }
@@ -118,6 +119,8 @@ pub struct Options {
     pub keep_captures: bool,
     /// Run again the part commands that opened nothing in an earlier version without selections.
     pub retry_no_ui: bool,
+    /// The whole run folder (pictures, crops, logs) may take this much.
+    pub max_gb: u64,
 }
 
 fn now() -> String {
@@ -192,7 +195,10 @@ impl Screens {
         let windows = self.inventory(pid);
         // Always one window by its id (screencapture -l), never the whole screen.
         let (id, bounds, scale) = match match_window(rect, &windows) {
-            Some(found) => found,
+            Some((id, bounds, scale, by_size)) => {
+                meta.by_size = by_size;
+                (id, bounds, scale)
+            }
             None => match containing_window(rect, &windows) {
                 Some(found) => {
                     meta.containing = true;
@@ -213,6 +219,12 @@ impl Screens {
         match output {
             Ok(o) if o.status.success() && file.is_file() => {
                 meta.status = "ok".into();
+                // A second picture a moment later: a control empty on the first may only not
+                // have been drawn yet. Only the window that holds it (not the owner) is retaken.
+                if !meta.containing {
+                    std::thread::sleep(Duration::from_millis(1200));
+                    let _ = Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-l", &id.to_string()]).arg(self.dir.join(format!("captures/{seq:04}-b.png"))).output();
+                }
                 self.taken += 1;
             }
             Ok(o) => {
@@ -269,8 +281,16 @@ impl Screens {
     }
 }
 
+/// The last earlier run with the same walk (same guest arguments): a quick run is no baseline
+/// for a full one.
 fn previous_report(out: &Path, current: &Path) -> Option<PathBuf> {
-    let mut runs: Vec<PathBuf> = fs::read_dir(out).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("report.json").is_file() && p != current).collect();
+    let args = |dir: &Path| fs::read_to_string(dir.join("night.json")).ok().and_then(|t| serde_json::from_str::<Saved>(&t).ok()).map(|s| s.guest_args);
+    let mine = args(current);
+    let mut runs: Vec<PathBuf> = fs::read_dir(out)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.join("report.json").is_file() && p != current && args(p) == mine)
+        .collect();
     runs.sort();
     runs.pop().map(|p| p.join("report.json"))
 }
@@ -334,8 +354,14 @@ impl Restarter {
         }
     }
 
+    /// launch.py of this launcher only (another installed copy is left alone).
     fn engine_pids(&self) -> Vec<u32> {
-        processes().into_iter().filter(|(_, c)| c.contains(ENGINE)).map(|(p, _)| p).collect()
+        let mine = self.app.as_ref().map(|a| format!("{}{ENGINE}", a.display()));
+        processes()
+            .into_iter()
+            .filter(|(_, c)| c.contains(ENGINE) && mine.as_ref().is_none_or(|m| c.contains(m.as_str())))
+            .map(|(p, _)| p)
+            .collect()
     }
 
     /// Stop every Wine process of the prefix: a hung SOLIDWORKS, a crash dialog, the guest.
@@ -412,7 +438,7 @@ pub fn completed(dir: &Path) -> bool {
 
 fn append(dir: &Path, event: &Event) {
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(dir.join("events.jsonl")) {
-        let _ = writeln!(file, "{}", serde_json::to_string(event).unwrap_or_default());
+        let _ = file.write_all(format!("{}\n", serde_json::to_string(event).unwrap_or_default()).as_bytes());
     }
 }
 
@@ -430,8 +456,6 @@ pub struct Meter {
     done_before: usize,
     done_now: usize,
     planned: usize,
-    /// Done commands of contexts the guest now leaves out (they are not in its plan any more).
-    pub dropped_done: usize,
     restarts: u32,
     problems: usize,
     opened: usize,
@@ -452,12 +476,12 @@ fn terminal_width() -> Option<usize> {
 impl Meter {
     pub fn new(done_before: usize, restarts: u32, problems: usize) -> Meter {
         use std::io::IsTerminal;
-        Meter { tty: std::io::stderr().is_terminal(), started: Instant::now(), done_before, done_now: 0, planned: 0, dropped_done: 0, restarts, problems, opened: 0, current: String::new(), drawn: None, last: String::new(), width: 80, width_read: None }
+        Meter { tty: std::io::stderr().is_terminal(), started: Instant::now(), done_before, done_now: 0, planned: 0, restarts, problems, opened: 0, current: String::new(), drawn: None, last: String::new(), width: 80, width_read: None }
     }
 
     pub fn line(&self) -> String {
         let done = self.done_before + self.done_now;
-        let total = (self.planned + self.dropped_done).max(done);
+        let total = self.planned.max(done);
         let mut parts = vec![if total > 0 { format!("{done}/{total} {}%", done * 100 / total) } else { format!("{done}") }];
         let seconds = self.started.elapsed().as_secs_f64();
         if self.done_now > 0 && seconds >= 1.0 {
@@ -515,8 +539,10 @@ impl Meter {
 
     pub fn event(&mut self, event: &Event) {
         match event {
-            Event::Hello { planned, .. } => {
+            Event::Hello { planned, done_before, .. } => {
+                // Count against this plan: what it already holds plus what runs now.
                 self.planned = *planned;
+                self.done_before = done_before.saturating_sub(self.done_now);
                 self.draw(true);
             }
             Event::Begin { context, name, .. } => {
@@ -557,6 +583,19 @@ enum Ended {
     Silent,
     /// --max-hours ran out.
     OutOfTime,
+    /// The run folder reached --max-gb.
+    Full,
+}
+
+fn folder_size(dir: &Path) -> u64 {
+    let mut total = 0;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            total += if path.is_dir() { folder_size(&path) } else { entry.metadata().map(|m| m.len()).unwrap_or(0) };
+        }
+    }
+    total
 }
 
 struct Env<'a> {
@@ -638,6 +677,7 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
     let mut events = fs::OpenOptions::new().create(true).append(true).open(env.dir.join("events.jsonl")).map_err(|e| e.to_string())?;
     let silence = Duration::from_secs(options.hang_seconds.max(30));
     let mut heard = Instant::now();
+    let mut commands_seen = 0u32;
     let mut current = ("view".to_string(), "setup".to_string());
     let ended = loop {
         if Instant::now() >= deadline {
@@ -653,7 +693,7 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
             Err(mpsc::RecvTimeoutError::Disconnected) => break Ended::Exited(None),
         };
         heard = Instant::now();
-        let _ = writeln!(events, "{line}");
+        let _ = events.write_all(format!("{line}\n").as_bytes());
         let parsed = protocol::parse_line(&line);
         if let Some(event) = &parsed {
             meter.event(event);
@@ -671,6 +711,10 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
                 }
             }
             Some(Event::Begin { context, name, .. }) => current = (context, name),
+            Some(Event::Command(record)) if { commands_seen += 1; commands_seen % 50 == 0 && folder_size(env.dir) > options.max_gb * 1024 * 1024 * 1024 } => {
+                let _ = record;
+                break Ended::Full;
+            }
             Some(Event::Command(record)) => {
                 // A command that showed no window of its own: keep the main window as it looked
                 // after it, so every command has a picture (stored once when nothing changed).
@@ -802,16 +846,30 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 notes.push(format!("прогон остановлен по --max-hours ({} ч)", options.max_hours));
                 break;
             }
+            Ended::Full => {
+                notes.push(format!("папка прогона заняла больше {} ГБ (--max-gb); место на диске бережётся", options.max_gb));
+                break;
+            }
             Ended::Silent => {
                 let seconds = options.hang_seconds;
+                // Only the guest fell silent: whether SOLIDWORKS itself hung is not known here, so
+                // this is not a confirmed hang. A SOLIDWORKS that is gone is a crash.
+                let alive = sldworks_running();
+                let (kind, severity) = if alive { ("GUEST_STALLED", "medium") } else { ("CRASH", "critical") };
+                let why = if alive {
+                    format!("обходчик не получал ответа {seconds} с; SOLIDWORKS запущен, завис ли он сам, не проверено; перезапущен")
+                } else {
+                    format!("обходчик молчал {seconds} с, процесса SOLIDWORKS больше нет")
+                };
                 match after.in_flight.clone() {
                     Some((context, name, id)) => {
-                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "TIMEOUT".into(), seconds: seconds as f64, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
-                        append(&dir, &Event::Problem { kind: "COMMAND_HUNG".into(), severity: "high".into(), subject: format!("{context} / {name}"), detail: format!("обходчик не получал ответа {seconds} с; SOLIDWORKS перезапущен") });
+                        let status = if alive { "TIMEOUT" } else { "LOST" };
+                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: status.into(), seconds: seconds as f64, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
+                        append(&dir, &Event::Problem { kind: kind.into(), severity: severity.into(), subject: format!("{context} / {name}"), detail: why });
                     }
-                    None => append(&dir, &Event::Problem { kind: "COMMAND_HUNG".into(), severity: "high".into(), subject: "вне команды".into(), detail: format!("обходчик не получал ответа {seconds} с между командами (создание детали, виды или закрытие)") }),
+                    None => append(&dir, &Event::Problem { kind: kind.into(), severity: severity.into(), subject: "вне команды".into(), detail: format!("{why} (между командами: создание детали, виды или закрытие)") }),
                 }
-                "COMMAND_HUNG"
+                kind
             }
             Ended::Exited(code) => {
                 // A continued run finds its own scratch part still open (the walk was stopped
@@ -846,9 +904,17 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 match after.in_flight.clone() {
                     // The guest itself went away in the middle of a command: Wine or SOLIDWORKS died.
                     Some((context, name, id)) => {
-                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "LOST".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
-                        append(&dir, &Event::Problem { kind: "CRASH".into(), severity: "critical".into(), subject: format!("{context} / {name}"), detail: format!("обходчик и SOLIDWORKS пропали во время команды (код выхода {})", code.map_or("нет".into(), |c| c.to_string())) });
-                        "CRASH"
+                        let exit = code.map_or("нет".into(), |c| c.to_string());
+                        if sldworks_running() {
+                            // SOLIDWORKS still runs: the guest itself failed, not the command.
+                            append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "TIMEOUT".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
+                            append(&dir, &Event::Problem { kind: "GUEST_FAILED".into(), severity: "medium".into(), subject: format!("{context} / {name}"), detail: format!("sw-sweep.exe завершился во время команды (код {exit}), SOLIDWORKS при этом запущен") });
+                            "GUEST_FAILED"
+                        } else {
+                            append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "LOST".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
+                            append(&dir, &Event::Problem { kind: "CRASH".into(), severity: "critical".into(), subject: format!("{context} / {name}"), detail: format!("обходчик и SOLIDWORKS пропали во время команды (код выхода {exit})") });
+                            "CRASH"
+                        }
                     }
                     None if after.fatal => "CRASH",
                     None => {
