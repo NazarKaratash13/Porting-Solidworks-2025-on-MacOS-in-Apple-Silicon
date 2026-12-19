@@ -210,6 +210,51 @@ pub fn ink(pixels: &[u8]) -> u32 {
 }
 
 /// What Wine paints for a window, through PrintWindow into a private bitmap.
+/// The window as it draws itself (PrintWindow with PW_RENDERFULLCONTENT): only this window,
+/// never the screen. RGB rows, top to bottom.
+pub fn print_window_rgb(h: HWND) -> Option<(u32, u32, Vec<u8>)> {
+    let rect = rect_of(h);
+    let (w, hgt) = (rect[2] - rect[0], rect[3] - rect[1]);
+    if w <= 0 || hgt <= 0 || w > 8192 || hgt > 8192 {
+        return None;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -hgt,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let result = match CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(bitmap) => {
+                let old = SelectObject(memory, HGDIOBJ(bitmap.0));
+                std::ptr::write_bytes(bits as *mut u8, 0xff, (w * hgt * 4) as usize);
+                let printed = PrintWindow(h, memory, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+                let rgb = printed.then(|| {
+                    let bgra = std::slice::from_raw_parts(bits as *const u8, (w * hgt * 4) as usize);
+                    bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect::<Vec<u8>>()
+                });
+                SelectObject(memory, old);
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+                rgb.map(|v| (w as u32, hgt as u32, v))
+            }
+            Err(_) => None,
+        };
+        let _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        result
+    }
+}
+
 pub fn painted_ink(h: HWND, rect: Rect) -> Option<u32> {
     let (w, hgt) = (rect[2] - rect[0], rect[3] - rect[1]);
     if w <= 0 || hgt <= 0 || w > 8192 || hgt > 8192 {

@@ -25,9 +25,28 @@ use crate::win;
 
 pub use crate::policy::{allowed, fits, Options};
 
+/// Ctrl+C in reference mode: finish the current command, restore the settings, pack what is there.
+pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reference mode writes the events into its folder instead of standard output.
+pub static EVENTS: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
+
 pub fn emit(event: &Event) {
+    let line = serde_json::to_string(event).unwrap_or_default();
+    if let Some(file) = EVENTS.get() {
+        if let Ok(mut file) = file.lock() {
+            let _ = writeln!(file, "{line}");
+        }
+        // Nobody reads the events on that computer: say on the console what stopped the walk.
+        if let Event::Problem { kind, severity, subject, detail } = event {
+            if severity == "critical" || severity == "high" || kind == "SETUP" {
+                eprintln!("{kind}: {subject}: {detail}");
+            }
+        }
+        return;
+    }
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{}", serde_json::to_string(event).unwrap_or_default());
+    let _ = writeln!(out, "{line}");
     let _ = out.flush();
 }
 
@@ -38,11 +57,17 @@ fn problem(kind: &str, severity: &str, subject: impl Into<String>, detail: impl 
 /// The macOS side of the conversation: Capture asks it for a picture, the answer comes on stdin.
 pub struct Host {
     enabled: bool,
+    /// Reference mode: pictures are taken here, of the window itself (PrintWindow), into this folder.
+    local: Option<String>,
     lines: Option<Receiver<String>>,
     seq: u32,
 }
 
 impl Host {
+    pub fn local(dir: &str) -> Host {
+        Host { enabled: false, local: Some(dir.to_string()), lines: None, seq: 0 }
+    }
+
     pub fn new(enabled: bool, seq_start: u32) -> Host {
         let lines = enabled.then(|| {
             let (tx, rx) = mpsc::channel();
@@ -56,10 +81,19 @@ impl Host {
             });
             rx
         });
-        Host { enabled, lines, seq: seq_start }
+        Host { enabled, local: None, lines, seq: seq_start }
     }
 
     pub fn capture(&mut self, hwnd: u64, rect: Rect, title: &str) -> Option<u32> {
+        if let Some(dir) = &self.local {
+            self.seq += 1;
+            let seq = self.seq;
+            emit(&Event::Capture { seq, hwnd, rect, title: title.into() });
+            let (w, h, rgb) = win::print_window_rgb(win::hwnd(hwnd))?;
+            let image = image::RgbImage::from_raw(w, h, rgb)?;
+            image.save(format!("{dir}\\windows\\{seq:04}.png")).ok()?;
+            return Some(seq);
+        }
         if !self.enabled {
             return None;
         }
@@ -620,6 +654,14 @@ impl Sweep {
             if self.options.skip.contains(&(context.to_string(), name.clone())) {
                 continue;
             }
+            if STOP.load(std::sync::atomic::Ordering::SeqCst) {
+                problem("STOPPED", "info", "обход", "остановлен по Ctrl+C");
+                return Next::Stop;
+            }
+            if self.options.reference.is_some() {
+                let n: usize = self.totals.values().sum::<usize>() + 1;
+                eprintln!("[{n}] {context} / {}", name.trim_start_matches("swCommands_"));
+            }
             if let Next::Stop = self.one(context, &name, id, frame, view) {
                 return Next::Stop;
             }
@@ -723,7 +765,10 @@ pub fn run(options: Options) -> i32 {
         problem("SETUP", "critical", "открытые документы", format!("открыто документов: {documents}; закройте их, обход работает только на своей временной детали"));
         return 3;
     }
-    let host = Host::new(options.host, options.seq_start);
+    let host = match &options.reference {
+        Some(dir) => Host::local(dir),
+        None => Host::new(options.host, options.seq_start),
+    };
     let registry_before = settings();
     let mut sweep = Sweep {
         app: app.clone(),

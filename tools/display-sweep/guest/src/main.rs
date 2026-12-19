@@ -10,6 +10,8 @@
 //!                [--tlb PATH] [--host] [--use-open-document]
 //!                [--skip FILE] [--wait-com SECONDS] [--seq-start N]   (continuing a run)
 //!                [--command-seconds S] [--drop-context NAME]
+//!   sw-sweep.exe --reference [--limit N] [--contexts …]   on an ordinary Windows computer: a
+//!                reference run, pictures by PrintWindow, one folder and one zip beside the exe
 //!   sw-sweep.exe --inspect-pid PID [--host]     windows of one process, no COM
 //!   sw-sweep.exe --selftest-com                 IDispatch plumbing against Scripting.Dictionary
 
@@ -89,7 +91,9 @@ fn main() {
         wait_com: 0,
         seq_start: 0,
         command_seconds: 45,
+        reference: None,
     };
+    let mut reference = false;
     let mut dropped: Vec<String> = Vec::new();
     let mut inspect_pid = None;
     while let Some(arg) = args.next() {
@@ -118,6 +122,7 @@ fn main() {
             "--wait-com" => options.wait_com = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--command-seconds" => options.command_seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(45).max(10),
             "--drop-context" => dropped.push(args.next().unwrap_or_default()),
+            "--reference" => reference = true,
             "--seq-start" => options.seq_start = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),
             "--selftest-com" => std::process::exit(selftest()),
@@ -138,11 +143,84 @@ fn main() {
             });
         }
     }
+    if reference {
+        std::process::exit(reference_run(options));
+    }
     let code = match inspect_pid {
         Some(pid) => sweep::inspect(pid, options.host),
         None => sweep::run(options),
     };
     std::process::exit(code);
+}
+
+/// Ctrl+C: the first one asks the walk to stop after the current command (settings are restored
+/// and the folder is packed), a second one ends the program at once.
+#[cfg(windows)]
+unsafe extern "system" fn on_ctrl(_kind: u32) -> windows::core::BOOL {
+    use std::sync::atomic::Ordering;
+    if sweep::STOP.swap(true, Ordering::SeqCst) {
+        return false.into();
+    }
+    eprintln!("\nОстанавливаю после текущей команды: верну настройки и упакую то, что есть…");
+    true.into()
+}
+
+/// Reference mode on an ordinary Windows computer with SOLIDWORKS: the same walk, pictures of
+/// each opened window (PrintWindow, only that window), everything in one folder next to this
+/// program and one zip of it. Nothing goes to the network, nothing is installed.
+#[cfg(windows)]
+fn reference_run(mut options: sweep::Options) -> i32 {
+    use windows::Win32::System::Console::SetConsoleCtrlHandler;
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let t = unsafe { GetLocalTime() };
+    let stamp = format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let base = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| ".".into());
+    let dir = base.join(format!("sw-reference-{stamp}"));
+    if let Err(e) = std::fs::create_dir_all(dir.join("windows")) {
+        eprintln!("Не удалось создать папку {}: {e}", dir.display());
+        return 2;
+    }
+    match std::fs::File::create(dir.join("events.jsonl")) {
+        Ok(file) => {
+            let _ = sweep::EVENTS.set(std::sync::Mutex::new(file));
+        }
+        Err(e) => {
+            eprintln!("{}: {e}", dir.display());
+            return 2;
+        }
+    }
+    unsafe {
+        let _ = SetConsoleCtrlHandler(Some(on_ctrl), true);
+    }
+    let folder = dir.to_string_lossy().into_owned();
+    options.reference = Some(folder.clone());
+    options.out_dir = folder.clone();
+    options.host = false;
+    options.views = false;
+    eprintln!("Эталон SOLIDWORKS: обхожу команды через COM. Ничего не сохраняется и не отправляется,");
+    eprintln!("изменённые настройки в конце возвращаются. Папка: {folder}");
+    eprintln!("Прервать: Ctrl+C (один раз, дождаться упаковки).\n");
+    let code = sweep::run(options);
+    let meta = serde_json::json!({
+        "schema": 1,
+        "tool": concat!("sw-sweep ", env!("CARGO_PKG_VERSION")),
+        "created": stamp,
+        "mode": "reference",
+        "stopped_by_user": sweep::STOP.load(std::sync::atomic::Ordering::SeqCst),
+        "exit_code": code,
+    });
+    let _ = std::fs::write(dir.join("reference.json"), serde_json::to_string_pretty(&meta).unwrap_or_default());
+    let zip = base.join(format!("sw-reference-{stamp}.zip"));
+    match sweep_core::zipstore::pack(&dir, &zip) {
+        Ok(n) => {
+            eprintln!("\nГотово: {} (файлов {n}). Этот zip и нужно отправить.", zip.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("\nНе удалось упаковать: {e}. Отправьте папку {folder} целиком.");
+            1
+        }
+    }
 }
 
 #[cfg(not(windows))]

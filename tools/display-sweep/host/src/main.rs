@@ -6,6 +6,7 @@
 //!                       [--hang-seconds S] [--launcher-app APP] [--restart-command SH] [--no-restart]
 //!                       [--resume RUN_DIR] [--no-shots] [--shots-max-mb MB] [-- GUEST ARGS...]
 //!   display-sweep analyze --run DIR [--baseline report.json]
+//!   display-sweep reference --zip sw-reference-….zip --run DIR   compare with a Windows reference
 //!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
 //!   display-sweep compare --reference BMP --screen PNG --out DIR
 //!
@@ -14,6 +15,7 @@
 mod analyze;
 mod checks;
 mod night;
+mod reference;
 mod shots;
 mod stubs;
 
@@ -215,12 +217,20 @@ fn compare(mut args: Args) -> Result<i32, String> {
 
 fn run(mut all: Vec<OsString>) -> Result<i32, String> {
     if all.is_empty() {
-        return Err("display-sweep night|analyze|stubs|compare …  (подробности в tools/display-sweep/README_RU.md)".into());
+        return Err("display-sweep night|analyze|reference|stubs|compare …  (подробности в tools/display-sweep/README_RU.md)".into());
     }
     let action = all.remove(0);
-    let args = Args(all);
+    let mut args = Args(all);
     match action.to_str() {
         Some("night") => night(args),
+        Some("reference") => {
+            let zip = args.need("--zip")?;
+            let run = args.need("--run")?;
+            args.done()?;
+            let summary = reference::import(&zip, &run)?;
+            println!("{}", summary.display());
+            Ok(0)
+        }
         Some("analyze") => analyze_again(args),
         Some("stubs") => stubs_only(args),
         Some("compare") => compare(args),

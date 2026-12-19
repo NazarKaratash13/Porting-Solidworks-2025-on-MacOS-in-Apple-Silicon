@@ -7,3 +7,4 @@ pub mod protocol;
 pub mod report;
 pub mod risks;
 pub mod wine;
+pub mod zipstore;

@@ -50,6 +50,8 @@ pub struct Options {
     pub seq_start: u32,
     /// Seconds a command may take before it counts as not returning (after its windows closed).
     pub command_seconds: u64,
+    /// Reference mode on a Windows computer: the folder that gets events, window pictures and the zip.
+    pub reference: Option<String>,
 }
 
 /// The skip file: one "context<TAB>command" per line.
@@ -73,7 +75,7 @@ mod tests {
     use super::*;
 
     fn options() -> Options {
-        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45 }
+        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None }
     }
 
     #[test]
