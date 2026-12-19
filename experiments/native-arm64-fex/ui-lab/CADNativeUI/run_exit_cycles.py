@@ -26,6 +26,7 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 HELPER_POPEN = 'cwd=prefix / "drive_c", stdout=sp.DEVNULL, stderr=sp.DEVNULL)'
+RELEASE_QA_REFS = False
 MARKS = ("COMMAND_PRE", "DestroyNotify", "UNADVISE_END", "RELEASE_END")
 
 
@@ -75,19 +76,28 @@ def main():
     parser.add_argument("--no-native-menu", action="store_true",
                         help="Diagnosis: SOLIDWORKS without the WineMac native menu (the bridge still runs)")
     parser.add_argument("--no-bridge", action="store_true",
-                        help="Diagnosis: no CADNativeUI bridge at all (implies --no-native-menu)")
+                        help="Diagnosis: the launcher publishes its session but starts no CADNativeUI bridge "
+                             "(implies --no-native-menu; no closed-window watchdog either)")
+    parser.add_argument("--release-qa-refs", action="store_true",
+                        help="Diagnosis: the QA COM client lets go of every SOLIDWORKS reference (disconnect) "
+                             "after CloseDoc and before the frame is closed")
+    parser.add_argument("--no-realview", action="store_true",
+                        help="Diagnosis: the bridge does not turn RealView on for the documents")
     parser.add_argument("--cancel-every", type=int, default=4, help="0: no cancelled quits")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     sys.argv = [sys.argv[0]]
     helper = runpy.run_path(str(HERE / "run_pm_api_trace.py"))
-    state = {"log": None, "no_native_menu": args.no_native_menu or args.no_bridge, "no_bridge": args.no_bridge}
+    global RELEASE_QA_REFS
+    RELEASE_QA_REFS = args.release_qa_refs
+    state = {"log": None, "no_native_menu": args.no_native_menu or args.no_bridge, "no_bridge": args.no_bridge,
+             "no_realview": args.no_realview}
     original_build = helper["build_launcher"]
 
     def build_launcher(engine, temp, graphics, trace, wine_debug=helper["TRACE"]):
         command = original_build(engine, temp, graphics, trace, wine_debug)
-        if state["log"] or state["no_native_menu"]:
+        if state["log"] or state["no_native_menu"] or state["no_realview"]:
             path = Path(command[2])
             text = path.read_text()
             helper["check"](text.count(HELPER_POPEN) == 1, "The launcher no longer starts the bridge as expected")
@@ -100,9 +110,15 @@ def main():
                 menu = 'CADNATIVEUI_MAC_COMMIT="1")'
                 helper["check"](text.count(menu) == 1, "The launcher no longer turns the native menu on as expected")
                 text = text.replace(menu, menu + "\n                    process_env.pop('CADNATIVEUI_NATIVE_MENU', None)")
+            if state.get("no_realview"):
+                realview = 'process_env["CADNATIVEUI_REALVIEW"] = "1"'
+                helper["check"](text.count(realview) == 1, "The launcher no longer turns RealView on as expected")
+                text = text.replace(realview, "pass")
             if state.get("no_bridge"):
-                anchor = "                process_env = env.copy()"
-                text = text.replace(anchor, anchor + "\n                bridge = None")
+                start = 'helper = sp.Popen([wine, fr"C:\\{bridge_dir.name}\\{bridge.name}"]'
+                begin = text.index(start)
+                end = text.index(HELPER_POPEN, begin) + len(HELPER_POPEN)
+                text = text[:begin] + "helper = None" + text[end:]
             path.write_text(text)
         return command
 
@@ -155,6 +171,9 @@ def close(bridge, model, out, work, mark, host_pid, wine, env):
     app = bridge.application
     app.call("CloseDoc", model.call("GetTitle", timeout=10), timeout=12)
     mark("document-closed-by-cycle")
+    if RELEASE_QA_REFS:
+        bridge.request("disconnect", 30)  # window requests below need no COM
+        mark("qa-refs-released")
     state = bridge.request("windows", 10, children=False)
     bridge.request("window_command", 10, hwnd=state["frame"], action="close")
     mark("frame-closed")
