@@ -31,6 +31,12 @@ pub enum Event {
     /// Something the guest itself saw: a hang, a crash, a setting that changed, a setup error.
     Problem { kind: String, severity: String, subject: String, detail: String },
     Done { ran: usize, skipped: usize, opened_ui: usize, unavailable: usize, seconds: f64 },
+    /// The guest is about to run this command: if SOLIDWORKS dies or hangs before the matching
+    /// `Command`, the host knows which command it was.
+    Begin { context: String, name: String, id: i32 },
+    /// Written by the host: SOLIDWORKS was restarted after a crash or a hang, and the walk goes on
+    /// after `command`.
+    Restart { number: u32, reason: String, command: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +143,64 @@ pub fn parse_line(line: &str) -> Option<Event> {
     serde_json::from_str(line.trim()).ok()
 }
 
+/// What a run folder already holds, for continuing it after a crash, a hang or an interruption.
+#[derive(Debug, Default, PartialEq)]
+pub struct Progress {
+    /// (context, command name) of every command with a recorded result.
+    pub done: std::collections::BTreeSet<(String, String)>,
+    /// A command that began and has no result: SOLIDWORKS died or hung on it.
+    pub in_flight: Option<(String, String, i32)>,
+    /// The highest capture or view number used so far.
+    pub last_seq: u32,
+    pub views: bool,
+    pub restarts: u32,
+    /// The last guest run reached its end (`Done`) without a crash, hang or stuck dialog.
+    pub finished: bool,
+    /// The last guest run saw a crash, a hang or a stuck dialog.
+    pub fatal: bool,
+}
+
+/// Problem kinds after which the guest stops and SOLIDWORKS is restarted.
+pub const FATAL: &[&str] = &["CRASH", "COMMAND_HUNG", "DIALOG_STUCK"];
+
+pub fn progress<'a>(events: impl IntoIterator<Item = &'a Event>) -> Progress {
+    let mut p = Progress::default();
+    for event in events {
+        match event {
+            Event::Hello { .. } => {
+                p.finished = false;
+                p.fatal = false;
+            }
+            Event::Begin { context, name, id } => p.in_flight = Some((context.clone(), name.clone(), *id)),
+            Event::Command(c) => {
+                if c.context != "plan" && c.context != "inspect" {
+                    p.done.insert((c.context.clone(), c.name.clone()));
+                }
+                if p.in_flight.as_ref().is_some_and(|(x, n, _)| *x == c.context && *n == c.name) {
+                    p.in_flight = None;
+                }
+                for w in &c.windows {
+                    p.last_seq = p.last_seq.max(w.capture.unwrap_or(0));
+                }
+            }
+            Event::Capture { seq, .. } => p.last_seq = p.last_seq.max(*seq),
+            Event::View(v) => {
+                p.views = true;
+                p.last_seq = p.last_seq.max(v.seq);
+            }
+            Event::Problem { kind, .. } if FATAL.contains(&kind.as_str()) => p.fatal = true,
+            Event::Problem { .. } => {}
+            Event::Done { .. } => p.finished = !p.fatal,
+            Event::Restart { number, .. } => {
+                p.restarts = p.restarts.max(*number);
+                p.finished = false;
+                p.in_flight = None;
+            }
+        }
+    }
+    p
+}
+
 pub fn ack(seq: u32, ok: bool) -> String {
     format!("ack {seq} {}\n", if ok { "ok" } else { "fail" })
 }
@@ -156,5 +220,42 @@ mod tests {
         }
         assert!(parse_line("garbage").is_none());
         assert_eq!(ack(3, true), "ack 3 ok\n");
+    }
+
+    fn command(context: &str, name: &str, status: &str) -> Event {
+        Event::Command(CommandRecord { context: context.into(), name: name.into(), id: 1, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![] })
+    }
+
+    #[test]
+    fn progress_tells_what_is_done_and_what_was_running() {
+        let begin = |n: &str| Event::Begin { context: "part".into(), name: n.into(), id: 7 };
+        let hello = Event::Hello { version: "1".into(), pid: 1, revision: String::new(), executable: String::new(), commands_total: 3, planned: 3, allowed: 3 };
+        let events = vec![
+            hello.clone(),
+            Event::Capture { seq: 4, hwnd: 1, rect: [0, 0, 1, 1], title: String::new() },
+            begin("A"),
+            command("part", "A", "OPENED_UI"),
+            begin("B"),
+        ];
+        let p = progress(&events);
+        assert_eq!(p.in_flight, Some(("part".into(), "B".into(), 7)));
+        assert!(p.done.contains(&("part".into(), "A".into())) && p.done.len() == 1);
+        assert_eq!(p.last_seq, 4);
+        assert!(!p.finished);
+        // The guest saw the crash itself, then ended its run.
+        let mut more = events.clone();
+        more.extend([
+            command("part", "B", "LOST"),
+            Event::Problem { kind: "CRASH".into(), severity: "critical".into(), subject: String::new(), detail: String::new() },
+            Event::Done { ran: 2, skipped: 0, opened_ui: 1, unavailable: 0, seconds: 1.0 },
+        ]);
+        let p = progress(&more);
+        assert!(p.in_flight.is_none() && p.done.len() == 2);
+        assert!(p.fatal && !p.finished);
+        more.push(Event::Restart { number: 1, reason: "CRASH".into(), command: "part / B".into() });
+        more.push(hello);
+        let p = progress(&more);
+        assert_eq!(p.restarts, 1);
+        assert!(!p.finished);
     }
 }

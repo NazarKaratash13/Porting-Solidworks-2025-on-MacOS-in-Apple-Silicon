@@ -8,6 +8,7 @@
 //!   sw-sweep.exe [--contexts none,part,sketch] [--limit N] [--only a,b] [--deny a,b]
 //!                [--allow swCommands_X] [--plan] [--no-views] [--out-dir C:\DisplaySweep\run]
 //!                [--tlb PATH] [--host] [--use-open-document]
+//!                [--skip FILE] [--wait-com SECONDS] [--seq-start N]   (continuing a run)
 //!   sw-sweep.exe --inspect-pid PID [--host]     windows of one process, no COM
 //!   sw-sweep.exe --selftest-com                 IDispatch plumbing against Scripting.Dictionary
 
@@ -83,6 +84,9 @@ fn main() {
         tlb: None,
         host: false,
         use_open_document: false,
+        skip: Default::default(),
+        wait_com: 0,
+        seq_start: 0,
     };
     let mut inspect_pid = None;
     while let Some(arg) = args.next() {
@@ -98,6 +102,18 @@ fn main() {
             "--tlb" => options.tlb = args.next(),
             "--host" => options.host = true,
             "--use-open-document" => options.use_open_document = true,
+            "--skip" => {
+                let path = args.next().unwrap_or_default();
+                match std::fs::read(&path) {
+                    Ok(bytes) => options.skip = policy::parse_skip(&String::from_utf8_lossy(&bytes)),
+                    Err(e) => {
+                        eprintln!("sw-sweep: {path}: {e}");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--wait-com" => options.wait_com = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--seq-start" => options.seq_start = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),
             "--selftest-com" => std::process::exit(selftest()),
             other => {

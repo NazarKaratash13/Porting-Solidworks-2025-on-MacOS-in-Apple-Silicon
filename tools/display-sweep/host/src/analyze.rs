@@ -428,6 +428,7 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
     let mut findings = Vec::new();
     let mut saw_commands = false;
     let mut saw_views = false;
+    let mut restarts: Vec<String> = Vec::new();
     for event in &run.events {
         match event {
             Event::Hello { revision, planned: p, allowed: a, .. } => {
@@ -453,7 +454,8 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
                 findings.push(Finding::new("ui", kind, severity(s), subject.clone(), detail.clone(), "guest"));
             }
             Event::Done { skipped: s, .. } => skipped = *s,
-            Event::Capture { .. } => {}
+            Event::Restart { number, reason, command } => restarts.push(format!("{number}: {reason} на «{command}»")),
+            Event::Capture { .. } | Event::Begin { .. } => {}
         }
     }
     if saw_commands {
@@ -463,6 +465,9 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
                                "разрешено политикой": allowed, "запрещено политикой": skipped,
                                "открыли окно": opened, "недоступны в этом состоянии": unavailable}),
         );
+    }
+    if !restarts.is_empty() {
+        report.coverage.insert("restarts".into(), serde_json::json!({"перезапусков SOLIDWORKS": restarts.len(), "после": restarts}));
     }
     if saw_views {
         report.coverage.insert("view".into(), serde_json::json!({"сравнено видов": compared.0, "совпало": compared.1}));

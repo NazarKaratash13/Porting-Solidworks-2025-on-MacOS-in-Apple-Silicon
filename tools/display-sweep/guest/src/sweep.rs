@@ -43,7 +43,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(enabled: bool) -> Host {
+    pub fn new(enabled: bool, seq_start: u32) -> Host {
         let lines = enabled.then(|| {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
@@ -56,7 +56,7 @@ impl Host {
             });
             rx
         });
-        Host { enabled, lines, seq: 0 }
+        Host { enabled, lines, seq: seq_start }
     }
 
     pub fn capture(&mut self, hwnd: u64, rect: Rect, title: &str) -> Option<u32> {
@@ -288,6 +288,8 @@ pub struct Sweep {
     view_count: u32,
     stuck_in_a_row: u32,
     totals: BTreeMap<&'static str, usize>,
+    /// SOLIDWORKS died, hangs or holds a dialog that will not close: no more COM calls into it.
+    fatal: bool,
 }
 
 enum Next {
@@ -365,6 +367,7 @@ impl Sweep {
 
     fn one(&mut self, context: &str, name: &str, id: i32, frame: Option<u64>, view: Option<Rect>) -> Next {
         let started = Instant::now();
+        emit(&Event::Begin { context: context.into(), name: name.into(), id });
         let chrome_before = frame.map(win::frame_parts);
         let before = win::visible(self.pid);
         let worker = run_command(id);
@@ -425,10 +428,12 @@ impl Sweep {
             lost: gone,
         }));
         if lost {
+            self.fatal = true;
             problem("CRASH", "critical", format!("{context} / {name}"), "SOLIDWORKS завершился во время команды");
             return Next::Stop;
         }
         if status == "TIMEOUT" {
+            self.fatal = true;
             let hung = frame.is_some_and(|f| unsafe { IsHungAppWindow(win::hwnd(f)) }.as_bool());
             problem(
                 "COMMAND_HUNG",
@@ -440,6 +445,7 @@ impl Sweep {
         }
         self.stuck_in_a_row = if stuck { self.stuck_in_a_row + 1 } else { 0 };
         if self.stuck_in_a_row >= 3 {
+            self.fatal = true;
             problem("DIALOG_STUCK", "high", format!("{context} / {name}"), "три окна подряд не закрылись по Cancel, Close и Escape; обход остановлен");
             return Next::Stop;
         }
@@ -539,6 +545,9 @@ impl Sweep {
         let list: Vec<(String, i32)> = self.commands.iter().filter(|(n, _)| allowed(n, &self.options)).cloned().collect();
         let limit = if self.options.limit == 0 { list.len() } else { self.options.limit };
         for (name, id) in list.into_iter().take(limit) {
+            if self.options.skip.contains(&(context.to_string(), name.clone())) {
+                continue;
+            }
             if let Next::Stop = self.one(context, &name, id, frame, view) {
                 return Next::Stop;
             }
@@ -565,7 +574,14 @@ pub fn run(options: Options) -> i32 {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    let app = match com::active("SldWorks.Application") {
+    let deadline = Instant::now() + Duration::from_secs(options.wait_com);
+    let found = loop {
+        match com::active("SldWorks.Application") {
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_secs(5)),
+            other => break other,
+        }
+    };
+    let app = match found {
         Ok(app) => app,
         Err(e) => {
             problem("SETUP", "critical", "SOLIDWORKS", format!("SOLIDWORKS не запущен в этом префиксе: {e}"));
@@ -614,7 +630,7 @@ pub fn run(options: Options) -> i32 {
         problem("SETUP", "critical", "открытые документы", format!("открыто документов: {documents}; закройте их, обход работает только на своей временной детали"));
         return 3;
     }
-    let host = Host::new(options.host);
+    let host = Host::new(options.host, options.seq_start);
     let registry_before = settings();
     let mut sweep = Sweep {
         app: app.clone(),
@@ -626,6 +642,7 @@ pub fn run(options: Options) -> i32 {
         view_count: 0,
         stuck_in_a_row: 0,
         totals: BTreeMap::new(),
+        fatal: false,
     };
     let frame = frame_of(pid);
     let chrome_at_start = frame.map(win::frame_parts);
@@ -665,13 +682,17 @@ pub fn run(options: Options) -> i32 {
             match start_sketch(&model, false) {
                 Ok(()) => {
                     go = matches!(sweep.walk("sketch", frame, view), Next::Go);
-                    let _ = end_sketch(&model);
+                    if !sweep.fatal {
+                        let _ = end_sketch(&model);
+                    }
                 }
                 Err(e) => problem("SETUP", "medium", "эскиз", e),
             }
         }
     }
-    if let (Some(part), true) = (scratch, opened_by_us) {
+    // After a crash, a hang or a stuck dialog a COM call can block for ever: leave the rest to
+    // the host, which restarts SOLIDWORKS. The settings below are read from the registry, not COM.
+    if let (Some(part), true, false) = (scratch, opened_by_us, sweep.fatal) {
         if !(sweep.process.as_ref().is_some_and(|p| p.exited())) {
             let _ = app.call("QuitDoc", &[Arg::S(&part.title)]);
             // SOLIDWORKS has been seen to quit (exit code 253) right after a document closes.
@@ -681,7 +702,7 @@ pub fn run(options: Options) -> i32 {
             }
         }
     }
-    if let (Some(f), Some(start)) = (frame, chrome_at_start.as_ref()) {
+    if let (Some(f), Some(start), false) = (frame, chrome_at_start.as_ref(), sweep.fatal) {
         if !sweep.process.as_ref().is_some_and(|p| p.exited()) {
             std::thread::sleep(Duration::from_millis(1500));
             let gone = win::lost_parts(start, &win::frame_parts(f));
@@ -730,7 +751,7 @@ pub fn run(options: Options) -> i32 {
 
 /// Inspect every visible window of one process, without COM: for tests and for a quick look.
 pub fn inspect(pid: u32, host: bool) -> i32 {
-    let mut host = Host::new(host);
+    let mut host = Host::new(host, 0);
     let after = win::visible(pid);
     let groups = win::new_groups(&BTreeSet::new(), &after);
     let mut windows = Vec::new();

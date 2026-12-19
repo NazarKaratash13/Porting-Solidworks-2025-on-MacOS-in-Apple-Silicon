@@ -2,7 +2,9 @@
 //!
 //!   display-sweep night [--quick] [--use-open-document] [--config FILE] [--out DIR] [--guest sw-sweep.exe]
 //!                       [--replay-host PATH] [--host-pid PID] [--wine-src DIR] [--risks FILE]
-//!                       [--baseline report.json] [--no-stubs] [--max-hours H] [-- GUEST ARGS...]
+//!                       [--baseline report.json] [--no-stubs] [--max-hours H] [--max-restarts N]
+//!                       [--hang-seconds S] [--launcher-app APP] [--restart-command SH] [--no-restart]
+//!                       [--resume RUN_DIR] [-- GUEST ARGS...]
 //!   display-sweep analyze --run DIR [--baseline report.json]
 //!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
 //!   display-sweep compare --reference BMP --screen PNG --out DIR
@@ -73,7 +75,7 @@ impl Args {
     }
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -93,6 +95,7 @@ fn replay_host(out: &Path) -> Result<PathBuf, String> {
 }
 
 fn night(mut args: Args) -> Result<i32, String> {
+    let explicit = args.0.iter().any(|a| a == "--");
     let guest_args = match args.0.iter().position(|a| a == "--") {
         Some(at) => args.0.split_off(at).into_iter().skip(1).collect(),
         None => Vec::new(),
@@ -116,6 +119,7 @@ fn night(mut args: Args) -> Result<i32, String> {
     if open_document {
         guest_args.push("--use-open-document".into());
     }
+    let no_restart = args.flag("--no-restart");
     let options = night::Options {
         config,
         out: out.clone(),
@@ -128,10 +132,20 @@ fn night(mut args: Args) -> Result<i32, String> {
         register,
         baseline: args.path("--baseline"),
         max_hours: args.number("--max-hours").unwrap_or(if quick { 0.25 } else { 6.0 }),
+        guest_args_given: explicit || quick || open_document,
+        resume: args.path("--resume"),
+        max_restarts: if no_restart { 0 } else { args.number("--max-restarts").unwrap_or(10) },
+        hang_seconds: args.number("--hang-seconds").unwrap_or(180),
+        launcher_app: args.path("--launcher-app"),
+        restart_command: args.take("--restart-command"),
     };
     args.done()?;
     let (dir, failed) = night::run(options)?;
     println!("{}", dir.join("SUMMARY.md").display());
+    if !night::completed(&dir) {
+        println!("Прогон не дошёл до конца. Продолжить с того же места:");
+        println!("  {} night --resume '{}'", std::env::args_os().next().map(|a| a.to_string_lossy().into_owned()).unwrap_or_else(|| "display-sweep".into()), dir.display());
+    }
     Ok(if failed { 1 } else { 0 })
 }
 

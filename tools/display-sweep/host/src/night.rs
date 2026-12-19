@@ -5,9 +5,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use sweep_core::protocol::{self, Event, Rect};
@@ -85,6 +84,14 @@ pub struct Options {
     pub register: Option<PathBuf>,
     pub baseline: Option<PathBuf>,
     pub max_hours: f64,
+    /// `--` guest arguments, --quick or --use-open-document were given (else --resume reuses the saved ones).
+    pub guest_args_given: bool,
+    pub resume: Option<PathBuf>,
+    pub max_restarts: u32,
+    /// Seconds without a word from the guest before SOLIDWORKS counts as hung.
+    pub hang_seconds: u64,
+    pub launcher_app: Option<PathBuf>,
+    pub restart_command: Option<std::ffi::OsString>,
 }
 
 fn now() -> String {
@@ -210,23 +217,174 @@ fn previous_report(out: &Path, current: &Path) -> Option<PathBuf> {
     runs.pop().map(|p| p.join("report.json"))
 }
 
-pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
-    let config: LauncherConfig = serde_json::from_str(
-        &fs::read_to_string(&options.config).map_err(|e| format!("{}: {e}", options.config.display()))?,
-    )
-    .map_err(|e| format!("{}: {e}", options.config.display()))?;
-    let contents = config.runtime_app.join("Contents");
-    let (wine, server) = (contents.join("MacOS/wine"), contents.join("MacOS/wineserver"));
-    if !wine.is_file() {
-        return Err(format!("нет {}", wine.display()));
+/// Every process of this Mac: pid and the full command line (`ps -axww`).
+fn processes() -> Vec<(u32, String)> {
+    Command::new("/bin/ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output()
+        .ok()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| {
+                    let l = l.trim_start();
+                    let (pid, rest) = l.split_once(' ')?;
+                    Some((pid.parse().ok()?, rest.trim().to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+const ENGINE: &str = "/Contents/Resources/engine/launch.py";
+
+/// The launcher app that started the running session: launch.py runs from inside its bundle as
+/// `python -E -s -B <app>/Contents/Resources/engine/launch.py --config …` (Engine.swift).
+pub fn launcher_from_command(line: &str) -> Option<PathBuf> {
+    let end = line.find(ENGINE)?;
+    let head = &line[..end];
+    let start = head.rfind(" -B ").map(|i| i + 4).or_else(|| head.find('/'))?;
+    let app = &head[start..];
+    app.ends_with(".app").then(|| PathBuf::from(app))
+}
+
+fn signal(pids: &[u32], name: &str) {
+    if !pids.is_empty() {
+        let _ = Command::new("/bin/kill").arg(format!("-{name}")).args(pids.iter().map(u32::to_string)).status();
     }
+}
+
+/// How SOLIDWORKS is started again after a crash or a hang: the way the launcher starts it
+/// (`open -a "<app>" --args --launch`, main.swift), or a command of the user's.
+struct Restarter {
+    app: Option<PathBuf>,
+    command: Option<std::ffi::OsString>,
+    wine_server: PathBuf,
+    prefix: PathBuf,
+}
+
+impl Restarter {
+    fn able(&self) -> bool {
+        self.app.is_some() || self.command.is_some()
+    }
+
+    fn describe(&self) -> String {
+        match (&self.command, &self.app) {
+            (Some(c), _) => format!("команда {}", c.to_string_lossy()),
+            (None, Some(app)) => format!("open -a \"{}\" --args --launch", app.display()),
+            (None, None) => "нечем".into(),
+        }
+    }
+
+    fn engine_pids(&self) -> Vec<u32> {
+        processes().into_iter().filter(|(_, c)| c.contains(ENGINE)).map(|(p, _)| p).collect()
+    }
+
+    /// Stop every Wine process of the prefix: a hung SOLIDWORKS, a crash dialog, the guest.
+    fn stop_wine(&self) {
+        let _ = Command::new(&self.wine_server).arg("-k").env("WINEPREFIX", &self.prefix).env_remove("WINESERVER").status();
+        for _ in 0..30 {
+            if !sldworks_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        // launch.py ends with SOLIDWORKS; one that hangs on would keep the launcher "busy".
+        for _ in 0..20 {
+            if self.engine_pids().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        signal(&self.engine_pids(), "TERM");
+    }
+
+    fn start(&self) -> Result<(), String> {
+        if let Some(command) = &self.command {
+            let status = Command::new("/bin/sh").arg("-c").arg(command).status().map_err(|e| e.to_string())?;
+            return if status.success() { Ok(()) } else { Err(format!("команда перезапуска завершилась с кодом {:?}", status.code())) };
+        }
+        let app = self.app.as_ref().ok_or("неизвестно, как запускать SOLIDWORKS")?;
+        // A running launcher ignores new arguments, so it is closed first. It holds no unsaved
+        // work: SOLIDWORKS itself is already stopped.
+        let inside = format!("{}/Contents/MacOS/", app.display());
+        let launcher = || processes().into_iter().filter(|(_, c)| c.starts_with(&inside)).map(|(p, _)| p).collect::<Vec<_>>();
+        signal(&launcher(), "TERM");
+        for _ in 0..10 {
+            if launcher().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        signal(&launcher(), "KILL");
+        let status = Command::new("/usr/bin/open").arg("-a").arg(app).args(["--args", "--launch"]).status().map_err(|e| e.to_string())?;
+        if status.success() { Ok(()) } else { Err(format!("open -a завершился с кодом {:?}", status.code())) }
+    }
+}
+
+fn sldworks_running() -> bool {
+    Command::new("/usr/bin/pgrep").args(["-i", "-f", "sldworks\\.exe"]).output().is_ok_and(|o| !o.stdout.is_empty())
+}
+
+/// Wait until SOLIDWORKS shows its main window, then a little longer for it to finish starting.
+fn wait_for_solidworks(screens: &mut Screens, deadline: Instant) -> bool {
+    let give_up = (Instant::now() + Duration::from_secs(600)).min(deadline);
+    while Instant::now() < give_up {
+        screens.pid = None;
+        if let Some(pid) = screens.pid() {
+            let big = screens.inventory(pid).iter().any(|w| w.on_screen && w.bounds[2] - w.bounds[0] >= 600.0 && w.bounds[3] - w.bounds[1] >= 400.0);
+            if big {
+                std::thread::sleep(Duration::from_secs(20));
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    false
+}
+
+fn read_events(dir: &Path) -> Vec<Event> {
+    fs::read_to_string(dir.join("events.jsonl")).map(|t| t.lines().filter_map(protocol::parse_line).collect()).unwrap_or_default()
+}
+
+/// The run reached the end of its plan (the last guest run ended with Done and no crash).
+pub fn completed(dir: &Path) -> bool {
+    protocol::progress(&read_events(dir)).finished
+}
+
+fn append(dir: &Path, event: &Event) {
+    if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(dir.join("events.jsonl")) {
+        let _ = writeln!(file, "{}", serde_json::to_string(event).unwrap_or_default());
+    }
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct Saved {
+    guest_args: Vec<String>,
+}
+
+enum Ended {
+    /// The guest ended by itself, with this exit code.
+    Exited(Option<i32>),
+    /// Nothing came from the guest for --hang-seconds: SOLIDWORKS or a COM call hangs.
+    Silent,
+    /// --max-hours ran out.
+    OutOfTime,
+}
+
+struct Env<'a> {
+    wine: &'a Path,
+    server: &'a Path,
+    prefix: &'a Path,
+    dir: &'a Path,
+}
+
+/// One start of sw-sweep.exe: from SOLIDWORKS start (or the run's start) to the end of the walk,
+/// a crash or a hang.
+fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], screens: &mut Screens, deadline: Instant, executable: &mut Option<String>) -> Result<Ended, String> {
     let stamp = now();
-    let dir = options.out.join(&stamp);
-    fs::create_dir_all(dir.join("captures")).map_err(|e| e.to_string())?;
-    fs::create_dir_all(dir.join("views")).map_err(|e| e.to_string())?;
-    // The guest and its pictures live in a folder of their own inside the prefix, removed afterwards.
     let windows_dir = format!("C:\\DisplaySweep\\{stamp}");
-    let guest_dir = unix_path(&config.prefix, &windows_dir).ok_or("bad prefix path")?;
+    let guest_dir = unix_path(env.prefix, &windows_dir).ok_or("bad prefix path")?;
     fs::create_dir_all(&guest_dir).map_err(|e| e.to_string())?;
     fs::copy(&options.guest, guest_dir.join("sw-sweep.exe")).map_err(|e| format!("{}: {e}", options.guest.display()))?;
     // Runtime DLLs the toolchain may have left beside the exe (libunwind.dll of LLVM-MinGW).
@@ -237,76 +395,262 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             }
         }
     }
+    let done = protocol::progress(&read_events(env.dir));
+    let skip: String = done.done.iter().map(|(c, n)| format!("{c}\t{n}\n")).collect();
+    fs::write(guest_dir.join("skip.txt"), skip).map_err(|e| e.to_string())?;
+    let mut extra: Vec<String> = vec!["--skip".into(), format!("{windows_dir}\\skip.txt"), "--seq-start".into(), done.last_seq.to_string()];
+    if done.views {
+        extra.push("--no-views".into());
+    }
+    // After a restart SOLIDWORKS may need a while before it answers through COM.
+    extra.extend(["--wait-com".into(), if done.restarts > 0 { "300".into() } else { "30".into() }]);
+    let stderr = fs::OpenOptions::new().create(true).append(true).open(env.dir.join("guest-stderr.log")).map_err(|e| e.to_string())?;
+    let mut child = Command::new(env.wine)
+        .arg(format!("{windows_dir}\\sw-sweep.exe"))
+        .args(["--host", "--out-dir", &windows_dir])
+        .args(guest_args)
+        .args(&extra)
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(k, _)| {
+            let k = k.to_string_lossy();
+            !["WINE", "FEX", "DYLD_", "METALSHARP", "CX_"].iter().any(|p| k.starts_with(p))
+        }))
+        .env("WINEPREFIX", env.prefix)
+        .env("WINESERVER", env.server)
+        .env("WINEDEBUG", "-all")
+        .current_dir(env.prefix.join("drive_c"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(stderr))
+        .spawn()
+        .map_err(|e| format!("{}: {e}", env.wine.display()))?;
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdout.lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut events = fs::OpenOptions::new().create(true).append(true).open(env.dir.join("events.jsonl")).map_err(|e| e.to_string())?;
+    let silence = Duration::from_secs(options.hang_seconds.max(30));
+    let ended = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break Ended::OutOfTime;
+        }
+        let line = match rx.recv_timeout(silence.min(left)) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => break Ended::OutOfTime,
+            Err(mpsc::RecvTimeoutError::Timeout) => break Ended::Silent,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break Ended::Exited(None),
+        };
+        let _ = writeln!(events, "{line}");
+        match protocol::parse_line(&line) {
+            Some(Event::Capture { seq, rect, .. }) => {
+                let meta = screens.capture(seq, rect);
+                let ok = meta.status == "ok";
+                let _ = fs::write(env.dir.join(format!("captures/{seq:04}.json")), serde_json::to_string_pretty(&meta).unwrap());
+                let _ = stdin.write_all(protocol::ack(seq, ok).as_bytes());
+                let _ = stdin.flush();
+            }
+            Some(Event::Hello { executable: exe, .. }) => *executable = Some(exe),
+            Some(Event::View(view)) => {
+                if let (Some(source), Some(name)) = (unix_path(env.prefix, &view.bmp), view.bmp.rsplit('\\').next()) {
+                    let _ = fs::copy(source, env.dir.join("views").join(name));
+                }
+            }
+            _ => {}
+        }
+    };
+    drop(events);
+    drop(stdin);
+    let ended = match ended {
+        Ended::Exited(_) => {
+            let code = child.wait().ok().and_then(|s| s.code());
+            Ended::Exited(code)
+        }
+        other => {
+            let _ = child.kill();
+            let _ = child.wait();
+            other
+        }
+    };
+    let _ = fs::remove_dir_all(&guest_dir);
+    Ok(ended)
+}
+
+pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
+    let config: LauncherConfig = serde_json::from_str(
+        &fs::read_to_string(&options.config).map_err(|e| format!("{}: {e}", options.config.display()))?,
+    )
+    .map_err(|e| format!("{}: {e}", options.config.display()))?;
+    let contents = config.runtime_app.join("Contents");
+    let (wine, server) = (contents.join("MacOS/wine"), contents.join("MacOS/wineserver"));
+    if !wine.is_file() {
+        return Err(format!("нет {}", wine.display()));
+    }
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs_f64(options.max_hours.max(0.05) * 3600.0);
+    let (dir, created) = match &options.resume {
+        Some(dir) => {
+            if !dir.join("events.jsonl").is_file() {
+                return Err(format!("{}: нет events.jsonl, это не папка прогона", dir.display()));
+            }
+            let created = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            (dir.clone(), created)
+        }
+        None => {
+            let stamp = now();
+            (options.out.join(&stamp), stamp)
+        }
+    };
+    fs::create_dir_all(dir.join("captures")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(dir.join("views")).map_err(|e| e.to_string())?;
+    // A continued run keeps the guest arguments it started with, unless new ones are given.
+    let saved_path = dir.join("night.json");
+    let guest_args: Vec<std::ffi::OsString> = match (&options.resume, options.guest_args_given) {
+        (Some(_), false) => fs::read_to_string(&saved_path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Saved>(&t).ok())
+            .map(|s| s.guest_args.into_iter().map(Into::into).collect())
+            .unwrap_or_default(),
+        _ => options.guest_args.clone(),
+    };
+    let saved = Saved { guest_args: guest_args.iter().map(|a| a.to_string_lossy().into_owned()).collect() };
+    let _ = fs::write(&saved_path, serde_json::to_string_pretty(&saved).unwrap());
 
     let replay_host = match &options.replay_host {
         Some(path) => path.clone(),
         None => return Err("нужен --replay-host (собранный ReplayHost.swift)".into()),
     };
     let mut screens = Screens { replay_host, pid: options.host_pid, dir: dir.clone(), permission: None, taken: 0, failed: Vec::new() };
-
-    let mut command = Command::new(&wine);
-    command
-        .arg(format!("{windows_dir}\\sw-sweep.exe"))
-        .args(["--host", "--out-dir", &windows_dir])
-        .args(&options.guest_args)
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(k, _)| {
-            let k = k.to_string_lossy();
-            !["WINE", "FEX", "DYLD_", "METALSHARP", "CX_"].iter().any(|p| k.starts_with(p))
-        }))
-        .env("WINEPREFIX", &config.prefix)
-        .env("WINESERVER", &server)
-        .env("WINEDEBUG", "-all")
-        .current_dir(config.prefix.join("drive_c"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::from(fs::File::create(dir.join("guest-stderr.log")).map_err(|e| e.to_string())?));
-    let mut child = command.spawn().map_err(|e| format!("{}: {e}", wine.display()))?;
-    let finished = Arc::new(AtomicBool::new(false));
-    {
-        let finished = finished.clone();
-        let pid = child.id();
-        let limit = Duration::from_secs_f64(options.max_hours.max(0.05) * 3600.0);
-        std::thread::spawn(move || {
-            std::thread::sleep(limit);
-            if !finished.load(Ordering::SeqCst) {
-                let _ = Command::new("/bin/kill").arg(pid.to_string()).status();
-            }
-        });
-    }
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut events = fs::File::create(dir.join("events.jsonl")).map_err(|e| e.to_string())?;
-    let mut executable = None;
-    for line in stdout.lines() {
-        let Ok(line) = line else { break };
-        let _ = writeln!(events, "{line}");
-        match protocol::parse_line(&line) {
-            Some(Event::Capture { seq, rect, .. }) => {
-                let meta = screens.capture(seq, rect);
-                let ok = meta.status == "ok";
-                let _ = fs::write(dir.join(format!("captures/{seq:04}.json")), serde_json::to_string_pretty(&meta).unwrap());
-                let _ = stdin.write_all(protocol::ack(seq, ok).as_bytes());
-                let _ = stdin.flush();
-            }
-            Some(Event::Hello { executable: exe, .. }) => executable = Some(exe),
-            Some(Event::View(view)) => {
-                if let (Some(source), Some(name)) = (unix_path(&config.prefix, &view.bmp), view.bmp.rsplit('\\').next()) {
-                    let _ = fs::copy(source, dir.join("views").join(name));
-                }
-            }
-            _ => {}
+    let app = options.launcher_app.clone().or_else(|| processes().iter().find_map(|(_, c)| launcher_from_command(c))).or_else(|| {
+        [PathBuf::from("/Applications/SOLIDWORKS 2025.app"), crate::home().join("Applications/SOLIDWORKS 2025.app")]
+            .into_iter()
+            .find(|p| p.join("Contents/MacOS").is_dir())
+    });
+    let restarter = Restarter { app, command: options.restart_command.clone(), wine_server: server.clone(), prefix: config.prefix.clone() };
+    let mut notes: Vec<String> = Vec::new();
+    if !sldworks_running() && restarter.able() && options.max_restarts > 0 {
+        println!("SOLIDWORKS не запущен, запускаю: {}", restarter.describe());
+        restarter.start()?;
+        if !wait_for_solidworks(&mut screens, deadline) {
+            return Err("SOLIDWORKS не показал главное окно за 10 минут".into());
         }
     }
-    drop(stdin);
-    let status = child.wait().map_err(|e| e.to_string())?;
-    finished.store(true, Ordering::SeqCst);
-    let _ = fs::remove_dir_all(&guest_dir);
 
-    let created = stamp.clone();
+    let env = Env { wine: &wine, server: &server, prefix: &config.prefix, dir: &dir };
+    let mut executable = None;
+    let mut exit_note = None;
+    loop {
+        let before = protocol::progress(&read_events(&dir));
+        let ended = segment(&env, &options, &guest_args, &mut screens, deadline, &mut executable)?;
+        let mut after = protocol::progress(&read_events(&dir));
+        if after.finished {
+            if let Ended::Exited(Some(code)) = ended {
+                if code != 0 && code != 1 {
+                    exit_note = Some(code);
+                }
+            }
+            break;
+        }
+        // What stopped the walk, and on which command.
+        let reason = match ended {
+            Ended::OutOfTime => {
+                notes.push(format!("прогон остановлен по --max-hours ({} ч)", options.max_hours));
+                break;
+            }
+            Ended::Silent => {
+                let seconds = options.hang_seconds;
+                match after.in_flight.clone() {
+                    Some((context, name, id)) => {
+                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "TIMEOUT".into(), seconds: seconds as f64, windows: vec![], stuck: false, lost: vec![] }));
+                        append(&dir, &Event::Problem { kind: "COMMAND_HUNG".into(), severity: "high".into(), subject: format!("{context} / {name}"), detail: format!("обходчик не получал ответа {seconds} с; SOLIDWORKS перезапущен") });
+                    }
+                    None => append(&dir, &Event::Problem { kind: "COMMAND_HUNG".into(), severity: "high".into(), subject: "вне команды".into(), detail: format!("обходчик не получал ответа {seconds} с между командами (создание детали, виды или закрытие)") }),
+                }
+                "COMMAND_HUNG"
+            }
+            Ended::Exited(code) => {
+                if code == Some(3) && after.done.len() == before.done.len() {
+                    notes.push("sw-sweep.exe не начал обход (код 3): см. раздел «Подтверждено» и guest-stderr.log".into());
+                    break;
+                }
+                match after.in_flight.clone() {
+                    // The guest itself went away in the middle of a command: Wine or SOLIDWORKS died.
+                    Some((context, name, id)) => {
+                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "LOST".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![] }));
+                        append(&dir, &Event::Problem { kind: "CRASH".into(), severity: "critical".into(), subject: format!("{context} / {name}"), detail: format!("обходчик и SOLIDWORKS пропали во время команды (код выхода {})", code.map_or("нет".into(), |c| c.to_string())) });
+                        "CRASH"
+                    }
+                    None if after.fatal => "CRASH",
+                    None => {
+                        notes.push(format!("sw-sweep.exe завершился без Done (код {}); см. guest-stderr.log", code.map_or("нет".into(), |c| c.to_string())));
+                        break;
+                    }
+                }
+            }
+        };
+        after = protocol::progress(&read_events(&dir));
+        let last = read_events(&dir)
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::Problem { kind, subject, .. } if protocol::FATAL.contains(&kind.as_str()) => Some((kind.clone(), subject.clone())),
+                _ => None,
+            })
+            .unwrap_or((reason.into(), String::new()));
+        if after.done.len() == before.done.len() {
+            notes.push(format!("после перезапуска обход не продвинулся ни на одну команду ({} {}); дальше не перезапускаю", last.0, last.1));
+            break;
+        }
+        if options.max_restarts == 0 {
+            notes.push("перезапуск выключен (--no-restart)".into());
+            break;
+        }
+        if !restarter.able() {
+            notes.push("не найдено, как перезапустить SOLIDWORKS (нет лаунчера); передайте --launcher-app или --restart-command".into());
+            break;
+        }
+        if after.restarts >= options.max_restarts {
+            notes.push(format!("достигнут предел перезапусков ({})", options.max_restarts));
+            break;
+        }
+        let number = after.restarts + 1;
+        append(&dir, &Event::Restart { number, reason: last.0.clone(), command: last.1.clone() });
+        println!("[{number}/{}] {} на «{}»: перезапускаю SOLIDWORKS ({})", options.max_restarts, last.0, last.1, restarter.describe());
+        restarter.stop_wine();
+        if let Err(e) = restarter.start() {
+            notes.push(format!("перезапуск SOLIDWORKS не удался: {e}"));
+            break;
+        }
+        if !wait_for_solidworks(&mut screens, deadline) {
+            notes.push("после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into());
+            break;
+        }
+        screens.permission = None;
+    }
+
     let mut report = sweep_core::report::Report::new(created);
-    if !status.success() && status.code() != Some(1) {
-        report.not_checked.push(format!("sw-sweep.exe завершился с кодом {:?}; см. guest-stderr.log и events.jsonl", status.code()));
+    if let Some(code) = exit_note {
+        report.not_checked.push(format!("sw-sweep.exe завершился с кодом {code}; см. guest-stderr.log и events.jsonl"));
+    }
+    if !completed(&dir) {
+        let mut why = notes.clone();
+        if why.is_empty() {
+            why.push("прогон прерван".into());
+        }
+        report.warnings.push(format!(
+            "Прогон не дошёл до конца: {}. Продолжить с того же места: display-sweep night --resume \"{}\"",
+            why.join("; "),
+            dir.display()
+        ));
+    } else if !notes.is_empty() {
+        report.not_checked.extend(notes.clone());
     }
     if !screens.failed.is_empty() {
         let mut reasons = screens.failed.clone();
@@ -320,6 +664,12 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         ));
     }
     let run = crate::analyze::Run::load(&dir).map_err(|e| e.to_string())?;
+    if executable.is_none() {
+        executable = run.events.iter().rev().find_map(|e| match e {
+            Event::Hello { executable, .. } => Some(executable.clone()),
+            _ => None,
+        });
+    }
     crate::analyze::analyze(&run, &mut report, &sweep_core::imagecmp::Options::default());
     if options.stubs {
         let program = executable
@@ -375,6 +725,15 @@ mod tests {
         // Another display: same size somewhere else.
         assert_eq!(match_window([2400, 300, 2700, 500], &windows).map(|m| m.0), Some(2));
         assert_eq!(match_window([5, 5, 9, 9], &windows), None);
+    }
+
+    #[test]
+    fn the_launcher_is_found_from_the_session_command_line() {
+        let line = "/Applications/SOLIDWORKS 2025.app/Contents/Resources/python/bin/python3.11 -E -s -B /Applications/SOLIDWORKS 2025.app/Contents/Resources/engine/launch.py --config /Users/n/Library/Application Support/SOLIDWORKS ARM64/session.json --graphics fast";
+        assert_eq!(launcher_from_command(line), Some(PathBuf::from("/Applications/SOLIDWORKS 2025.app")));
+        let homebrew = "/opt/homebrew/bin/python3 -E -s -B /Users/n/Проекты/SOLIDWORKS 2025.app/Contents/Resources/engine/launch.py --config x";
+        assert_eq!(launcher_from_command(homebrew), Some(PathBuf::from("/Users/n/Проекты/SOLIDWORKS 2025.app")));
+        assert_eq!(launcher_from_command("/usr/bin/python3 other.py"), None);
     }
 
     #[test]
