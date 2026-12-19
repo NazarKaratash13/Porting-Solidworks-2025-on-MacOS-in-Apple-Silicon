@@ -132,6 +132,7 @@ pub fn run(inputs: &Inputs, report: &mut Report) -> Result<(), String> {
         "модулей при старте SLDWORKS.exe": totals.startup_modules,
         "32-битных модулей (не в процессе SOLIDWORKS, пропущены)": totals.other_architecture,
         "импортов по номеру, найденных только в .spec": totals.ordinal_by_source,
+        "«пропаж» в модулях, без которых SOLIDWORKS не запустился бы (ошибка анализа, не в списке)": totals.impossible_misses,
     });
     report.findings.extend(findings);
     if source.is_none() {

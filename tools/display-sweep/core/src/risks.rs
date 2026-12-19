@@ -154,6 +154,9 @@ pub struct Totals {
     pub other_architecture: usize,
     /// Modules SLDWORKS.exe loads at start through its import tables.
     pub startup_modules: usize,
+    /// Static imports reported missing in modules SLDWORKS.exe always loads: impossible, since
+    /// SOLIDWORKS starts; counted as analysis gaps.
+    pub impossible_misses: usize,
     /// Imports by ordinal that the built Wine DLL did not show but Wine's .spec declares.
     pub ordinal_by_source: usize,
     pub source_checked: bool,
@@ -170,6 +173,15 @@ struct Hit {
 /// Modules SLDWORKS.exe loads through its import tables (static and delayed), transitively.
 /// Add-ins and plug-ins loaded with LoadLibrary are not in it; separate programs never are.
 pub fn startup_closure(modules: &[(PathBuf, Image)]) -> BTreeSet<String> {
+    closure(modules, true)
+}
+
+/// Only static imports: these modules are certainly in the process once SLDWORKS.exe runs.
+pub fn static_closure(modules: &[(PathBuf, Image)]) -> BTreeSet<String> {
+    closure(modules, false)
+}
+
+fn closure(modules: &[(PathBuf, Image)], with_delayed: bool) -> BTreeSet<String> {
     let mut by_name: HashMap<String, Vec<&Image>> = HashMap::new();
     for (path, image) in modules {
         by_name.entry(path.file_name().unwrap().to_string_lossy().to_ascii_lowercase()).or_default().push(image);
@@ -181,7 +193,7 @@ pub fn startup_closure(modules: &[(PathBuf, Image)]) -> BTreeSet<String> {
             continue;
         }
         for image in by_name.get(&name).into_iter().flatten() {
-            for import in &image.imports {
+            for import in image.imports.iter().filter(|i| with_delayed || !i.delayed) {
                 if by_name.contains_key(&import.dll) && !seen.contains(&import.dll) {
                     queue.push(import.dll.clone());
                 }
@@ -201,6 +213,7 @@ pub fn analyze(modules: &[(PathBuf, Image)], providers: &Providers, source: Opti
     let mut totals = Totals { modules: modules.len(), source_checked: source.is_some(), ..Default::default() };
     totals.unreadable_files = providers.unreadable.len();
     let startup = startup_closure(modules);
+    let certain = static_closure(modules);
     totals.startup_modules = startup.len();
     let mut hits: BTreeMap<(String, Symbol), Hit> = BTreeMap::new();
     for (path, image) in modules {
@@ -225,6 +238,15 @@ pub fn analyze(modules: &[(PathBuf, Image)], providers: &Providers, source: Opti
             }
             if status == Status::OrdinalBySource {
                 totals.ordinal_by_source += 1;
+                continue;
+            }
+            // SOLIDWORKS starts, so a static import of a module that always loads cannot be
+            // missing: the analysis did not see what the loader sees (ARM64X exports, SxS).
+            if !import.delayed
+                && matches!(status, Status::MissingExport | Status::MissingDll)
+                && certain.contains(&importer.to_ascii_lowercase())
+            {
+                totals.impossible_misses += 1;
                 continue;
             }
             // A missing DLL is one problem, however many of its functions are imported.
@@ -419,9 +441,7 @@ mod tests {
             got,
             vec![
                 ("WINE_STUB".into(), "user32.dll!DrawCaptionTempA".into(), Severity::High),
-                ("MISSING_EXPORT".into(), "user32.dll!NoSuchExport".into(), Severity::High),
                 ("WINE_FIXME_STUB".into(), "uxtheme.dll!LayoutThing".into(), Severity::Medium),
-                ("MISSING_DLL".into(), "nothere.dll!*".into(), Severity::Medium),
                 ("MISSING_EXPORT".into(), "user32.dll!AlsoMissing".into(), Severity::Low),
             ]
         );
@@ -430,6 +450,8 @@ mod tests {
         assert_eq!(totals.unresolved_apiset, 1);
         // sldcore.dll!Gone: between SOLIDWORKS modules, counted but not listed.
         assert_eq!(totals.app_internal_unresolved, 1);
+        // NoSuchExport and nothere.dll are static imports of sldui.dll, which SLDWORKS.exe always loads.
+        assert_eq!(totals.impossible_misses, 2);
         assert_eq!(totals.modules, 6);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
