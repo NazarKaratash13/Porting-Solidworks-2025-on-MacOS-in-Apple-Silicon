@@ -1,0 +1,209 @@
+//! display-sweep: finds display bugs of the SOLIDWORKS port without Claude. See ../README_RU.md.
+//!
+//!   display-sweep night [--quick] [--config FILE] [--out DIR] [--guest sw-sweep.exe]
+//!                       [--replay-host PATH] [--host-pid PID] [--wine-src DIR] [--risks FILE]
+//!                       [--baseline report.json] [--no-stubs] [--max-hours H] [-- GUEST ARGS...]
+//!   display-sweep analyze --run DIR [--baseline report.json]
+//!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
+//!   display-sweep compare --reference BMP --screen PNG --out DIR
+//!
+//! Exit status: 0 nothing new of high importance, 1 new high or critical findings, 2 error.
+
+mod analyze;
+mod night;
+mod stubs;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use sweep_core::imagecmp;
+use sweep_core::report::{self, Report};
+
+const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
+
+pub fn write_outputs(dir: &Path, report: &Report) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("report.json"), json + "\n").map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("SUMMARY.md"), report::summary(report, 8)).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+struct Args(Vec<String>);
+
+impl Args {
+    fn take(&mut self, flag: &str) -> Option<String> {
+        let at = self.0.iter().position(|a| a == flag)?;
+        self.0.remove(at);
+        (at < self.0.len()).then(|| self.0.remove(at))
+    }
+    fn all(&mut self, flag: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Some(v) = self.take(flag) {
+            out.push(v);
+        }
+        out
+    }
+    fn flag(&mut self, flag: &str) -> bool {
+        match self.0.iter().position(|a| a == flag) {
+            Some(at) => {
+                self.0.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+    fn path(&mut self, flag: &str) -> Option<PathBuf> {
+        self.take(flag).map(PathBuf::from)
+    }
+    fn need(&mut self, flag: &str) -> Result<PathBuf, String> {
+        self.path(flag).ok_or_else(|| format!("нужен {flag}"))
+    }
+    fn done(&self) -> Result<(), String> {
+        match self.0.first() {
+            Some(extra) => Err(format!("непонятный аргумент {extra}")),
+            None => Ok(()),
+        }
+    }
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+}
+
+/// Build ReplayHost from the repository once and keep it beside the runs.
+fn replay_host(out: &Path) -> Result<PathBuf, String> {
+    let binary = out.join(".bin/ReplayHost");
+    if binary.is_file() {
+        return Ok(binary);
+    }
+    let source = Path::new(REPO).join("experiments/native-arm64-fex/ui-lab/CADNativeUI/ReplayHost.swift");
+    std::fs::create_dir_all(out.join(".bin")).map_err(|e| e.to_string())?;
+    let status = Command::new("/usr/bin/swiftc").arg("-O").arg(&source).arg("-o").arg(&binary).status();
+    match status {
+        Ok(s) if s.success() => Ok(binary),
+        _ => Err(format!("не удалось собрать {}; передайте --replay-host", source.display())),
+    }
+}
+
+fn night(mut args: Args) -> Result<i32, String> {
+    let guest_args = match args.0.iter().position(|a| a == "--") {
+        Some(at) => args.0.split_off(at).into_iter().skip(1).collect(),
+        None => Vec::new(),
+    };
+    let quick = args.flag("--quick");
+    let out = args.path("--out").unwrap_or_else(|| home().join("Library/Logs/SOLIDWORKS-ARM64/display-sweep"));
+    let config = args.path("--config").unwrap_or_else(|| home().join("Library/Application Support/SOLIDWORKS ARM64/config.json"));
+    let default_guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/x86_64-pc-windows-gnullvm/release/sw-sweep.exe");
+    let guest = args.path("--guest").unwrap_or(default_guest);
+    let replay = match args.path("--replay-host") {
+        Some(p) => p,
+        None => replay_host(&out)?,
+    };
+    let default_register = Path::new(REPO).join("tools/compat_lab/wine_risks.json");
+    let register = args.path("--risks").or_else(|| default_register.is_file().then_some(default_register));
+    let mut guest_args = guest_args;
+    if quick && guest_args.is_empty() {
+        guest_args = ["--contexts", "part", "--limit", "5"].map(String::from).to_vec();
+    }
+    let options = night::Options {
+        config,
+        out: out.clone(),
+        guest,
+        replay_host: Some(replay),
+        host_pid: args.take("--host-pid").and_then(|v| v.parse().ok()),
+        guest_args,
+        stubs: !args.flag("--no-stubs"),
+        wine_source: args.path("--wine-src"),
+        register,
+        baseline: args.path("--baseline"),
+        max_hours: args.take("--max-hours").and_then(|v| v.parse().ok()).unwrap_or(if quick { 0.25 } else { 6.0 }),
+    };
+    args.done()?;
+    let (dir, failed) = night::run(options)?;
+    println!("{}", dir.join("SUMMARY.md").display());
+    Ok(if failed { 1 } else { 0 })
+}
+
+fn analyze_again(mut args: Args) -> Result<i32, String> {
+    let dir = args.need("--run")?;
+    let baseline: Option<Report> = match args.path("--baseline") {
+        Some(p) => Some(serde_json::from_str(&std::fs::read_to_string(&p).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    args.done()?;
+    let run = analyze::Run::load(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Keep the static part of the earlier report: it does not depend on the screen.
+    let earlier: Option<Report> = std::fs::read_to_string(dir.join("report.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let mut report = Report::new(earlier.as_ref().map(|r| r.created.clone()).unwrap_or_default());
+    if let Some(earlier) = earlier {
+        report.findings.extend(earlier.findings.into_iter().filter(|f| f.part == "stubs").map(|mut f| {
+            f.baseline = None;
+            f
+        }));
+        if let Some(c) = earlier.coverage.get("stubs") {
+            report.coverage.insert("stubs".into(), c.clone());
+        }
+        report.not_checked = earlier.not_checked;
+    }
+    analyze::analyze(&run, &mut report, &imagecmp::Options::default());
+    report.finish(baseline.as_ref());
+    write_outputs(&dir, &report)?;
+    println!("{}", dir.join("SUMMARY.md").display());
+    Ok(if report.gate_failed { 1 } else { 0 })
+}
+
+fn stubs_only(mut args: Args) -> Result<i32, String> {
+    let inputs = stubs::Inputs {
+        solidworks: args.need("--sw")?,
+        native: args.path("--native"),
+        wine: args.all("--wine").into_iter().map(PathBuf::from).collect(),
+        wine_source: args.path("--wine-src"),
+        register: args.path("--risks"),
+    };
+    let out = args.need("--out")?;
+    args.done()?;
+    let mut report = Report::new("только статическая сверка".into());
+    stubs::run(&inputs, &mut report)?;
+    report.finish(None);
+    write_outputs(&out, &report)?;
+    println!("{}", out.join("SUMMARY.md").display());
+    Ok(0)
+}
+
+fn compare(mut args: Args) -> Result<i32, String> {
+    let reference = image::open(args.need("--reference")?).map_err(|e| e.to_string())?.to_rgb8();
+    let screen = image::open(args.need("--screen")?).map_err(|e| e.to_string())?.to_rgb8();
+    let out = args.need("--out")?;
+    args.done()?;
+    let screen = image::imageops::resize(&screen, reference.width(), reference.height(), image::imageops::FilterType::Triangle);
+    let result = imagecmp::compare(&reference, &screen, &imagecmp::Options::default());
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    imagecmp::annotate(&screen, &result).save(out.join("diff.png")).map_err(|e| e.to_string())?;
+    println!("{}", serde_json::to_string_pretty(&result).unwrap());
+    Ok(if matches!(result.verdict, imagecmp::Verdict::Match | imagecmp::Verdict::Inconclusive) { 0 } else { 1 })
+}
+
+fn main() {
+    let mut all: Vec<String> = std::env::args().skip(1).collect();
+    if all.is_empty() {
+        eprintln!("display-sweep night|analyze|stubs|compare …  (подробности в tools/display-sweep/README_RU.md)");
+        std::process::exit(2);
+    }
+    let action = all.remove(0);
+    let args = Args(all);
+    let result = match action.as_str() {
+        "night" => night(args),
+        "analyze" => analyze_again(args),
+        "stubs" => stubs_only(args),
+        "compare" => compare(args),
+        other => Err(format!("неизвестная команда {other}")),
+    };
+    match result {
+        Ok(code) => std::process::exit(code),
+        Err(e) => {
+            eprintln!("display-sweep: {e}");
+            std::process::exit(2);
+        }
+    }
+}

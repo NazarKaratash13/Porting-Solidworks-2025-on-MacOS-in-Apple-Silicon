@@ -1,0 +1,117 @@
+//! sw-sweep.exe: runs inside the SOLIDWORKS prefix (under Wine) next to a running SOLIDWORKS.
+//!
+//! It walks the commands of swCommands_e through COM, inspects every window a command opens,
+//! closes it with Cancel/Close/Escape (never OK), and asks SOLIDWORKS for reference pictures of
+//! the graphics view (SaveBMP). It writes one JSON event per line on stdout; display-sweep on
+//! macOS reads them, takes the screen pictures and writes the report.
+//!
+//!   sw-sweep.exe [--contexts none,part,sketch] [--limit N] [--only a,b] [--deny a,b]
+//!                [--allow swCommands_X] [--plan] [--no-views] [--out-dir C:\DisplaySweep\run]
+//!                [--tlb PATH] [--host]
+//!   sw-sweep.exe --inspect-pid PID [--host]     windows of one process, no COM
+//!   sw-sweep.exe --selftest-com                 IDispatch plumbing against Scripting.Dictionary
+
+#[cfg(windows)]
+mod com;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod policy;
+#[cfg(windows)]
+mod sweep;
+#[cfg(windows)]
+mod win;
+
+#[cfg(windows)]
+fn list(value: Option<String>) -> Vec<String> {
+    value.map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()).unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn selftest() -> i32 {
+    use com::Arg;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::Ole::{RegisterActiveObject, ACTIVEOBJECT_STRONG};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let mut failures = Vec::new();
+    let mut check = |name: &str, ok: bool| {
+        println!("{} {name}", if ok { "PASS" } else { "FAIL" });
+        if !ok {
+            failures.push(name.to_string());
+        }
+    };
+    match com::create("Scripting.Dictionary") {
+        Ok(d) => {
+            check("put CompareMode", d.put("CompareMode", Arg::I(1)).is_ok());
+            check("call Add", d.call("Add", &[Arg::S("a"), Arg::I(5)]).is_ok());
+            check("get Count", d.get("Count").ok().and_then(|v| v.i64()) == Some(1));
+            check("call Item", d.call("Item", &[Arg::S("A")]).ok().and_then(|v| v.i64()) == Some(5));
+            check("call Exists", d.call("Exists", &[Arg::S("a")]).ok().and_then(|v| v.bool()) == Some(true));
+            check("unknown member fails cleanly", d.call("NoSuchMember", &[]).is_err());
+            check("Items array", d.call("Items", &[]).ok().and_then(|v| v.f64_array()) == Some(vec![5.0]));
+            // GetActiveObject through the Running Object Table, the way the sweep finds SOLIDWORKS.
+            let clsid = unsafe { windows::Win32::System::Com::CLSIDFromProgID(windows::core::w!("Scripting.Dictionary")) }.unwrap();
+            let unknown: windows::core::IUnknown = windows::core::Interface::cast(&d.0).unwrap();
+            let mut cookie = 0u32;
+            let registered = unsafe { RegisterActiveObject(&unknown, &clsid, ACTIVEOBJECT_STRONG, &mut cookie) }.is_ok();
+            check("register active object", registered);
+            let found = com::active("Scripting.Dictionary").ok().and_then(|a| a.get("Count").ok()).and_then(|v| v.i64());
+            check("GetActiveObject finds it", found == Some(1));
+        }
+        Err(e) => check(&format!("create Scripting.Dictionary: {e}"), false),
+    }
+    match com::enum_constants("C:\\windows\\system32\\stdole2.tlb", "OLE_TRISTATE") {
+        Ok(values) => check(&format!("type library enum {values:?}"), values.len() == 3 && values.iter().any(|(n, v)| n == "Gray" && *v == 2)),
+        Err(e) => check(&format!("type library: {e}"), false),
+    }
+    if failures.is_empty() { 0 } else { 1 }
+}
+
+#[cfg(windows)]
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mut options = sweep::Options {
+        contexts: vec!["none".into(), "part".into(), "sketch".into()],
+        limit: 0,
+        only: vec![],
+        deny: vec![],
+        allow: vec![],
+        plan: false,
+        out_dir: "C:\\DisplaySweep".into(),
+        views: true,
+        tlb: None,
+        host: false,
+    };
+    let mut inspect_pid = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--contexts" => options.contexts = list(args.next()),
+            "--limit" => options.limit = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--only" => options.only = list(args.next()),
+            "--deny" => options.deny = list(args.next()),
+            "--allow" => options.allow = list(args.next()),
+            "--plan" => options.plan = true,
+            "--no-views" => options.views = false,
+            "--out-dir" => options.out_dir = args.next().unwrap_or_default(),
+            "--tlb" => options.tlb = args.next(),
+            "--host" => options.host = true,
+            "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),
+            "--selftest-com" => std::process::exit(selftest()),
+            other => {
+                eprintln!("sw-sweep: unknown argument {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let code = match inspect_pid {
+        Some(pid) => sweep::inspect(pid, options.host),
+        None => sweep::run(options),
+    };
+    std::process::exit(code);
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("sw-sweep is a Windows program: build it with --target x86_64-pc-windows-gnu(llvm) and run it under Wine");
+    std::process::exit(2);
+}

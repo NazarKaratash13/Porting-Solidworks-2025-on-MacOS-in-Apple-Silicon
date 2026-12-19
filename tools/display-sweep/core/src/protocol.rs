@@ -1,0 +1,129 @@
+//! Messages from sw-sweep.exe (inside Wine) to display-sweep (on macOS), one JSON object per line.
+//!
+//! When the guest needs a picture of the screen it sends `Capture` and waits for one line
+//! `ack <seq> ok|fail` on its standard input, so the dialog stays open while macOS takes it.
+
+use serde::{Deserialize, Serialize};
+
+pub type Rect = [i32; 4];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Event {
+    Hello {
+        version: String,
+        /// Windows process id of SLDWORKS.exe.
+        pid: u32,
+        revision: String,
+        /// Windows path of SLDWORKS.exe.
+        executable: String,
+        commands_total: usize,
+        planned: usize,
+    },
+    /// Keep the window on screen until the host answers.
+    Capture { seq: u32, hwnd: u64, rect: Rect, title: String },
+    Command(CommandRecord),
+    View(ViewRecord),
+    /// Something the guest itself saw: a hang, a crash, a setting that changed, a setup error.
+    Problem { kind: String, severity: String, subject: String, detail: String },
+    Done { ran: usize, skipped: usize, opened_ui: usize, unavailable: usize, seconds: f64 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommandRecord {
+    pub context: String,
+    pub name: String,
+    pub id: i32,
+    /// OPENED_UI, NO_UI, UNAVAILABLE, TIMEOUT, SKIPPED, LOST (SOLIDWORKS went away).
+    pub status: String,
+    pub seconds: f64,
+    #[serde(default)]
+    pub windows: Vec<WindowRecord>,
+    /// The new windows could not be closed by Cancel, Close or Escape.
+    #[serde(default)]
+    pub stuck: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowRecord {
+    pub hwnd: u64,
+    pub class: String,
+    pub title: String,
+    /// Screen rectangle of the top-level window that holds this one (what macOS captures).
+    pub frame: Rect,
+    pub rect: Rect,
+    pub top_level: bool,
+    /// Sequence number of the capture taken while it was open, if any.
+    #[serde(default)]
+    pub capture: Option<u32>,
+    /// Ink pixels Wine itself painted for the whole window (PrintWindow), if it could tell.
+    /// PrintWindow in Wine is WM_PRINT only: it never holds the OpenGL model area (risk W18).
+    #[serde(default)]
+    pub guest_ink: Option<u32>,
+    /// GWL_STYLE and GWL_EXSTYLE, to tell popups and layered windows apart (risk W12).
+    #[serde(default)]
+    pub style: u32,
+    #[serde(default)]
+    pub ex_style: u32,
+    /// For WS_EX_LAYERED: whether GetLayeredWindowAttributes answers (false means the window was
+    /// never given its attributes, which WineMac does not show).
+    #[serde(default)]
+    pub layered_attributes: Option<bool>,
+    /// The window overlaps the OpenGL graphics view, where the Metal layer can cover it.
+    #[serde(default)]
+    pub over_view: bool,
+    pub controls: Vec<ControlRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ControlRecord {
+    pub hwnd: u64,
+    pub class: String,
+    pub text: String,
+    pub rect: Rect,
+    /// The control should show something: text, list items, toolbar buttons.
+    pub has_content: bool,
+    /// Ink pixels in the control's own PrintWindow image; None when PrintWindow failed.
+    #[serde(default)]
+    pub guest_ink: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ViewRecord {
+    pub seq: u32,
+    pub scenario: String,
+    /// Windows path of the BMP SOLIDWORKS saved.
+    pub bmp: String,
+    /// Screen rectangle of the graphics view and of its top-level frame.
+    pub view: Rect,
+    pub frame: Rect,
+    pub saved: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+pub fn parse_line(line: &str) -> Option<Event> {
+    serde_json::from_str(line.trim()).ok()
+}
+
+pub fn ack(seq: u32, ok: bool) -> String {
+    format!("ack {seq} {}\n", if ok { "ok" } else { "fail" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_round_trip_as_tagged_json_lines() {
+        let event = Event::Capture { seq: 3, hwnd: 0x1234, rect: [1, 2, 300, 400], title: "Options".into() };
+        let line = serde_json::to_string(&event).unwrap();
+        assert!(line.starts_with("{\"t\":\"capture\""));
+        match parse_line(&line) {
+            Some(Event::Capture { seq: 3, hwnd: 0x1234, .. }) => {}
+            other => panic!("{other:?}"),
+        }
+        assert!(parse_line("garbage").is_none());
+        assert_eq!(ack(3, true), "ack 3 ok\n");
+    }
+}
