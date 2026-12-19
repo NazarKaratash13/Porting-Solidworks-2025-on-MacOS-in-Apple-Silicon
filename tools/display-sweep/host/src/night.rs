@@ -674,6 +674,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     let begun = protocol::progress(&history);
     let problems = history.iter().filter(|e| matches!(e, Event::Problem { severity, .. } if severity != "info")).count();
     let mut meter = Meter::new(begun.done.len(), begun.restarts, problems);
+    let mut restart_times: Vec<Instant> = Vec::new();
     loop {
         let before = protocol::progress(&read_events(&dir));
         let dropped = before.dropped();
@@ -750,6 +751,13 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             notes.push(format!("достигнут предел перезапусков ({})", options.max_restarts));
             break;
         }
+        // At most 12 restarts in any hour: more means something is broken for good, not one command.
+        restart_times.retain(|t: &Instant| t.elapsed() < Duration::from_secs(3600));
+        if restart_times.len() >= 12 {
+            notes.push("12 перезапусков за последний час; остановлено, чтобы не крутиться впустую".into());
+            break;
+        }
+        restart_times.push(Instant::now());
         let number = after.restarts + 1;
         let restart = Event::Restart { number, reason: last.0.clone(), command: last.1.clone() };
         append(&dir, &restart);

@@ -14,6 +14,20 @@ pub const DENY: &[&str] = &[
     "tabs", "ribbon", "layout", "dock", "flyout",
 ];
 
+/// Name parts of commands that work on sketch entities. Outside an open sketch SOLIDWORKS can wait
+/// for a selection that never comes (MirrorEntities hung the whole program on 19.12), so they run
+/// only in the "sketch" context.
+pub const SKETCH_ONLY: &[&str] = &[
+    "entities", "sketch", "trim", "extend", "spline", "centerline", "construction", "relation", "constrain",
+    "scanequal", "spaceevenly", "sk_", "skt",
+];
+
+/// Whether a command belongs in this context.
+pub fn fits(name: &str, context: &str) -> bool {
+    let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    context == "sketch" || !SKETCH_ONLY.iter().any(|p| short.contains(p))
+}
+
 pub struct Options {
     pub contexts: Vec<String>,
     pub limit: usize,
@@ -76,6 +90,14 @@ mod tests {
         assert!(allowed("swCommands_Mass_Properties", &o) && !allowed("swCommands_Measure", &o));
         o.allow = vec!["swCommands_Print".into()];
         assert!(allowed("swCommands_Print", &o));
+    }
+
+    #[test]
+    fn sketch_tools_run_only_in_a_sketch() {
+        for name in ["swCommands_MirrorEntities", "swCommands_Offset_Entities", "swCommands_ScanEqual", "swCommands_SpaceEvenlyDown", "swCommands_Trim"] {
+            assert!(fits(name, "sketch") && !fits(name, "part") && !fits(name, "none"), "{name}");
+        }
+        assert!(fits("swCommands_Fillet", "part") && fits("swCommands_Options", "none"));
     }
 
     #[test]

@@ -134,7 +134,7 @@ fn night(mut args: Args) -> Result<i32, String> {
         max_hours: args.number("--max-hours").unwrap_or(if quick { 0.25 } else { 6.0 }),
         guest_args_given: explicit || quick || open_document,
         resume: args.path("--resume"),
-        max_restarts: if no_restart { 0 } else { args.number("--max-restarts").unwrap_or(10) },
+        max_restarts: if no_restart { 0 } else { args.number("--max-restarts").unwrap_or(60) },
         hang_seconds: args.number("--hang-seconds").unwrap_or(180),
         launcher_app: args.path("--launcher-app"),
         restart_command: args.take("--restart-command"),

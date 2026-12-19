@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
 use crate::com::{self, Arg, Disp};
 use crate::win;
 
-pub use crate::policy::{allowed, Options};
+pub use crate::policy::{allowed, fits, Options};
 
 pub fn emit(event: &Event) {
     let mut out = std::io::stdout().lock();
@@ -614,7 +614,7 @@ impl Sweep {
     }
 
     fn walk(&mut self, context: &str, frame: Option<u64>, view: Option<Rect>) -> Next {
-        let list: Vec<(String, i32)> = self.commands.iter().filter(|(n, _)| allowed(n, &self.options)).cloned().collect();
+        let list: Vec<(String, i32)> = self.commands.iter().filter(|(n, _)| allowed(n, &self.options) && fits(n, context)).cloned().collect();
         let limit = if self.options.limit == 0 { list.len() } else { self.options.limit };
         for (name, id) in list.into_iter().take(limit) {
             if self.options.skip.contains(&(context.to_string(), name.clone())) {
@@ -693,8 +693,15 @@ pub fn run(options: Options) -> i32 {
     let mut seen = BTreeSet::new();
     commands.retain(|(_, id)| *id > 0 && seen.insert(*id));
     let allowed_count = commands.iter().filter(|(n, _)| allowed(n, &options)).count();
-    let per_context = if options.limit == 0 { allowed_count } else { options.limit.min(allowed_count) };
-    let planned = per_context * options.contexts.iter().filter(|c| ["none", "part", "sketch"].contains(&c.as_str())).count();
+    let planned: usize = options
+        .contexts
+        .iter()
+        .filter(|c| ["none", "part", "sketch"].contains(&c.as_str()))
+        .map(|c| {
+            let n = commands.iter().filter(|(name, _)| allowed(name, &options) && fits(name, c)).count();
+            if options.limit == 0 { n } else { options.limit.min(n) }
+        })
+        .sum();
     emit(&Event::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
         pid,
