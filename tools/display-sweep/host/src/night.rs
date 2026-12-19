@@ -938,7 +938,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 report.coverage.insert(
                     "shots".into(),
                     serde_json::json!({"команд со снимком": list.len(), "разных картинок (shots/)": list.iter().filter(|s| s.new).count(),
-                                       "листов по 9 (sheets/)": sheets, "МБ": format!("{megabytes:.0}"),
+                                       "листов по 4 (sheets/)": sheets, "МБ": format!("{megabytes:.0}"),
                                        "не сохранено из-за предела места": kept.skipped_for_space}),
                 );
             }

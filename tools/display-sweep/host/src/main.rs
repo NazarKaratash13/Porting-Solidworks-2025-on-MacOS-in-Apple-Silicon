@@ -141,7 +141,7 @@ fn night(mut args: Args) -> Result<i32, String> {
         launcher_app: args.path("--launcher-app"),
         restart_command: args.take("--restart-command"),
         shots: !args.flag("--no-shots"),
-        shots_mb: args.number("--shots-max-mb").unwrap_or(1000),
+        shots_mb: args.number("--shots-max-mb").unwrap_or(2000),
         keep_captures: args.flag("--keep-captures"),
     };
     args.done()?;

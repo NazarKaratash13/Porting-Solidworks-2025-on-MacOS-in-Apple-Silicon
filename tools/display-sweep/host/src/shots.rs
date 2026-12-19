@@ -10,8 +10,8 @@ use image::imageops::FilterType;
 use image::{Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 
-const LONG_SIDE: u32 = 1200;
-const QUALITY: u8 = 70;
+const LONG_SIDE: u32 = 1600;
+const QUALITY: u8 = 85;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Shot {
@@ -71,8 +71,8 @@ impl Shots {
     }
 
     /// Record the picture for this command: a new file when nobody showed the same picture
-    /// before, else a pointer to the earlier file. Past 80% of the space the pictures get smaller
-    /// and coarser instead of being dropped; only a full space drops them.
+    /// before, else a pointer to the earlier file. Near the space limit pictures get a little
+    /// coarser instead of being dropped; only a full space drops them.
     pub fn add(&mut self, png: &Path, seq: u32, context: &str, command: &str, title: &str, what: &str) -> Option<Shot> {
         let image = image::open(png).ok()?.to_rgb8();
         let key = format!("{:016x}", dhash(&image));
@@ -97,7 +97,9 @@ impl Shots {
                 return None;
             }
             let used = self.bytes as f64 / self.limit.max(1) as f64;
-            let (side, quality) = if used < 0.8 { (LONG_SIDE, QUALITY) } else if used < 0.95 { (800, 50) } else { (500, 35) };
+            // Text and icons must stay readable for whoever looks later: near the limit the
+            // quality goes down a little, the size only at the very end.
+            let (side, quality) = if used < 0.85 { (LONG_SIDE, QUALITY) } else if used < 0.95 { (LONG_SIDE, 78) } else { (1200, 75) };
             let (w, h) = image.dimensions();
             let image = if w.max(h) > side {
                 let k = side as f64 / w.max(h) as f64;
@@ -202,7 +204,8 @@ pub fn write(image: &mut RgbImage, x: u32, y: u32, text: &str, size: u32, colour
     }
 }
 
-/// Contact sheets of nine shots (3×3) with "#seq context/command" on each tile.
+/// Contact sheets of four shots (2×2), large enough to read the text of a dialog, with
+/// "#seq context/command" on each tile.
 pub fn sheets(run: &Path) -> Result<usize, String> {
     let all = load(run);
     let mut uses: std::collections::HashMap<&str, usize> = Default::default();
@@ -216,14 +219,15 @@ pub fn sheets(run: &Path) -> Result<usize, String> {
         return Ok(0);
     }
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    const TILE_W: u32 = 520;
-    const TILE_H: u32 = 400;
-    const CAPTION: u32 = 22;
+    const TILE_W: u32 = 960;
+    const TILE_H: u32 = 760;
+    const CAPTION: u32 = 26;
+    const COLUMNS: u32 = 2;
     let mut written = 0;
-    for (n, chunk) in shots.chunks(9).enumerate() {
-        let mut sheet = RgbImage::from_pixel(TILE_W * 3, (TILE_H + CAPTION) * chunk.len().div_ceil(3) as u32, Rgb([255, 255, 255]));
+    for (n, chunk) in shots.chunks(4).enumerate() {
+        let mut sheet = RgbImage::from_pixel(TILE_W * COLUMNS, (TILE_H + CAPTION) * chunk.len().div_ceil(COLUMNS as usize) as u32, Rgb([255, 255, 255]));
         for (i, shot) in chunk.iter().enumerate() {
-            let (cx, cy) = ((i as u32 % 3) * TILE_W, (i as u32 / 3) * (TILE_H + CAPTION));
+            let (cx, cy) = ((i as u32 % COLUMNS) * TILE_W, (i as u32 / COLUMNS) * (TILE_H + CAPTION));
             let more = uses.get(shot.file.as_str()).copied().unwrap_or(1).saturating_sub(1);
             let caption = format!(
                 "#{} {}/{}{}",
@@ -232,8 +236,8 @@ pub fn sheets(run: &Path) -> Result<usize, String> {
                 shot.command.trim_start_matches("swCommands_"),
                 if more > 0 { format!(" +{more}") } else { String::new() }
             );
-            let caption: String = caption.chars().take(((TILE_W - 8) / 12) as usize).collect();
-            write(&mut sheet, cx + 4, cy + 4, &caption, 2, Rgb([0, 0, 160]));
+            let caption: String = caption.chars().take(((TILE_W - 8) / 18) as usize).collect();
+            write(&mut sheet, cx + 4, cy + 4, &caption, 3, Rgb([0, 0, 160]));
             if let Ok(picture) = image::open(run.join(&shot.file)) {
                 let picture = picture.to_rgb8();
                 let k = ((TILE_W - 8) as f64 / picture.width() as f64).min((TILE_H - 4) as f64 / picture.height() as f64).min(1.0);
@@ -242,7 +246,7 @@ pub fn sheets(run: &Path) -> Result<usize, String> {
             }
         }
         let mut out = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 75).encode_image(&sheet).map_err(|e| e.to_string())?;
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&sheet).map_err(|e| e.to_string())?;
         fs::write(dir.join(format!("sheet-{:03}.jpg", n + 1)), out).map_err(|e| e.to_string())?;
         written += 1;
     }
@@ -279,8 +283,8 @@ mod tests {
         picture(3).save(&png).unwrap();
         let mut shots = Shots::open(&run, 1000);
         let shot = shots.add(&png, 1, "part", "swCommands_Fillet", "Fillet", "window").unwrap();
-        assert_eq!((shot.width, shot.height, shot.new), (1200, 675, true));
-        assert!(shot.bytes < 400_000, "{}", shot.bytes);
+        assert_eq!((shot.width, shot.height, shot.new), (1600, 900, true));
+        assert!(shot.bytes < 600_000, "{}", shot.bytes);
         // The same picture again: recorded for the command, stored once, also after a restart.
         let twice = shots.add(&png, 2, "part", "swCommands_Fillet", "Fillet", "window").unwrap();
         assert!(!twice.new && twice.file == shot.file && twice.bytes == 0);
@@ -294,7 +298,7 @@ mod tests {
         let index = load(&run);
         assert_eq!(index.len(), 13);
         assert_eq!(index.iter().filter(|s| s.new).count(), 11);
-        assert_eq!(sheets(&run).unwrap(), 2);
+        assert_eq!(sheets(&run).unwrap(), 3);
         let sheet = fs::metadata(run.join("sheets/sheet-001.jpg")).unwrap().len();
         assert!(sheet < 1_500_000, "{sheet}");
         assert!(run.join("shots/index.json").is_file());
