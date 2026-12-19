@@ -527,7 +527,7 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
         match event {
             Event::Hello { revision, planned: p, allowed: a, .. } => {
                 report.revision = revision.clone();
-                planned = *p;
+                planned = planned.max(*p);
                 allowed = *a;
             }
             Event::Command(record) => {

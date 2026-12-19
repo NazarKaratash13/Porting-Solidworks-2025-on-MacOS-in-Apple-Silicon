@@ -172,9 +172,9 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Contexts to leave out after repeated crashes or hangs: two in "none" (commands that need a
-    /// document behave unpredictably there), three in any other.
-    pub fn dropped(&self) -> Vec<String> {
+    /// Contexts with repeated crashes or hangs (for the report; the walk itself never leaves a
+    /// context out on its own: a hang only costs the command that hung).
+    pub fn troubled(&self) -> Vec<String> {
         self.fatal_by_context.iter().filter(|(c, n)| **n >= if c.as_str() == "none" { 2 } else { 3 }).map(|(c, _)| c.clone()).collect()
     }
 }
@@ -276,9 +276,9 @@ mod tests {
         let p = progress(&more);
         assert!(p.in_flight.is_none() && p.done.len() == 2);
         assert!(p.fatal && !p.finished);
-        assert!(p.dropped().is_empty());
+        assert!(p.troubled().is_empty());
         let hang = |n: &str| Event::Problem { kind: "COMMAND_HUNG".into(), severity: "high".into(), subject: format!("none / {n}"), detail: String::new() };
-        assert_eq!(progress(&[hang("ScanEqual"), hang("Italic")]).dropped(), vec!["none".to_string()]);
+        assert_eq!(progress(&[hang("ScanEqual"), hang("Italic")]).troubled(), vec!["none".to_string()]);
         more.push(Event::Restart { number: 1, reason: "CRASH".into(), command: "part / B".into() });
         more.push(hello);
         let p = progress(&more);

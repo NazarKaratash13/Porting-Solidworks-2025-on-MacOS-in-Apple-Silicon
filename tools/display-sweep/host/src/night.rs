@@ -580,9 +580,6 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
     if done.views {
         extra.push("--no-views".into());
     }
-    for context in done.dropped() {
-        extra.extend(["--drop-context".into(), context]);
-    }
     // After a restart SOLIDWORKS may need a while before it answers through COM.
     extra.extend(["--wait-com".into(), if done.restarts > 0 { "300".into() } else { "30".into() }]);
     let stderr = fs::OpenOptions::new().create(true).append(true).open(env.dir.join("guest-stderr.log")).map_err(|e| e.to_string())?;
@@ -767,8 +764,6 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     loop {
         let history_len = read_events(&dir).len();
         let before = protocol::progress(&read_events(&dir));
-        let dropped = before.dropped();
-        meter.dropped_done = before.done.iter().filter(|(c, _)| dropped.contains(c)).count();
         let ended = segment(&env, &options, &guest_args, &mut screens, deadline, &mut executable, &mut meter, &mut shots)?;
         let mut after = protocol::progress(&read_events(&dir));
         if after.finished {

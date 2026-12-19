@@ -12,6 +12,11 @@ pub const DENY: &[&str] = &[
     // Show or hide parts of the main window; the choice is saved and outlives the run.
     "toolbar", "commandmanager", "cmdmgr", "taskpane", "statusbar", "fullscreen", "menu", "customiz", "workspace",
     "tabs", "ribbon", "layout", "dock", "flyout",
+    // Need a drawing, or text being edited: in a part they wait for input that never comes
+    // (Underline and CropView hung SOLIDWORKS on 19.12). There is no drawing context yet.
+    "underline", "italic", "bold", "strikeout", "superscript", "subscript", "font", "cropview", "brokenview",
+    "detailview", "sectionview", "auxiliaryview", "projectedview", "alternateposition", "balloon", "revisiontable",
+    "holetable", "weldtable", "drawingview", "titleblock", "title_block", "drawsheet",
 ];
 
 /// Name parts of commands that work on sketch entities. Outside an open sketch SOLIDWORKS can wait
@@ -81,7 +86,7 @@ mod tests {
     #[test]
     fn the_policy_keeps_dangerous_commands_out() {
         let o = options();
-        for name in ["swCommands_Exit", "swCommands_Save_As", "swCommands_Print", "swCommands_Toggle_Grid", "swCommands_Open", "swCommands_RunMacro", "swCommands_CommandManager", "swCommands_View_Toolbar_Standard", "swCommands_FullScreen"] {
+        for name in ["swCommands_Underline", "swCommands_Italic", "swCommands_CropView", "swCommands_Exit", "swCommands_Save_As", "swCommands_Print", "swCommands_Toggle_Grid", "swCommands_Open", "swCommands_RunMacro", "swCommands_CommandManager", "swCommands_View_Toolbar_Standard", "swCommands_FullScreen"] {
             assert!(!allowed(name, &o), "{name}");
         }
         for name in ["swCommands_Options", "swCommands_Mass_Properties", "swCommands_Measure", "swCommands_Fillet"] {
