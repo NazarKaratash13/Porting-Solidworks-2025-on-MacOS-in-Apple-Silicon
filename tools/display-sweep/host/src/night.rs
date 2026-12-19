@@ -378,53 +378,63 @@ pub struct Meter {
     problems: usize,
     current: String,
     drawn: Option<Instant>,
+    last: String,
+    width: usize,
+    width_read: Option<Instant>,
+}
+
+/// Columns of the terminal: `stty size` reads it from /dev/tty (COLUMNS is usually not exported).
+fn terminal_width() -> Option<usize> {
+    let tty = fs::File::open("/dev/tty").ok()?;
+    let out = Command::new("stty").arg("size").stdin(tty).stderr(Stdio::null()).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).split_whitespace().nth(1)?.parse().ok()
 }
 
 impl Meter {
     pub fn new(done_before: usize, restarts: u32, problems: usize) -> Meter {
         use std::io::IsTerminal;
-        Meter { tty: std::io::stderr().is_terminal(), started: Instant::now(), done_before, done_now: 0, planned: 0, dropped_done: 0, restarts, problems, current: String::new(), drawn: None }
+        Meter { tty: std::io::stderr().is_terminal(), started: Instant::now(), done_before, done_now: 0, planned: 0, dropped_done: 0, restarts, problems, current: String::new(), drawn: None, last: String::new(), width: 80, width_read: None }
     }
 
     pub fn line(&self) -> String {
         let done = self.done_before + self.done_now;
         let total = (self.planned + self.dropped_done).max(done);
-        let mut parts = vec![if total > 0 {
-            format!("выполнено {done} из {total} ({}%)", done * 100 / total)
-        } else {
-            format!("выполнено {done}")
-        }];
-        if total > 0 {
-            parts.push(format!("осталось {}", total - done));
-        }
+        let mut parts = vec![if total > 0 { format!("{done}/{total} {}%", done * 100 / total) } else { format!("{done}") }];
         let seconds = self.started.elapsed().as_secs_f64();
         if self.done_now > 0 && seconds >= 1.0 {
             let rate = self.done_now as f64 / seconds;
-            parts.push(format!("{rate:.2} ком/с ({:.0} в мин)", rate * 60.0));
+            parts.push(if rate >= 1.0 { format!("{rate:.1}/с") } else { format!("{:.0}/мин", rate * 60.0) });
             if total > done {
                 let left = ((total - done) as f64 / rate) as u64;
-                parts.push(format!("≈ {} ч {:02} мин", left / 3600, left % 3600 / 60));
+                parts.push(format!("≈{}ч{:02}м", left / 3600, left % 3600 / 60));
             }
         }
-        parts.push(format!("перезапусков {}", self.restarts));
-        parts.push(format!("проблем {}", self.problems));
-        let mut line = parts.join(" · ");
+        parts.push(format!("рест {}", self.restarts));
+        parts.push(format!("пробл {}", self.problems));
         if !self.current.is_empty() {
-            line.push_str(" · ");
-            line.push_str(&self.current);
+            parts.push(self.current.clone());
         }
-        line
+        parts.join(" · ")
     }
 
     fn draw(&mut self, force: bool) {
         if self.tty {
-            if !force && self.drawn.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+            if !force && self.drawn.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
                 return;
             }
-            let width = std::env::var("COLUMNS").ok().and_then(|c| c.parse::<usize>().ok()).unwrap_or(120).max(40);
-            let text: String = self.line().chars().take(width - 1).collect();
+            if self.width_read.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+                self.width = terminal_width().unwrap_or(80).max(20);
+                self.width_read = Some(Instant::now());
+            }
+            // Longer than the terminal, the line would wrap and \r would only go back to its
+            // last row: cut it to the width.
+            let text: String = self.line().chars().take(self.width - 1).collect();
+            if !force && text == self.last {
+                return;
+            }
             eprint!("\r\x1b[K{text}");
             let _ = std::io::stderr().flush();
+            self.last = text;
             self.drawn = Some(Instant::now());
         } else if force {
             eprintln!("{}", self.line());
@@ -675,7 +685,9 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     let problems = history.iter().filter(|e| matches!(e, Event::Problem { severity, .. } if severity != "info")).count();
     let mut meter = Meter::new(begun.done.len(), begun.restarts, problems);
     let mut restart_times: Vec<Instant> = Vec::new();
+    let mut setup_restarted = false;
     loop {
+        let history_len = read_events(&dir).len();
         let before = protocol::progress(&read_events(&dir));
         let dropped = before.dropped();
         meter.dropped_done = before.done.iter().filter(|(c, _)| dropped.contains(c)).count();
@@ -707,8 +719,33 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 "COMMAND_HUNG"
             }
             Ended::Exited(code) => {
+                // A continued run finds its own scratch part still open (the walk was stopped
+                // with Ctrl+C), or SOLIDWORKS not answering: start SOLIDWORKS afresh, once.
+                let setup = read_events(&dir).into_iter().skip(history_len).find_map(|e| match e {
+                    Event::Problem { kind, severity, subject, detail } if kind == "SETUP" && severity == "critical" => Some((subject, detail)),
+                    _ => None,
+                });
+                if let (Some(3), Some((subject, detail)), false, false, true) =
+                    (code, setup.as_ref(), before.done.is_empty(), setup_restarted, restarter.able() && options.max_restarts > 0)
+                {
+                    if subject == "открытые документы" || subject == "SOLIDWORKS" {
+                        setup_restarted = true;
+                        meter.note(&format!("Обход не начался ({detail}); перезапускаю SOLIDWORKS ({})", restarter.describe()));
+                        restarter.stop_wine();
+                        if let Err(e) = restarter.start() {
+                            notes.push(format!("перезапуск SOLIDWORKS не удался: {e}"));
+                            break;
+                        }
+                        if !wait_for_solidworks(&mut screens, deadline) {
+                            notes.push("после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into());
+                            break;
+                        }
+                        continue;
+                    }
+                }
                 if code == Some(3) && after.done.len() == before.done.len() {
-                    notes.push("sw-sweep.exe не начал обход (код 3): см. раздел «Подтверждено» и guest-stderr.log".into());
+                    let why = setup.map(|(s, d)| format!("{s}: {d}")).unwrap_or_else(|| "см. guest-stderr.log".into());
+                    notes.push(format!("sw-sweep.exe не начал обход: {why}"));
                     break;
                 }
                 match after.in_flight.clone() {
@@ -776,6 +813,9 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     }
 
     meter.finish();
+    if !notes.is_empty() {
+        println!("Остановлено: {}", notes.join("; "));
+    }
     let mut report = sweep_core::report::Report::new(created);
     if let Some(code) = exit_note {
         report.not_checked.push(format!("sw-sweep.exe завершился с кодом {code}; см. guest-stderr.log и events.jsonl"));
@@ -885,8 +925,7 @@ mod tests {
         meter.started = Instant::now() - Duration::from_secs(60);
         meter.done_now = 30;
         let line = meter.line();
-        assert!(line.starts_with("выполнено 130 из 400 (32%) · осталось 270 · 0.50 ком/с (30 в мин) · ≈ 0 ч 09 мин"), "{line}");
-        assert!(line.contains("перезапусков 2") && line.contains("проблем 5"), "{line}");
+        assert_eq!(line, "130/400 32% · 30/мин · ≈0ч09м · рест 2 · пробл 5");
     }
 
     #[test]
