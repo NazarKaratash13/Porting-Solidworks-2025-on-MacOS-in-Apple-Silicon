@@ -11,7 +11,8 @@ use windows::core::PWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -124,9 +125,14 @@ fn run_command(id: i32) -> Receiver<Result<bool, String>> {
     rx
 }
 
-/// Values under HKCU\Software\SolidWorks, as hashes, to see which commands change settings.
-fn settings() -> BTreeMap<String, u64> {
-    fn walk(key: HKEY, path: String, out: &mut BTreeMap<String, u64>, depth: u32) {
+/// One registry value: its type and bytes.
+type Value = (u32, Vec<u8>);
+
+const SETTINGS_ROOT: &str = "Software\\SolidWorks";
+
+/// Values under HKCU\Software\SolidWorks, keyed by "subkey\\name" relative to that root.
+fn settings() -> BTreeMap<(String, String), Value> {
+    fn walk(key: HKEY, path: String, out: &mut BTreeMap<(String, String), Value>, depth: u32) {
         if depth > 12 || out.len() > 200_000 {
             return;
         }
@@ -134,18 +140,22 @@ fn settings() -> BTreeMap<String, u64> {
         loop {
             let mut name = [0u16; 512];
             let mut name_len = name.len() as u32;
-            let mut data = vec![0u8; 16384];
+            let mut data = vec![0u8; 65536];
             let mut data_len = data.len() as u32;
             let mut kind = 0u32;
             let status = unsafe {
                 RegEnumValueW(key, index, Some(PWSTR(name.as_mut_ptr())), &mut name_len, None, Some(&mut kind), Some(data.as_mut_ptr()), Some(&mut data_len))
             };
-            if status.0 != 0 && status.0 != 234 {
-                break; // 234 = ERROR_MORE_DATA: a long value, hashed by its first 16 KiB.
+            if status.0 == 259 {
+                break; // ERROR_NO_MORE_ITEMS
             }
-            let value = String::from_utf16_lossy(&name[..name_len as usize]);
-            let bytes = &data[..(data_len as usize).min(data.len())];
-            out.insert(format!("{path}\\{value}"), fnv(bytes) ^ kind as u64);
+            if status.0 == 0 {
+                data.truncate(data_len as usize);
+                let value = String::from_utf16_lossy(&name[..name_len as usize]);
+                out.insert((path.clone(), value), (kind, data));
+            } else if status.0 != 234 {
+                break; // 234 = ERROR_MORE_DATA: a value over 64 KiB is left out of the comparison.
+            }
             index += 1;
         }
         let mut index = 0;
@@ -160,7 +170,8 @@ fn settings() -> BTreeMap<String, u64> {
             let mut child = HKEY::default();
             let wide: Vec<u16> = child_name.encode_utf16().chain(std::iter::once(0)).collect();
             if unsafe { RegOpenKeyExW(key, windows::core::PCWSTR(wide.as_ptr()), None, KEY_READ, &mut child) }.0 == 0 {
-                walk(child, format!("{path}\\{child_name}"), out, depth + 1);
+                let child_path = if path.is_empty() { child_name.clone() } else { format!("{path}\\{child_name}") };
+                walk(child, child_path, out, depth + 1);
                 unsafe {
                     let _ = RegCloseKey(child);
                 }
@@ -170,8 +181,8 @@ fn settings() -> BTreeMap<String, u64> {
     }
     let mut out = BTreeMap::new();
     let mut root = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, windows::core::w!("Software\\SolidWorks"), None, KEY_READ, &mut root) }.0 == 0 {
-        walk(root, "HKCU\\Software\\SolidWorks".into(), &mut out, 0);
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(SETTINGS_ROOT), None, KEY_READ, &mut root) }.0 == 0 {
+        walk(root, String::new(), &mut out, 0);
         unsafe {
             let _ = RegCloseKey(root);
         }
@@ -179,13 +190,39 @@ fn settings() -> BTreeMap<String, u64> {
     out
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf29ce484222325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+fn changed(before: &BTreeMap<(String, String), Value>, after: &BTreeMap<(String, String), Value>) -> Vec<(String, String)> {
+    let keys: BTreeSet<&(String, String)> = before.keys().chain(after.keys()).collect();
+    keys.into_iter().filter(|k| before.get(*k) != after.get(*k)).cloned().collect()
 }
 
-fn changed(before: &BTreeMap<String, u64>, after: &BTreeMap<String, u64>) -> Vec<String> {
-    let keys: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-    keys.into_iter().filter(|k| before.get(*k) != after.get(*k)).cloned().collect()
+/// Put back the values the run changed: old values rewritten, new ones deleted. Returns the
+/// ones that could not be restored. SOLIDWORKS keeps some settings in memory and writes them
+/// when it quits, so a later write by SOLIDWORKS itself cannot be undone from here.
+fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)]) -> Vec<String> {
+    let mut failed = Vec::new();
+    for (path, name) in keys {
+        let full = if path.is_empty() { SETTINGS_ROOT.to_string() } else { format!("{SETTINGS_ROOT}\\{path}") };
+        let mut key = HKEY::default();
+        let opened = unsafe {
+            RegOpenKeyExW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(full.as_str()), None, KEY_WRITE, &mut key)
+        };
+        if opened.0 != 0 {
+            failed.push(format!("{path}\\{name}"));
+            continue;
+        }
+        let value_name = windows::core::HSTRING::from(name.as_str());
+        let status = match before.get(&(path.clone(), name.clone())) {
+            Some((kind, data)) => unsafe { RegSetValueExW(key, &value_name, None, REG_VALUE_TYPE(*kind), Some(data)) },
+            None => unsafe { RegDeleteValueW(key, &value_name) },
+        };
+        if status.0 != 0 {
+            failed.push(format!("{path}\\{name}"));
+        }
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+    }
+    failed
 }
 
 /// The scratch part the walk works on. It is never saved.
@@ -317,6 +354,7 @@ impl Sweep {
 
     fn one(&mut self, context: &str, name: &str, id: i32, frame: Option<u64>, view: Option<Rect>) -> Next {
         let started = Instant::now();
+        let chrome_before = frame.map(win::frame_parts);
         let before = win::visible(self.pid);
         let worker = run_command(id);
         let (mut answer, after) = self.settle(&before, &worker);
@@ -340,6 +378,17 @@ impl Sweep {
             answer = worker.recv_timeout(Duration::from_secs(10)).ok();
         }
         let lost = self.process.as_ref().is_some_and(|p| p.exited());
+        // The command is closed: the main window should look as it did before it.
+        let mut gone = Vec::new();
+        if let (Some(f), Some(old), false) = (frame, chrome_before.as_ref(), lost) {
+            std::thread::sleep(Duration::from_millis(400));
+            gone = win::lost_parts(old, &win::frame_parts(f));
+            if !gone.is_empty() {
+                // A toolbar may be rebuilt a moment later; look once more before calling it lost.
+                std::thread::sleep(Duration::from_millis(1200));
+                gone = win::lost_parts(old, &win::frame_parts(f));
+            }
+        }
         let status = if lost {
             "LOST"
         } else if answer.is_none() {
@@ -360,6 +409,7 @@ impl Sweep {
             seconds: started.elapsed().as_secs_f64(),
             windows,
             stuck,
+            lost: gone,
         }));
         if lost {
             problem("CRASH", "critical", format!("{context} / {name}"), "SOLIDWORKS завершился во время команды");
@@ -527,7 +577,9 @@ pub fn run(options: Options) -> i32 {
     commands.sort_by_key(|(_, id)| *id);
     let mut seen = BTreeSet::new();
     commands.retain(|(_, id)| *id > 0 && seen.insert(*id));
-    let planned = commands.iter().filter(|(n, _)| allowed(n, &options)).count();
+    let allowed_count = commands.iter().filter(|(n, _)| allowed(n, &options)).count();
+    let per_context = if options.limit == 0 { allowed_count } else { options.limit.min(allowed_count) };
+    let planned = per_context * options.contexts.iter().filter(|c| ["none", "part", "sketch"].contains(&c.as_str())).count();
     emit(&Event::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
         pid,
@@ -535,11 +587,12 @@ pub fn run(options: Options) -> i32 {
         executable,
         commands_total: commands.len(),
         planned,
+        allowed: allowed_count,
     });
     if options.plan {
         for (name, id) in &commands {
             let status = if allowed(name, &options) { "PLANNED" } else { "SKIPPED" };
-            emit(&Event::Command(CommandRecord { context: "plan".into(), name: name.clone(), id: *id, status: status.into(), seconds: 0.0, windows: vec![], stuck: false }));
+            emit(&Event::Command(CommandRecord { context: "plan".into(), name: name.clone(), id: *id, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![] }));
         }
         return 0;
     }
@@ -562,6 +615,7 @@ pub fn run(options: Options) -> i32 {
         totals: BTreeMap::new(),
     };
     let frame = frame_of(pid);
+    let chrome_at_start = frame.map(win::frame_parts);
     let contexts = sweep.options.contexts.clone();
     let mut go = true;
     if contexts.iter().any(|c| c == "none") {
@@ -592,21 +646,46 @@ pub fn run(options: Options) -> i32 {
             let _ = app.call("QuitDoc", &[Arg::S(&part.title)]);
         }
     }
+    if let (Some(f), Some(start)) = (frame, chrome_at_start.as_ref()) {
+        if !sweep.process.as_ref().is_some_and(|p| p.exited()) {
+            std::thread::sleep(Duration::from_millis(1500));
+            let gone = win::lost_parts(start, &win::frame_parts(f));
+            if !gone.is_empty() {
+                let shown: Vec<_> = gone.iter().take(8).cloned().collect();
+                problem(
+                    "FRAME_ELEMENT_LOST",
+                    "high",
+                    "главное окно после обхода",
+                    format!("после обхода нет того, что было видно до него ({}): {}", gone.len(), shown.join("; ")),
+                );
+            }
+        }
+    }
     let changed = changed(&registry_before, &settings());
     if !changed.is_empty() {
-        let shown: Vec<_> = changed.iter().take(12).cloned().collect();
-        problem(
-            "SETTINGS_CHANGED",
-            "medium",
-            "реестр SOLIDWORKS",
-            format!("изменилось значений: {}; первые: {}", changed.len(), shown.join("; ")),
-        );
+        let failed = restore(&registry_before, &changed);
+        let shown: Vec<String> = changed.iter().take(8).map(|(p, n)| format!("{p}\\{n}")).collect();
+        if failed.is_empty() {
+            problem(
+                "SETTINGS_RESTORED",
+                "info",
+                "реестр SOLIDWORKS",
+                format!("обход изменил значений: {}; все возвращены как были: {}", changed.len(), shown.join("; ")),
+            );
+        } else {
+            problem(
+                "SETTINGS_CHANGED",
+                "medium",
+                "реестр SOLIDWORKS",
+                format!("обход изменил значений: {}; не удалось вернуть {}: {}", changed.len(), failed.len(), failed.iter().take(8).cloned().collect::<Vec<_>>().join("; ")),
+            );
+        }
     }
     let total = |k| sweep.totals.get(k).copied().unwrap_or(0);
     let ran: usize = sweep.totals.values().sum();
     emit(&Event::Done {
         ran,
-        skipped: sweep.commands.len().saturating_sub(planned),
+        skipped: sweep.commands.len().saturating_sub(allowed_count),
         opened_ui: total("OPENED_UI"),
         unavailable: total("UNAVAILABLE"),
         seconds: started.elapsed().as_secs_f64(),
@@ -633,6 +712,7 @@ pub fn inspect(pid: u32, host: bool) -> i32 {
         seconds: 0.0,
         windows,
         stuck: false,
+        lost: vec![],
     }));
     0
 }

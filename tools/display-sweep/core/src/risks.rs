@@ -30,10 +30,11 @@ pub struct Provider {
     pub exports: Exports,
 }
 
-/// Where each DLL name would be found. The first origin found for a name wins.
+/// Every copy of each DLL name. An installation can ship several copies of one DLL in
+/// different folders; an import is satisfied when any of them exports the symbol.
 #[derive(Debug, Default)]
 pub struct Providers {
-    pub by_name: HashMap<String, Provider>,
+    pub by_name: HashMap<String, Vec<Provider>>,
     pub unreadable: Vec<(PathBuf, String)>,
 }
 
@@ -53,8 +54,8 @@ impl Providers {
             };
             // A placeholder in system32 only points to a builtin; Wine's own copy answers.
             let placeholder = origin == Origin::Native && (image.wine_builtin || is_placeholder(&path));
-            if !placeholder && !self.by_name.contains_key(&name) {
-                self.by_name.insert(name, Provider { origin, path: path.clone(), exports: image.exports.clone() });
+            if !placeholder {
+                self.by_name.entry(name).or_default().push(Provider { origin, path: path.clone(), exports: image.exports.clone() });
             }
             if let Some(list) = keep.as_deref_mut() {
                 list.push((path, image));
@@ -100,6 +101,9 @@ fn collect(root: &Path, recurse: bool, out: &mut Vec<PathBuf>) {
 /// What a SOLIDWORKS import meets.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 pub enum Status {
+    /// Between two modules of SOLIDWORKS itself: SOLIDWORKS loads, so this is the analysis
+    /// (a copy or an export form it could not read), not Wine. Counted, never listed.
+    AppInternal,
     MissingDll,
     MissingExport,
     Stub,
@@ -111,6 +115,7 @@ pub enum Status {
 impl Status {
     fn kind(&self) -> &'static str {
         match self {
+            Status::AppInternal => "APP_INTERNAL_UNRESOLVED",
             Status::MissingDll => "MISSING_DLL",
             Status::MissingExport => "MISSING_EXPORT",
             Status::Stub => "WINE_STUB",
@@ -141,6 +146,8 @@ pub struct Totals {
     pub unresolved_apiset: usize,
     pub by_status: BTreeMap<String, usize>,
     pub unreadable_files: usize,
+    /// Imports between SOLIDWORKS modules this analysis could not match (not Wine's fault).
+    pub app_internal_unresolved: usize,
     pub source_checked: bool,
 }
 
@@ -167,7 +174,13 @@ pub fn analyze(modules: &[(PathBuf, Image)], providers: &Providers, source: Opti
                 totals.unresolved_apiset += 1;
                 continue;
             }
-            let hit = hits.entry((import.dll.clone(), import.symbol.clone())).or_insert(Hit {
+            if status == Status::AppInternal {
+                totals.app_internal_unresolved += 1;
+                continue;
+            }
+            // A missing DLL is one problem, however many of its functions are imported.
+            let symbol = if status == Status::MissingDll { Symbol::Name("*".into()) } else { import.symbol.clone() };
+            let hit = hits.entry((import.dll.clone(), symbol)).or_insert(Hit {
                 importers: BTreeSet::new(),
                 static_import: false,
                 status,
@@ -186,8 +199,9 @@ pub fn analyze(modules: &[(PathBuf, Image)], providers: &Providers, source: Opti
         let area = area(&dll);
         let ui = matches!(area, "ui" | "graphics");
         let severity = match (&hit.status, hit.static_import) {
-            (Status::MissingDll | Status::MissingExport, true) => Severity::High,
-            (Status::MissingDll | Status::MissingExport, false) => Severity::Medium,
+            (Status::MissingExport, true) => Severity::High,
+            (Status::MissingExport, false) | (Status::MissingDll, true) => Severity::Medium,
+            (Status::MissingDll, false) => Severity::Low,
             (Status::Stub, _) if ui => Severity::High,
             (Status::Stub, _) => Severity::Medium,
             (_, _) if ui => Severity::Medium,
@@ -239,23 +253,23 @@ fn exported(exports: &Exports, symbol: &Symbol) -> bool {
 }
 
 fn resolve(dll: &str, symbol: &Symbol, providers: &Providers, source: Option<&SourceIndex>, depth: u8) -> Option<(Status, String)> {
-    let Some(provider) = providers.by_name.get(dll) else {
-        return Some((Status::MissingDll, format!("{dll} не найдена ни в SOLIDWORKS, ни в префиксе, ни в Wine")));
+    let Some(copies) = providers.by_name.get(dll) else {
+        return Some((Status::MissingDll, format!("{dll} нет ни в SOLIDWORKS, ни в префиксе, ни в Wine")));
     };
-    if !exported(&provider.exports, symbol) {
-        let place = match provider.origin {
-            Origin::Wine => "Wine",
-            Origin::Native => "нативная DLL префикса",
-            Origin::App => "DLL SOLIDWORKS",
-        };
-        return Some((Status::MissingExport, format!("{place} не экспортирует эту функцию")));
-    }
-    if provider.origin != Origin::Wine {
+    // Any copy outside Wine that exports it answers the import.
+    if copies.iter().any(|p| p.origin != Origin::Wine && exported(&p.exports, symbol)) {
         return None;
     }
+    let Some(wine) = copies.iter().find(|p| p.origin == Origin::Wine && exported(&p.exports, symbol)) else {
+        if copies.iter().all(|p| p.origin == Origin::App) {
+            return Some((Status::AppInternal, String::new()));
+        }
+        let place = if copies.iter().any(|p| p.origin == Origin::Wine) { "Wine" } else { "нативная DLL префикса" };
+        return Some((Status::MissingExport, format!("{place} не экспортирует эту функцию")));
+    };
     if let Symbol::Name(name) = symbol {
         if depth < 4 {
-            if let Some((_, target_dll, target)) = provider.exports.forwards.iter().find(|(n, _, _)| n == name) {
+            if let Some((_, target_dll, target)) = wine.exports.forwards.iter().find(|(n, _, _)| n == name) {
                 return resolve(target_dll, target, providers, source, depth + 1)
                     .map(|(s, d)| (s, format!("{d} (переадресация {dll} → {target_dll})")));
             }
@@ -291,7 +305,8 @@ mod tests {
             Spec {
                 imports: &[
                     ("user32.dll", &["GetWindowRect", "DrawCaptionTempA", "NoSuchExport"]),
-                    ("sldhelper.dll", &["Help"]),
+                    ("sldhelper.dll", &["Help", "OnlyInTheOtherCopy"]),
+                    ("sldcore.dll", &["Gone"]),
                     ("nothere.dll", &["X"]),
                     ("api-ms-win-core-foo-l1-1-0.dll", &["Y"]),
                 ],
@@ -302,6 +317,10 @@ mod tests {
             },
         );
         write(&sw.join("sub"), "sldhelper.dll", Spec { imports: &[], delayed: &[], exports: &["Help"], forwards: &[], wine: false });
+        // A second, different copy of the same DLL elsewhere in the installation.
+        std::fs::create_dir_all(sw.join("other")).unwrap();
+        write(&sw.join("other"), "sldhelper.dll", Spec { imports: &[], delayed: &[], exports: &["OnlyInTheOtherCopy"], forwards: &[], wine: false });
+        write(&sw.join("sub"), "sldcore.dll", Spec { imports: &[], delayed: &[], exports: &["Other"], forwards: &[], wine: false });
         write(&wine, "user32.dll", Spec { imports: &[], delayed: &[], exports: &["GetWindowRect", "DrawCaptionTempA"], forwards: &[], wine: true });
         write(&wine, "uxtheme.dll", Spec { imports: &[], delayed: &[], exports: &["LayoutThing"], forwards: &[], wine: true });
 
@@ -321,12 +340,14 @@ mod tests {
             vec![
                 ("WINE_STUB".into(), "user32.dll!DrawCaptionTempA".into(), Severity::High),
                 ("MISSING_EXPORT".into(), "user32.dll!NoSuchExport".into(), Severity::High),
-                ("MISSING_DLL".into(), "nothere.dll!X".into(), Severity::High),
                 ("WINE_FIXME_STUB".into(), "uxtheme.dll!LayoutThing".into(), Severity::Medium),
+                ("MISSING_DLL".into(), "nothere.dll!*".into(), Severity::Medium),
             ]
         );
         assert_eq!(totals.unresolved_apiset, 1);
-        assert_eq!(totals.modules, 2);
+        // sldcore.dll!Gone: between SOLIDWORKS modules, counted but not listed.
+        assert_eq!(totals.app_internal_unresolved, 1);
+        assert_eq!(totals.modules, 4);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

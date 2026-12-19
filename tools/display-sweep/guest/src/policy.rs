@@ -9,6 +9,9 @@ pub const DENY: &[&str] = &[
     "restart", "reset", "revert", "reload", "login", "logout", "signin", "sign_in", "3dexperience", "cloud", "share",
     "collab", "record", "run", "schedul", "pdm", "vault", "checkin", "checkout", "workgroup", "rx", "edrawings",
     "launch", "partner", "store", "market", "3dcontent", "rename", "replace", "purge", "uninstall", "install",
+    // Show or hide parts of the main window; the choice is saved and outlives the run.
+    "toolbar", "commandmanager", "cmdmgr", "taskpane", "statusbar", "fullscreen", "menu", "customiz", "workspace",
+    "tabs", "ribbon", "layout", "dock", "flyout",
 ];
 
 pub struct Options {
@@ -46,7 +49,7 @@ mod tests {
     #[test]
     fn the_policy_keeps_dangerous_commands_out() {
         let o = options();
-        for name in ["swCommands_Exit", "swCommands_Save_As", "swCommands_Print", "swCommands_Toggle_Grid", "swCommands_Open", "swCommands_RunMacro"] {
+        for name in ["swCommands_Exit", "swCommands_Save_As", "swCommands_Print", "swCommands_Toggle_Grid", "swCommands_Open", "swCommands_RunMacro", "swCommands_CommandManager", "swCommands_View_Toolbar_Standard", "swCommands_FullScreen"] {
             assert!(!allowed(name, &o), "{name}");
         }
         for name in ["swCommands_Options", "swCommands_Mass_Properties", "swCommands_Measure", "swCommands_Fillet"] {

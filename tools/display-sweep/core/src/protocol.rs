@@ -18,7 +18,11 @@ pub enum Event {
         /// Windows path of SLDWORKS.exe.
         executable: String,
         commands_total: usize,
+        /// Commands this run will try: allowed ones, cut by --limit, in each context.
         planned: usize,
+        /// Commands the policy allows in one context, before --limit.
+        #[serde(default)]
+        allowed: usize,
     },
     /// Keep the window on screen until the host answers.
     Capture { seq: u32, hwnd: u64, rect: Rect, title: String },
@@ -42,6 +46,10 @@ pub struct CommandRecord {
     /// The new windows could not be closed by Cancel, Close or Escape.
     #[serde(default)]
     pub stuck: bool,
+    /// Parts of the main window that were visible before the command and are gone after it was
+    /// closed (toolbars, CommandManager, panels, the menu), as "class [l,t,r,b]" or "menu: N → M".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

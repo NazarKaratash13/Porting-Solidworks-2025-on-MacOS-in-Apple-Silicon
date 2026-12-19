@@ -111,6 +111,9 @@ pub struct Report {
     pub gone: Vec<Finding>,
     /// What this run did not or could not check.
     pub not_checked: Vec<String>,
+    /// Problems of the run itself that make its results incomplete (shown first).
+    #[serde(default)]
+    pub warnings: Vec<String>,
     /// Exit status for automation: true when a NEW critical or high finding exists.
     pub gate_failed: bool,
 }
@@ -169,9 +172,9 @@ impl Report {
             *self.counts.entry(format!("{}:{}", finding.part, severity_key(finding.severity))).or_default() += 1;
             *self.counts.entry(severity_key(finding.severity).into()).or_default() += 1;
         }
-        self.gate_failed = findings.iter().any(|f| {
-            f.severity <= Severity::High && f.part != "stubs" && f.baseline.as_deref() != Some("KNOWN")
-        });
+        self.gate_failed = findings
+            .iter()
+            .any(|f| f.severity <= Severity::High && confirmed(f) && f.baseline.as_deref() != Some("KNOWN"));
         self.findings = findings;
     }
 }
@@ -203,63 +206,98 @@ fn part_name(part: &str) -> &'static str {
     }
 }
 
-/// One page in Russian: totals, the worst findings of each part, coverage and blind spots.
+/// Seen for certain: on the screen, or a fact of the run (a crash, a hang, a lost toolbar).
+pub fn confirmed(f: &Finding) -> bool {
+    f.part != "stubs"
+        && (f.verified == "screen"
+            || ["CRASH", "COMMAND_HUNG", "FRAME_ELEMENT_LOST", "DIALOG_STUCK", "SETTINGS_CHANGED"].contains(&f.kind.as_str()))
+}
+
+fn line(f: &Finding) -> String {
+    let mark = if f.baseline.as_deref() == Some("NEW") { " (новое)" } else { "" };
+    let times = if f.weight > 1 { format!(", ×{}", f.weight) } else { String::new() };
+    format!("- **{}** {}{}: {}. {}{}\n", f.severity.word(), f.kind, mark, f.subject, f.detail, times)
+}
+
+/// One page in Russian: what is confirmed first, then coverage, static risks, and the
+/// unconfirmed signals only as counts.
 pub fn summary(report: &Report, top: usize) -> String {
     let mut out = String::new();
-    let count = |key: &str| report.counts.get(key).copied().unwrap_or(0);
     out.push_str(&format!("# Ночной прогон display-sweep — {}\n\n", report.created));
     if !report.revision.is_empty() {
         out.push_str(&format!("SOLIDWORKS {}.\n\n", report.revision));
     }
-    let new = report.findings.iter().filter(|f| f.baseline.as_deref() == Some("NEW")).count();
+    let sure: Vec<&Finding> = report.findings.iter().filter(|f| confirmed(f)).collect();
+    let unsure: Vec<&Finding> =
+        report.findings.iter().filter(|f| !confirmed(f) && f.part != "stubs" && f.severity < Severity::Info).collect();
+    let stubs: Vec<&Finding> = report.findings.iter().filter(|f| f.part == "stubs" && f.severity < Severity::Info).collect();
+    let by = |list: &[&Finding], s: Severity| list.iter().filter(|f| f.severity == s).count();
     out.push_str(&format!(
-        "Итого: критичных {}, высоких {}, средних {}, низких {}.",
-        count("critical"),
-        count("high"),
-        count("medium"),
-        count("low")
+        "Подтверждено: критичных {}, высоких {}, средних {}. Неподтверждённых сигналов: {}. Статических рисков Wine: {} (высоких {}).",
+        by(&sure, Severity::Critical),
+        by(&sure, Severity::High),
+        by(&sure, Severity::Medium),
+        unsure.len(),
+        stubs.len(),
+        by(&stubs, Severity::High)
     ));
     if report.findings.iter().any(|f| f.baseline.is_some()) {
-        out.push_str(&format!(" Новых по сравнению с эталоном: {new}, ушло: {}.", report.gone.len()));
+        let new = sure.iter().filter(|f| f.baseline.as_deref() == Some("NEW")).count();
+        out.push_str(&format!(" Новых подтверждённых с прошлого прогона: {new}, ушло: {}.", report.gone.len()));
     }
     out.push_str(if report.gate_failed {
-        " **Есть новые проблемы высокой важности.**\n\n"
+        " **Есть новые подтверждённые проблемы высокой важности.**\n\n"
     } else {
-        " Новых проблем высокой важности нет.\n\n"
+        " Новых подтверждённых проблем высокой важности нет.\n\n"
     });
-    for part in ["ui", "view", "stubs"] {
-        let rows: Vec<&Finding> = report.findings.iter().filter(|f| f.part == part).collect();
-        let coverage = report.coverage.get(part);
-        if rows.is_empty() && coverage.is_none() {
-            continue;
+    for warning in &report.warnings {
+        out.push_str(&format!("**Внимание:** {warning}\n\n"));
+    }
+    out.push_str("## Подтверждено\n\n");
+    if sure.is_empty() {
+        out.push_str("Ничего.\n\n");
+    } else {
+        for f in sure.iter().take(top) {
+            out.push_str(&line(f));
         }
-        out.push_str(&format!("## {}\n\n", part_name(part)));
-        if let Some(value) = coverage {
-            out.push_str(&format!("Охват: {}\n\n", coverage_line(value)));
+        if sure.len() > top {
+            out.push_str(&format!("- …и ещё {} в report.json\n", sure.len() - top));
         }
-        if rows.is_empty() {
-            out.push_str("Проблем не найдено.\n\n");
-            continue;
+        out.push('\n');
+    }
+    let coverage: Vec<String> = ["ui", "view", "stubs"]
+        .iter()
+        .filter_map(|p| report.coverage.get(*p).map(|v| format!("- {}: {}", part_name(p), coverage_line(v))))
+        .collect();
+    if !coverage.is_empty() {
+        out.push_str("## Охват\n\n");
+        out.push_str(&coverage.join("\n"));
+        out.push_str("\n\n");
+    }
+    if !stubs.is_empty() {
+        out.push_str("## Риски Wine (статически, до запуска команд)\n\n");
+        for f in stubs.iter().take(top) {
+            out.push_str(&line(f));
         }
-        for finding in rows.iter().take(top) {
-            let mark = match finding.baseline.as_deref() {
-                Some("NEW") => " (новое)",
-                _ => "",
-            };
-            let times = if finding.weight > 1 { format!(", ×{}", finding.weight) } else { String::new() };
-            out.push_str(&format!(
-                "- **{}** {}{}: {}. {}{}\n",
-                finding.severity.word(),
-                finding.kind,
-                mark,
-                finding.subject,
-                finding.detail,
-                times
-            ));
+        if stubs.len() > top {
+            out.push_str(&format!("- …и ещё {} в report.json\n", stubs.len() - top));
         }
-        if rows.len() > top {
-            out.push_str(&format!("- …и ещё {} в report.json\n", rows.len() - top));
+        out.push('\n');
+    }
+    if !unsure.is_empty() {
+        out.push_str("## Не подтверждено (шум, нужен снимок экрана)\n\n");
+        let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+        for f in &unsure {
+            *kinds.entry(f.kind.as_str()).or_default() += 1;
         }
+        let list: Vec<String> = kinds.into_iter().map(|(k, n)| format!("{k} ×{n}")).collect();
+        out.push_str(&format!("{}. Подробно в report.json.\n\n", list.join(", ")));
+    }
+    let info: Vec<&Finding> = report.findings.iter().filter(|f| f.severity == Severity::Info && f.part != "stubs").collect();
+    for f in info.iter().take(3) {
+        out.push_str(&format!("К сведению: {}: {}.\n", f.kind, f.detail));
+    }
+    if !info.is_empty() {
         out.push('\n');
     }
     if !report.gone.is_empty() {
@@ -310,17 +348,19 @@ mod tests {
             f("ui", "NO_GLYPHS", Severity::High, "A"),
             f("view", "VIEW_MISSING", Severity::Critical, "Front"),
             f("ui", "LAYOUT_EMPTY", Severity::Medium, "B"),
+            Finding::new("ui", "NO_GLYPHS", Severity::Low, "C".into(), "x".into(), "guest"),
         ];
         report.finish(Some(&base));
         let order: Vec<_> = report.findings.iter().map(|f| f.subject.as_str()).collect();
-        assert_eq!(order, ["Front", "A", "user32!X", "B"]);
+        assert_eq!(order, ["Front", "A", "user32!X", "B", "C"]);
         assert_eq!(report.findings[1].weight, 2);
         assert_eq!(report.findings[1].baseline.as_deref(), Some("KNOWN"));
         assert_eq!(report.findings[0].baseline.as_deref(), Some("NEW"));
         assert_eq!(report.gone.len(), 1);
         assert!(report.gate_failed);
         let text = summary(&report, 5);
-        assert!(text.contains("Картинка") && text.contains("Ушло с прошлого раза") && text.contains("(новое)"));
+        assert!(text.contains("## Подтверждено") && text.contains("Ушло с прошлого раза") && text.contains("(новое)"));
+        assert!(text.contains("Не подтверждено") && text.contains("Риски Wine"));
         assert!(text.lines().count() < 60);
     }
 

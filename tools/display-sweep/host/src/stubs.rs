@@ -128,6 +128,7 @@ pub fn run(inputs: &Inputs, report: &mut Report) -> Result<(), String> {
         "импортов": totals.imports,
         "нечитаемых файлов": totals.unreadable_files,
         "API-наборов без файла": totals.unresolved_apiset,
+        "внутренних импортов SOLIDWORKS не сопоставлено (не Wine, не в списке)": totals.app_internal_unresolved,
     });
     report.findings.extend(findings);
     if source.is_none() {

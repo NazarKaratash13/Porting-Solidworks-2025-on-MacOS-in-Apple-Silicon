@@ -15,7 +15,7 @@ use windows::Win32::UI::Controls::{LVM_GETITEMCOUNT, TB_BUTTONCOUNT, TVM_GETCOUN
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetParent, GetWindowLongW, GetWindowRect,
-    GetLayeredWindowAttributes, GetWindowThreadProcessId, IsWindow, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, IsWindowVisible, PostMessageW, SendMessageTimeoutW, CB_GETCOUNT, GA_ROOT,
+    GetLayeredWindowAttributes, GetMenu, GetMenuItemCount, GetWindowThreadProcessId, IsWindow, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, IsWindowVisible, PostMessageW, SendMessageTimeoutW, CB_GETCOUNT, GA_ROOT,
     GWL_STYLE, LB_GETCOUNT, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_CLOSE, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
 };
 
@@ -166,6 +166,33 @@ pub fn new_groups(before: &BTreeSet<u64>, after: &BTreeSet<u64>) -> Vec<(u64, Ve
         }
     }
     groups
+}
+
+/// What the main window shows around the document: every visible child of the frame with some
+/// area, by class and place (handles may change when a toolbar is rebuilt), and the menu size.
+pub fn frame_parts(frame: u64) -> (BTreeSet<String>, i32) {
+    let mut parts = BTreeSet::new();
+    for child in descendants(hwnd(frame)) {
+        if !unsafe { IsWindowVisible(child) }.as_bool() {
+            continue;
+        }
+        let r = rect_of(child);
+        if (r[2] - r[0]) * (r[3] - r[1]) >= 400 {
+            parts.insert(format!("{} {:?}", class_of(child), r));
+        }
+    }
+    let menu = unsafe { GetMenu(hwnd(frame)) };
+    let items = if menu.is_invalid() { 0 } else { unsafe { GetMenuItemCount(Some(menu)) } };
+    (parts, items)
+}
+
+/// What disappeared between two frame_parts snapshots.
+pub fn lost_parts(before: &(BTreeSet<String>, i32), after: &(BTreeSet<String>, i32)) -> Vec<String> {
+    let mut out: Vec<String> = before.0.difference(&after.0).cloned().collect();
+    if after.1 < before.1 {
+        out.push(format!("menu: {} → {}", before.1, after.1));
+    }
+    out
 }
 
 /// Count pixels that differ clearly from the most common colour of a BGRA buffer.

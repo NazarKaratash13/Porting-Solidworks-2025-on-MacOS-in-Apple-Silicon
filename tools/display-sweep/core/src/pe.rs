@@ -14,7 +14,8 @@ const MAX_SECTIONS: usize = 96;
 const MAX_DESCRIPTORS: usize = 4096;
 const MAX_THUNKS: usize = 65536;
 const MAX_EXPORTS: usize = 131072;
-const MAX_NAME: usize = 512;
+// C++ names of the 3DEXPERIENCE libraries inside SOLIDWORKS run to well over 1 KB.
+const MAX_NAME: usize = 8192;
 const HEADER_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug)]
@@ -344,7 +345,8 @@ fn read_exports<R: Read + Seek>(r: &mut Reader<R>, rva: u32, size: u32, out: &mu
     let mut named_index = vec![None; functions];
     for i in 0..names {
         let at = r.u32(names_at + (i * 4) as u32)?;
-        let name = r.cstr(at)?;
+        // One unreadable name must not hide the other exports.
+        let Ok(name) = r.cstr(at) else { continue };
         let index = r.u16(ordinals_at + (i * 2) as u32)? as usize;
         if index < functions {
             named_index[index] = Some(name.clone());
@@ -361,7 +363,7 @@ fn read_exports<R: Read + Seek>(r: &mut Reader<R>, rva: u32, size: u32, out: &mu
             out.ordinals.insert(ordinal as u16);
         }
         if forwarded(target) {
-            let text = r.cstr(target)?;
+            let Ok(text) = r.cstr(target) else { continue };
             if let Some((module, symbol)) = text.split_once('.') {
                 let module = module.to_ascii_lowercase();
                 let module = if module.contains('.') { module } else { format!("{module}.dll") };
@@ -584,6 +586,15 @@ mod tests {
             image.exports.forwards,
             vec![("Gamma".into(), "kernelbase.dll".into(), Symbol::Name("Gamma".into()))]
         );
+    }
+
+    #[test]
+    fn long_cpp_names_are_read() {
+        let long = format!("?{}@@YAXXZ", "CATBaseUnknown".repeat(80));
+        let bytes = pe(&Spec { imports: &[("js0group.dll", &[long.as_str()])], delayed: &[], exports: &[long.as_str(), "Short"], forwards: &[], wine: false });
+        let image = parse_bytes(&bytes).unwrap();
+        assert!(image.exports.names.contains(&long));
+        assert_eq!(image.imports[0].symbol, Symbol::Name(long));
     }
 
     #[test]

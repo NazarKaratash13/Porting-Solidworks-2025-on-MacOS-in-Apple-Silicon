@@ -110,7 +110,7 @@ fn night(mut args: Args) -> Result<i32, String> {
     let register = args.path("--risks").or_else(|| default_register.is_file().then_some(default_register));
     let mut guest_args = guest_args;
     if quick && guest_args.is_empty() {
-        guest_args = ["--contexts", "part", "--limit", "5"].map(OsString::from).to_vec();
+        guest_args = ["--contexts", "part", "--limit", "15"].map(OsString::from).to_vec();
     }
     let options = night::Options {
         config,

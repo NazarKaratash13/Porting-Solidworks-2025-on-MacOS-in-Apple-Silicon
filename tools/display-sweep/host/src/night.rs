@@ -112,6 +112,10 @@ struct Screens {
     replay_host: PathBuf,
     pid: Option<u32>,
     dir: PathBuf,
+    /// Whether macOS lets this process take pictures of windows: checked once, before the first.
+    permission: Option<Result<(), String>>,
+    taken: u32,
+    failed: Vec<String>,
 }
 
 impl Screens {
@@ -142,6 +146,14 @@ impl Screens {
             meta.reason = "не найден процесс macOS с окнами SOLIDWORKS".into();
             return meta;
         };
+        if self.permission.is_none() {
+            self.permission = Some(self.preflight(pid));
+        }
+        if let Some(Err(reason)) = &self.permission {
+            meta.reason = reason.clone();
+            self.failed.push(reason.clone());
+            return meta;
+        }
         // Give WineMac a moment to publish the frame of a window that just opened.
         std::thread::sleep(Duration::from_millis(350));
         let windows = self.inventory(pid);
@@ -151,16 +163,44 @@ impl Screens {
             return meta;
         };
         let file = self.dir.join(format!("captures/{seq:04}.png"));
-        let status = Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-l", &id.to_string()]).arg(&file).status();
+        let output = Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-l", &id.to_string()]).arg(&file).output();
         meta.cocoa_id = Some(id);
         meta.cocoa_bounds = Some(bounds);
         meta.scale = Some(scale);
-        if status.map(|s| s.success()).unwrap_or(false) && file.is_file() {
-            meta.status = "ok".into();
-        } else {
-            meta.reason = "screencapture не сохранил снимок (нужно разрешение «Запись экрана»)".into();
+        match output {
+            Ok(o) if o.status.success() && file.is_file() => {
+                meta.status = "ok".into();
+                self.taken += 1;
+            }
+            Ok(o) => {
+                let said = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                meta.reason = format!("screencapture окна {id}: {}", if said.is_empty() { "снимок не сохранён".into() } else { said });
+                self.failed.push(meta.reason.clone());
+            }
+            Err(e) => {
+                meta.reason = format!("screencapture не запустился: {e}");
+                self.failed.push(meta.reason.clone());
+            }
         }
         meta
+    }
+
+    /// ReplayHost asks macOS (CGPreflightScreenCaptureAccess) whether this process may record
+    /// the screen; without that permission every window picture fails the same way.
+    fn preflight(&self, pid: u32) -> Result<(), String> {
+        let probe = self.dir.join("captures/preflight.png");
+        let output = Command::new(&self.replay_host).args(["capture", &pid.to_string()]).arg(&probe).output();
+        let _ = fs::remove_file(&probe);
+        match output {
+            Ok(o) if o.status.code() == Some(4) => Err(
+                "нет разрешения «Запись экрана»: Системные настройки → Конфиденциальность и безопасность → \
+                 Запись экрана и системного звука → включить Терминал (или приложение, из которого запущен \
+                 display-sweep), затем закрыть и снова открыть Терминал"
+                    .into(),
+            ),
+            // Other answers (main window hidden, minimised) do not tell about the permission.
+            _ => Ok(()),
+        }
     }
 }
 
@@ -202,7 +242,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         Some(path) => path.clone(),
         None => return Err("нужен --replay-host (собранный ReplayHost.swift)".into()),
     };
-    let mut screens = Screens { replay_host, pid: options.host_pid, dir: dir.clone() };
+    let mut screens = Screens { replay_host, pid: options.host_pid, dir: dir.clone(), permission: None, taken: 0, failed: Vec::new() };
 
     let mut command = Command::new(&wine);
     command
@@ -267,6 +307,17 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     let mut report = sweep_core::report::Report::new(created);
     if !status.success() && status.code() != Some(1) {
         report.not_checked.push(format!("sw-sweep.exe завершился с кодом {:?}; см. guest-stderr.log и events.jsonl", status.code()));
+    }
+    if !screens.failed.is_empty() {
+        let mut reasons = screens.failed.clone();
+        reasons.sort();
+        reasons.dedup();
+        report.warnings.push(format!(
+            "Снимков экрана получено {} из {}; без них окна и виды не сверены с экраном. Причина: {}",
+            screens.taken,
+            screens.taken as usize + screens.failed.len(),
+            reasons.into_iter().take(3).collect::<Vec<_>>().join(" | ")
+        ));
     }
     let run = crate::analyze::Run::load(&dir).map_err(|e| e.to_string())?;
     crate::analyze::analyze(&run, &mut report, &sweep_core::imagecmp::Options::default());

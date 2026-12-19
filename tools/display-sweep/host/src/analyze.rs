@@ -118,6 +118,17 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
     if record.stuck {
         out.push(Finding::new("ui", "DIALOG_STUCK", Severity::Medium, place.clone(), "окно не закрылось по Cancel, Close и Escape".into(), "guest"));
     }
+    if !record.lost.is_empty() {
+        let shown: Vec<_> = record.lost.iter().take(6).cloned().collect();
+        out.push(Finding::new(
+            "ui",
+            "FRAME_ELEMENT_LOST",
+            Severity::High,
+            place.clone(),
+            format!("после команды и её закрытия в главном окне пропало ({}): {}", record.lost.len(), shown.join("; ")),
+            "guest",
+        ));
+    }
     for w in &record.windows {
         let window = if w.title.is_empty() { format!("{place} → [{}]", w.class) } else { format!("{place} → «{}»", short(&w.title)) };
         // Controls that should show text but have no area at all.
@@ -272,16 +283,17 @@ fn severity(word: &str) -> Severity {
 
 /// Everything the guest and the host recorded, as findings and coverage.
 pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
-    let (mut ran, mut opened, mut unavailable, mut skipped, mut planned) = (0, 0, 0, 0, 0);
+    let (mut ran, mut opened, mut unavailable, mut skipped, mut planned, mut allowed) = (0, 0, 0, 0, 0, 0);
     let mut compared = (0u32, 0u32);
     let mut findings = Vec::new();
     let mut saw_commands = false;
     let mut saw_views = false;
     for event in &run.events {
         match event {
-            Event::Hello { revision, planned: p, .. } => {
+            Event::Hello { revision, planned: p, allowed: a, .. } => {
                 report.revision = revision.clone();
                 planned = *p;
+                allowed = *a;
             }
             Event::Command(record) => {
                 saw_commands = true;
@@ -307,8 +319,9 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
     if saw_commands {
         report.coverage.insert(
             "ui".into(),
-            serde_json::json!({"команд выполнено": ran, "из запланированных": planned, "открыли окно": opened,
-                               "недоступны в этом контексте": unavailable, "пропущено политикой": skipped}),
+            serde_json::json!({"выполнено команд": format!("{ran} из {planned} запланированных"),
+                               "разрешено политикой": allowed, "запрещено политикой": skipped,
+                               "открыли окно": opened, "недоступны в этом состоянии": unavailable}),
         );
     }
     if saw_views {
@@ -386,6 +399,7 @@ mod tests {
             seconds: 1.0,
             windows: vec![window(frame, vec![shown, lost, never, flat], Some(1))],
             stuck: true,
+            lost: vec!["CommandManager [0, 60, 1400, 140]".into()],
         };
         write_run(&dir, &[]);
         screen.save(dir.join("captures/0001.png")).unwrap();
@@ -394,7 +408,7 @@ mod tests {
         let mut out = Vec::new();
         ui_findings(&run, &record, &mut out);
         let kinds: Vec<(&str, &str)> = out.iter().map(|f| (f.kind.as_str(), f.subject.rsplit('«').next().unwrap())).collect();
-        assert_eq!(kinds, [("DIALOG_STUCK", "none/Options"), ("LAYOUT_EMPTY", "Zero»"), ("NOT_PRESENTED", "Cancel»"), ("NO_GLYPHS", "Apply»")]);
+        assert_eq!(kinds, [("DIALOG_STUCK", "none/Options"), ("FRAME_ELEMENT_LOST", "none/Options"), ("LAYOUT_EMPTY", "Zero»"), ("NOT_PRESENTED", "Cancel»"), ("NO_GLYPHS", "Apply»")]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -407,7 +421,7 @@ mod tests {
         w.ex_style = 0x0008_0000;
         w.layered_attributes = Some(false);
         w.over_view = true;
-        let record = CommandRecord { context: "part".into(), name: "swCommands_X".into(), id: 2, status: "OPENED_UI".into(), seconds: 0.5, windows: vec![w], stuck: false };
+        let record = CommandRecord { context: "part".into(), name: "swCommands_X".into(), id: 2, status: "OPENED_UI".into(), seconds: 0.5, windows: vec![w], stuck: false, lost: vec![] };
         let run = Run { dir: dir.clone(), events: vec![] };
         let mut out = Vec::new();
         ui_findings(&run, &record, &mut out);
