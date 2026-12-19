@@ -56,6 +56,10 @@ pub struct CommandRecord {
     /// closed (toolbars, CommandManager, panels, the menu), as "class [l,t,r,b]" or "menu: N → M".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lost: Vec<String>,
+    /// Selections tried before the command when it opened nothing without one ("face", "edge",
+    /// "feature", "plane"); the last one is what the record shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,7 +251,7 @@ mod tests {
     }
 
     fn command(context: &str, name: &str, status: &str) -> Event {
-        Event::Command(CommandRecord { context: context.into(), name: name.into(), id: 1, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![] })
+        Event::Command(CommandRecord { context: context.into(), name: name.into(), id: 1, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] })
     }
 
     #[test]

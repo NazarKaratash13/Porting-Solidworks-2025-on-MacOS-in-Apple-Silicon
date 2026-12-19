@@ -116,6 +116,8 @@ pub struct Options {
     pub shots: bool,
     pub shots_mb: u64,
     pub keep_captures: bool,
+    /// Run again the part commands that opened nothing in an earlier version without selections.
+    pub retry_no_ui: bool,
 }
 
 fn now() -> String {
@@ -432,6 +434,7 @@ pub struct Meter {
     pub dropped_done: usize,
     restarts: u32,
     problems: usize,
+    opened: usize,
     current: String,
     drawn: Option<Instant>,
     last: String,
@@ -449,7 +452,7 @@ fn terminal_width() -> Option<usize> {
 impl Meter {
     pub fn new(done_before: usize, restarts: u32, problems: usize) -> Meter {
         use std::io::IsTerminal;
-        Meter { tty: std::io::stderr().is_terminal(), started: Instant::now(), done_before, done_now: 0, planned: 0, dropped_done: 0, restarts, problems, current: String::new(), drawn: None, last: String::new(), width: 80, width_read: None }
+        Meter { tty: std::io::stderr().is_terminal(), started: Instant::now(), done_before, done_now: 0, planned: 0, dropped_done: 0, restarts, problems, opened: 0, current: String::new(), drawn: None, last: String::new(), width: 80, width_read: None }
     }
 
     pub fn line(&self) -> String {
@@ -464,6 +467,9 @@ impl Meter {
                 let left = ((total - done) as f64 / rate) as u64;
                 parts.push(format!("≈{}ч{:02}м", left / 3600, left % 3600 / 60));
             }
+        }
+        if self.done_now > 0 {
+            parts.push(format!("окна {}%", self.opened * 100 / self.done_now));
         }
         parts.push(format!("рест {}", self.restarts));
         parts.push(format!("пробл {}", self.problems));
@@ -519,6 +525,9 @@ impl Meter {
             }
             Event::Command(c) if c.context != "plan" && c.context != "inspect" => {
                 self.done_now += 1;
+                if c.status == "OPENED_UI" {
+                    self.opened += 1;
+                }
                 self.current.clear();
                 let periodic = !self.tty && (self.done_before + self.done_now) % 25 == 0;
                 self.draw(periodic);
@@ -573,8 +582,21 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
             }
         }
     }
-    let done = protocol::progress(&read_events(env.dir));
-    let skip: String = done.done.iter().map(|(c, n)| format!("{c}\t{n}\n")).collect();
+    let history = read_events(env.dir);
+    let done = protocol::progress(&history);
+    // --retry-no-ui: part commands that opened nothing before selections were tried run again.
+    let mut again = std::collections::HashSet::new();
+    if options.retry_no_ui {
+        let mut last: std::collections::HashMap<(String, String), (bool, bool)> = Default::default();
+        for e in &history {
+            if let Event::Command(c) = e {
+                let bare = matches!(c.status.as_str(), "NO_UI" | "UNAVAILABLE") && c.tried.is_empty();
+                last.insert((c.context.clone(), c.name.clone()), (bare, !c.tried.is_empty()));
+            }
+        }
+        again = last.into_iter().filter(|((c, _), (bare, _))| c == "part" && *bare).map(|(k, _)| k).collect();
+    }
+    let skip: String = done.done.iter().filter(|k| !again.contains(*k)).map(|(c, n)| format!("{c}\t{n}\n")).collect();
     fs::write(guest_dir.join("skip.txt"), skip).map_err(|e| e.to_string())?;
     let mut extra: Vec<String> = vec!["--skip".into(), format!("{windows_dir}\\skip.txt"), "--seq-start".into(), done.last_seq.to_string()];
     if done.views {
@@ -784,7 +806,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 let seconds = options.hang_seconds;
                 match after.in_flight.clone() {
                     Some((context, name, id)) => {
-                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "TIMEOUT".into(), seconds: seconds as f64, windows: vec![], stuck: false, lost: vec![] }));
+                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "TIMEOUT".into(), seconds: seconds as f64, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
                         append(&dir, &Event::Problem { kind: "COMMAND_HUNG".into(), severity: "high".into(), subject: format!("{context} / {name}"), detail: format!("обходчик не получал ответа {seconds} с; SOLIDWORKS перезапущен") });
                     }
                     None => append(&dir, &Event::Problem { kind: "COMMAND_HUNG".into(), severity: "high".into(), subject: "вне команды".into(), detail: format!("обходчик не получал ответа {seconds} с между командами (создание детали, виды или закрытие)") }),
@@ -824,7 +846,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 match after.in_flight.clone() {
                     // The guest itself went away in the middle of a command: Wine or SOLIDWORKS died.
                     Some((context, name, id)) => {
-                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "LOST".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![] }));
+                        append(&dir, &Event::Command(protocol::CommandRecord { context: context.clone(), name: name.clone(), id, status: "LOST".into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
                         append(&dir, &Event::Problem { kind: "CRASH".into(), severity: "critical".into(), subject: format!("{context} / {name}"), detail: format!("обходчик и SOLIDWORKS пропали во время команды (код выхода {})", code.map_or("нет".into(), |c| c.to_string())) });
                         "CRASH"
                     }
@@ -1034,7 +1056,7 @@ mod tests {
         meter.started = Instant::now() - Duration::from_secs(60);
         meter.done_now = 30;
         let line = meter.line();
-        assert_eq!(line, "130/400 32% · 30/мин · ≈0ч09м · рест 2 · пробл 5");
+        assert_eq!(line, "130/400 32% · 30/мин · ≈0ч09м · окна 0% · рест 2 · пробл 5");
     }
 
     #[test]

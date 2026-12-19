@@ -523,13 +523,21 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
     let mut saw_commands = false;
     let mut saw_views = false;
     let mut restarts: Vec<String> = Vec::new();
-    for event in &run.events {
+    // A command run again (--retry-no-ui, or after a restart) counts once: its last record.
+    let mut last_of: std::collections::HashMap<(&str, &str), usize> = Default::default();
+    for (i, event) in run.events.iter().enumerate() {
+        if let Event::Command(c) = event {
+            last_of.insert((c.context.as_str(), c.name.as_str()), i);
+        }
+    }
+    for (index, event) in run.events.iter().enumerate() {
         match event {
             Event::Hello { revision, planned: p, allowed: a, .. } => {
                 report.revision = revision.clone();
                 planned = planned.max(*p);
                 allowed = *a;
             }
+            Event::Command(record) if last_of.get(&(record.context.as_str(), record.name.as_str())) != Some(&index) => {}
             Event::Command(record) => {
                 saw_commands = true;
                 ran += 1;
@@ -557,7 +565,7 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
             "ui".into(),
             serde_json::json!({"выполнено команд": format!("{ran} из {planned} запланированных"),
                                "разрешено политикой": allowed, "запрещено политикой": skipped,
-                               "открыли окно": opened, "недоступны в этом состоянии": unavailable}),
+                               "открыли окно": format!("{opened} ({}%)", if ran > 0 { opened * 100 / ran } else { 0 }), "недоступны в этом состоянии": unavailable}),
         );
     }
     if !restarts.is_empty() {
@@ -675,6 +683,7 @@ mod tests {
             windows: vec![window(frame, vec![shown, lost, never, flat], Some(1))],
             stuck: true,
             lost: vec!["CommandManager [0, 60, 1400, 140]".into()],
+            tried: vec![],
         };
         write_run(&dir, &[]);
         screen.save(dir.join("captures/0001.png")).unwrap();
@@ -696,7 +705,7 @@ mod tests {
         for (title, text) in [("Фаска", "Реверс направления"), ("Chamfer", "Reverse Direction")] {
             let mut w = window([0, 0, 300, 200], vec![control([10, 10, 60, 30], text, Some(0))], None);
             w.title = title.into();
-            let record = CommandRecord { context: "part".into(), name: "swCommands_Chamfer".into(), id: 7, status: "OPENED_UI".into(), seconds: 1.0, windows: vec![w], stuck: false, lost: vec![] };
+            let record = CommandRecord { context: "part".into(), name: "swCommands_Chamfer".into(), id: 7, status: "OPENED_UI".into(), seconds: 1.0, windows: vec![w], stuck: false, lost: vec![], tried: vec![] };
             let mut out = Vec::new();
             ui_findings(&run, &record, &mut out);
             ids.push(out[0].id.clone());
@@ -714,7 +723,7 @@ mod tests {
         w.ex_style = 0x0008_0000;
         w.layered_attributes = Some(false);
         w.over_view = true;
-        let record = CommandRecord { context: "part".into(), name: "swCommands_X".into(), id: 2, status: "OPENED_UI".into(), seconds: 0.5, windows: vec![w], stuck: false, lost: vec![] };
+        let record = CommandRecord { context: "part".into(), name: "swCommands_X".into(), id: 2, status: "OPENED_UI".into(), seconds: 0.5, windows: vec![w], stuck: false, lost: vec![], tried: vec![] };
         let run = Run { dir: dir.clone(), events: vec![] };
         let mut out = Vec::new();
         ui_findings(&run, &record, &mut out);

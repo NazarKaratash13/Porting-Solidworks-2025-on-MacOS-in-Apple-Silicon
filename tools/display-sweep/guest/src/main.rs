@@ -92,6 +92,7 @@ fn main() {
         seq_start: 0,
         command_seconds: 45,
         reference: None,
+        select: true,
     };
     let mut reference = false;
     let mut dropped: Vec<String> = Vec::new();
@@ -123,6 +124,7 @@ fn main() {
             "--command-seconds" => options.command_seconds = args.next().and_then(|v| v.parse().ok()).unwrap_or(45).max(10),
             "--drop-context" => dropped.push(args.next().unwrap_or_default()),
             "--reference" => reference = true,
+            "--no-select" => options.select = false,
             "--seq-start" => options.seq_start = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),
             "--selftest-com" => std::process::exit(selftest()),

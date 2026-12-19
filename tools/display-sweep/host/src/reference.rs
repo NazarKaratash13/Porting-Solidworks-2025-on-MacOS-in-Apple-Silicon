@@ -176,7 +176,7 @@ mod tests {
     }
 
     fn command(name: &str, windows: Vec<WindowRecord>) -> Event {
-        Event::Command(CommandRecord { context: "part".into(), name: name.into(), id: 1, status: if windows.is_empty() { "NO_UI" } else { "OPENED_UI" }.into(), seconds: 1.0, windows, stuck: false, lost: vec![] })
+        Event::Command(CommandRecord { context: "part".into(), name: name.into(), id: 1, status: if windows.is_empty() { "NO_UI" } else { "OPENED_UI" }.into(), seconds: 1.0, windows, stuck: false, lost: vec![], tried: vec![] })
     }
 
     #[test]

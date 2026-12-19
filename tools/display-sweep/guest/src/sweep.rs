@@ -274,6 +274,14 @@ fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)]
 }
 
 /// The scratch part the walk works on. It is never saved.
+struct Attempt {
+    status: &'static str,
+    windows: Vec<WindowRecord>,
+    stuck: bool,
+    modal: String,
+    lost: bool,
+}
+
 struct Scratch {
     model: Disp,
     title: String,
@@ -339,6 +347,10 @@ pub struct Sweep {
     totals: BTreeMap<&'static str, usize>,
     /// SOLIDWORKS died, hangs or holds a dialog that will not close: no more COM calls into it.
     fatal: bool,
+    /// The scratch part the "part" and "sketch" contexts work in, and how it should look.
+    part: Option<Disp>,
+    part_title: String,
+    baseline: Option<(i64, i64, i64)>,
 }
 
 enum Next {
@@ -414,10 +426,8 @@ impl Sweep {
         groups.iter().all(|(_, roots)| roots.iter().all(|w| !win::alive(*w)))
     }
 
-    fn one(&mut self, context: &str, name: &str, id: i32, frame: Option<u64>, view: Option<Rect>) -> Next {
-        let started = Instant::now();
-        emit(&Event::Begin { context: context.into(), name: name.into(), id });
-        let chrome_before = frame.map(win::frame_parts);
+    /// Run the command once: what it opened (closed again), whether it returned, how.
+    fn attempt(&mut self, id: i32, frame: Option<u64>, view: Option<Rect>) -> Attempt {
         let before = win::visible(self.pid);
         let worker = run_command(id);
         let (mut answer, after) = self.settle(&before, &worker);
@@ -475,17 +485,6 @@ impl Sweep {
             }
         }
         let lost = self.process.as_ref().is_some_and(|p| p.exited());
-        // The command is closed: the main window should look as it did before it.
-        let mut gone = Vec::new();
-        if let (Some(f), Some(old), false) = (frame, chrome_before.as_ref(), lost) {
-            std::thread::sleep(Duration::from_millis(400));
-            gone = win::lost_parts(old, &win::frame_parts(f));
-            if !gone.is_empty() {
-                // A toolbar may be rebuilt a moment later; look once more before calling it lost.
-                std::thread::sleep(Duration::from_millis(1200));
-                gone = win::lost_parts(old, &win::frame_parts(f));
-            }
-        }
         // No answer: is SOLIDWORKS itself stuck, or only this call? Ask it something on a fresh thread.
         let responsive = !lost && answer.is_none() && {
             let hung = frame.is_some_and(|f| unsafe { IsHungAppWindow(win::hwnd(f)) }.as_bool());
@@ -504,6 +503,134 @@ impl Sweep {
         } else {
             "UNAVAILABLE"
         };
+        Attempt { status, windows, stuck, modal, lost }
+    }
+
+    /// The scratch part as it should stay: features, suppressed ones, visible bodies.
+    fn fingerprint(&self) -> Option<(i64, i64, i64)> {
+        let model = self.part.as_ref()?;
+        let features = model.call("GetFeatureCount", &[]).ok()?.i64()?;
+        let mut suppressed = 0;
+        if let Ok(mut feature) = model.object("FirstFeature", &[]) {
+            for _ in 0..200 {
+                if feature.call("IsSuppressed", &[]).ok().and_then(|v| v.bool()) == Some(true) {
+                    suppressed += 1;
+                }
+                match feature.object("GetNextFeature", &[]) {
+                    Ok(next) => feature = next,
+                    Err(_) => break,
+                }
+            }
+        }
+        let bodies = model.call("GetBodies2", &[Arg::I(0), Arg::B(true)]).ok().map(|v| v.dispatch_count() as i64).unwrap_or(-1);
+        Some((features, suppressed, bodies))
+    }
+
+    /// Select something a command may need: a face, an edge, the extrusion in the tree, a plane.
+    fn select(&self, what: &str) -> bool {
+        let Some(model) = self.part.as_ref() else { return false };
+        let _ = model.call("ClearSelection2", &[Arg::B(true)]);
+        let by_point = |kind: &str, x: f64, y: f64, z: f64| -> bool {
+            model
+                .object("Extension", &[])
+                .and_then(|ext| ext.call("SelectByID2", &[Arg::S(""), Arg::S(kind), Arg::F(x), Arg::F(y), Arg::F(z), Arg::B(false), Arg::I(0), Arg::Nothing, Arg::I(0)]))
+                .ok()
+                .and_then(|v| v.bool())
+                .unwrap_or(false)
+        };
+        match what {
+            // The block lies on the Front plane (z = 0), 60×40 mm with a 10 mm hole in the middle.
+            "face" => by_point("FACE", 0.02, 0.0, 0.0),
+            "edge" => by_point("EDGE", 0.03, 0.0, 0.0),
+            "feature" => {
+                let mut found = false;
+                if let Ok(mut feature) = model.object("FirstFeature", &[]) {
+                    for _ in 0..200 {
+                        if feature.call("GetTypeName2", &[]).ok().and_then(|v| v.string()).as_deref() == Some("Extrusion") {
+                            found = feature.call("Select2", &[Arg::B(false), Arg::I(0)]).ok().and_then(|v| v.bool()).unwrap_or(false);
+                            break;
+                        }
+                        match feature.object("GetNextFeature", &[]) {
+                            Ok(next) => feature = next,
+                            Err(_) => break,
+                        }
+                    }
+                }
+                found
+            }
+            "plane" => first_plane(model).and_then(|p| p.call("Select2", &[Arg::B(false), Arg::I(0)])).ok().and_then(|v| v.bool()).unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// Put the part back as it was after a command changed it: undo, else a new scratch part.
+    fn restore_part(&mut self, baseline: (i64, i64, i64), place: &str) {
+        if self.fingerprint() == Some(baseline) {
+            return;
+        }
+        if let Some(model) = self.part.as_ref() {
+            let _ = model.call("EditUndo2", &[Arg::I(1)]);
+            let _ = model.call("ForceRebuild3", &[Arg::B(false)]);
+        }
+        if self.fingerprint() == Some(baseline) {
+            return;
+        }
+        problem("PART_CHANGED", "info", place, "команда изменила временную деталь, отмена не помогла: построена новая (старая открыта без сохранения)");
+        // Closing a part has made SOLIDWORKS quit under Wine, so the old one stays open.
+        let views = self.options.views;
+        self.options.views = false;
+        if let Some(fresh) = self.scratch() {
+            self.part = Some(fresh.model);
+            self.part_title = fresh.title;
+            self.baseline = self.fingerprint();
+        }
+        self.options.views = views;
+    }
+
+    fn one(&mut self, context: &str, name: &str, id: i32, frame: Option<u64>, view: Option<Rect>) -> Next {
+        let started = Instant::now();
+        emit(&Event::Begin { context: context.into(), name: name.into(), id });
+        let chrome_before = frame.map(win::frame_parts);
+        let mut result = self.attempt(id, frame, view);
+        // Nothing opened on the bare part: many commands want something selected first. Try the
+        // usual kinds and keep the first try that opens a window; put the part back after each.
+        let mut tried = Vec::new();
+        if context == "part" && self.options.select && matches!(result.status, "NO_UI" | "UNAVAILABLE") {
+            if let Some(baseline) = self.baseline {
+                self.restore_part(baseline, &format!("{context} / {name}"));
+                for what in ["face", "edge", "feature", "plane"] {
+                    if !self.select(what) {
+                        continue;
+                    }
+                    tried.push(what.to_string());
+                    let again = self.attempt(id, frame, view);
+                    if let Some(model) = self.part.as_ref() {
+                        let _ = model.call("ClearSelection2", &[Arg::B(true)]);
+                    }
+                    let settled = matches!(again.status, "NO_UI" | "UNAVAILABLE");
+                    if !settled || again.status == "OPENED_UI" || again.lost {
+                        result = again;
+                        break;
+                    }
+                    self.restore_part(baseline, &format!("{context} / {name}"));
+                }
+                if !result.lost && !matches!(result.status, "TIMEOUT" | "NO_RETURN") {
+                    self.restore_part(baseline, &format!("{context} / {name}"));
+                }
+            }
+        }
+        let Attempt { status, windows, stuck, modal, lost } = result;
+        // The command is closed: the main window should look as it did before it.
+        let mut gone = Vec::new();
+        if let (Some(f), Some(old), false) = (frame, chrome_before.as_ref(), lost) {
+            std::thread::sleep(Duration::from_millis(400));
+            gone = win::lost_parts(old, &win::frame_parts(f));
+            if !gone.is_empty() {
+                // A toolbar may be rebuilt a moment later; look once more before calling it lost.
+                std::thread::sleep(Duration::from_millis(1200));
+                gone = win::lost_parts(old, &win::frame_parts(f));
+            }
+        }
         *self.totals.entry(status).or_default() += 1;
         emit(&Event::Command(CommandRecord {
             context: context.into(),
@@ -514,6 +641,7 @@ impl Sweep {
             windows,
             stuck,
             lost: gone,
+            tried,
         }));
         if lost {
             self.fatal = true;
@@ -635,7 +763,16 @@ impl Sweep {
                 }
                 let _ = end_sketch(&model);
                 match extrude(&model) {
-                    Ok(()) => scratch.solid = true,
+                    Ok(()) => {
+                        scratch.solid = true;
+                        // A reference plane 20 mm off the Front plane: something more in the tree.
+                        if first_plane(&model).and_then(|p| p.call("Select2", &[Arg::B(false), Arg::I(0)])).is_ok() {
+                            if let Ok(features) = model.object("FeatureManager", &[]) {
+                                let _ = features.call("InsertRefPlane", &[Arg::I(8), Arg::F(0.02), Arg::I(0), Arg::F(0.0), Arg::I(0), Arg::F(0.0)]);
+                            }
+                            let _ = model.call("ClearSelection2", &[Arg::B(true)]);
+                        }
+                    }
                     Err(e) => problem("SETUP", "low", "вытягивание", e),
                 }
             }
@@ -756,7 +893,7 @@ pub fn run(options: Options) -> i32 {
     if options.plan {
         for (name, id) in &commands {
             let status = if allowed(name, &options) { "PLANNED" } else { "SKIPPED" };
-            emit(&Event::Command(CommandRecord { context: "plan".into(), name: name.clone(), id: *id, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![] }));
+            emit(&Event::Command(CommandRecord { context: "plan".into(), name: name.clone(), id: *id, status: status.into(), seconds: 0.0, windows: vec![], stuck: false, lost: vec![], tried: vec![] }));
         }
         return 0;
     }
@@ -782,6 +919,9 @@ pub fn run(options: Options) -> i32 {
         no_return_in_a_row: 0,
         totals: BTreeMap::new(),
         fatal: false,
+        part: None,
+        part_title: String::new(),
+        baseline: None,
     };
     let frame = frame_of(pid);
     let chrome_at_start = frame.map(win::frame_parts);
@@ -811,12 +951,18 @@ pub fn run(options: Options) -> i32 {
         scratch = sweep.scratch();
         opened_by_us = scratch.is_some();
     }
+    if let Some(part) = scratch.as_ref() {
+        sweep.part = Some(part.model.clone());
+        sweep.part_title = part.title.clone();
+        sweep.baseline = sweep.fingerprint();
+    }
     if let (true, Some(part)) = (go, scratch.as_ref()) {
-        let model = part.model.clone();
-        let view = sweep.view_rect(&model).map(|(_, r)| r);
+        let view = sweep.view_rect(&part.model).map(|(_, r)| r);
         if contexts.iter().any(|c| c == "part") {
             go = matches!(sweep.walk("part", frame, view), Next::Go);
         }
+        // The part may have been replaced by a fresh one during the walk.
+        let model = sweep.part.clone().unwrap_or_else(|| part.model.clone());
         if go && contexts.iter().any(|c| c == "sketch") {
             match start_sketch(&model, false) {
                 Ok(()) => {
@@ -831,9 +977,9 @@ pub fn run(options: Options) -> i32 {
     }
     // After a crash, a hang or a stuck dialog a COM call can block for ever: leave the rest to
     // the host, which restarts SOLIDWORKS. The settings below are read from the registry, not COM.
-    if let (Some(part), true, false) = (scratch, opened_by_us, sweep.fatal) {
+    if let (Some(_), true, false) = (scratch, opened_by_us, sweep.fatal) {
         if !(sweep.process.as_ref().is_some_and(|p| p.exited())) {
-            let _ = app.call("QuitDoc", &[Arg::S(&part.title)]);
+            let _ = app.call("QuitDoc", &[Arg::S(&sweep.part_title)]);
             // SOLIDWORKS has been seen to quit (exit code 253) right after a document closes.
             std::thread::sleep(Duration::from_millis(2500));
             if sweep.process.as_ref().is_some_and(|p| p.exited()) {
@@ -908,6 +1054,7 @@ pub fn inspect(pid: u32, host: bool) -> i32 {
         windows,
         stuck: false,
         lost: vec![],
+        tried: vec![],
     }));
     0
 }

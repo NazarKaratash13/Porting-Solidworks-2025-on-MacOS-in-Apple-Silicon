@@ -27,6 +27,8 @@ pub enum Arg<'a> {
     F(f64),
     B(bool),
     S(&'a str),
+    /// VBA's Nothing: an empty object argument (a callout, a selection data).
+    Nothing,
 }
 
 fn to_variant(arg: &Arg) -> VARIANT {
@@ -49,6 +51,10 @@ fn to_variant(arg: &Arg) -> VARIANT {
             Arg::S(s) => {
                 inner.vt = VT_BSTR;
                 inner.Anonymous.bstrVal = ManuallyDrop::new(BSTR::from(*s));
+            }
+            Arg::Nothing => {
+                inner.vt = VT_DISPATCH;
+                inner.Anonymous.pdispVal = ManuallyDrop::new(None);
             }
         }
     }
@@ -104,6 +110,22 @@ impl Value {
     }
 
     /// A one-dimensional SAFEARRAY of doubles or variants holding numbers.
+    /// Number of elements of a returned array (0 for an empty answer).
+    pub fn dispatch_count(&self) -> usize {
+        let vt = self.vt();
+        if vt.0 & VT_ARRAY.0 == 0 {
+            return 0;
+        }
+        let array = unsafe { self.0.Anonymous.Anonymous.Anonymous.parray };
+        if array.is_null() {
+            return 0;
+        }
+        match unsafe { (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1)) } {
+            (Ok(low), Ok(high)) if high >= low => (high - low + 1) as usize,
+            _ => 0,
+        }
+    }
+
     pub fn f64_array(&self) -> Option<Vec<f64>> {
         let vt = self.vt();
         if vt.0 & VT_ARRAY.0 == 0 {
