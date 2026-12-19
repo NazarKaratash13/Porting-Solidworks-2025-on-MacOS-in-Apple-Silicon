@@ -176,7 +176,7 @@ caffeinate -dims tools/display-sweep/target/release/display-sweep night --wine-s
 
 ## Эталон с обычного Windows-компьютера
 
-`dist/sw-reference-windows.zip` — `sw-sweep.exe`, `run-reference.bat` и инструкция `ПРОЧТИ.txt`
+`reference-kit/sw-reference-windows.zip` — `sw-sweep.exe`, `run-reference.bat` и инструкция `ПРОЧТИ.txt`
 для человека с SOLIDWORKS на Windows (версия может быть другой). Тот же обход по той же политике,
 снимок только каждого открывшегося окна (PrintWindow, не экран), всё в папке рядом с программой и
 в одном zip; ничего не уходит в сеть и не устанавливается, Ctrl+C останавливает с возвратом
