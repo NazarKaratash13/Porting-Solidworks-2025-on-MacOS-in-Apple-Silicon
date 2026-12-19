@@ -363,6 +363,118 @@ struct Saved {
     guest_args: Vec<String>,
 }
 
+/// The progress line in the terminal: done, left, speed, time left, restarts and problems.
+/// Redrawn in place on a terminal; on a pipe or a log file one line every 25 commands.
+pub struct Meter {
+    tty: bool,
+    started: Instant,
+    /// Commands done before this start of display-sweep (a continued run).
+    done_before: usize,
+    done_now: usize,
+    planned: usize,
+    /// Done commands of contexts the guest now leaves out (they are not in its plan any more).
+    pub dropped_done: usize,
+    restarts: u32,
+    problems: usize,
+    current: String,
+    drawn: Option<Instant>,
+}
+
+impl Meter {
+    pub fn new(done_before: usize, restarts: u32, problems: usize) -> Meter {
+        use std::io::IsTerminal;
+        Meter { tty: std::io::stderr().is_terminal(), started: Instant::now(), done_before, done_now: 0, planned: 0, dropped_done: 0, restarts, problems, current: String::new(), drawn: None }
+    }
+
+    pub fn line(&self) -> String {
+        let done = self.done_before + self.done_now;
+        let total = (self.planned + self.dropped_done).max(done);
+        let mut parts = vec![if total > 0 {
+            format!("выполнено {done} из {total} ({}%)", done * 100 / total)
+        } else {
+            format!("выполнено {done}")
+        }];
+        if total > 0 {
+            parts.push(format!("осталось {}", total - done));
+        }
+        let seconds = self.started.elapsed().as_secs_f64();
+        if self.done_now > 0 && seconds >= 1.0 {
+            let rate = self.done_now as f64 / seconds;
+            parts.push(format!("{rate:.2} ком/с ({:.0} в мин)", rate * 60.0));
+            if total > done {
+                let left = ((total - done) as f64 / rate) as u64;
+                parts.push(format!("≈ {} ч {:02} мин", left / 3600, left % 3600 / 60));
+            }
+        }
+        parts.push(format!("перезапусков {}", self.restarts));
+        parts.push(format!("проблем {}", self.problems));
+        let mut line = parts.join(" · ");
+        if !self.current.is_empty() {
+            line.push_str(" · ");
+            line.push_str(&self.current);
+        }
+        line
+    }
+
+    fn draw(&mut self, force: bool) {
+        if self.tty {
+            if !force && self.drawn.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+                return;
+            }
+            let width = std::env::var("COLUMNS").ok().and_then(|c| c.parse::<usize>().ok()).unwrap_or(120).max(40);
+            let text: String = self.line().chars().take(width - 1).collect();
+            eprint!("\r\x1b[K{text}");
+            let _ = std::io::stderr().flush();
+            self.drawn = Some(Instant::now());
+        } else if force {
+            eprintln!("{}", self.line());
+        }
+    }
+
+    /// A message of its own above the progress line.
+    pub fn note(&mut self, text: &str) {
+        if self.tty {
+            eprint!("\r\x1b[K");
+        }
+        println!("{text}");
+        let _ = std::io::stdout().flush();
+        self.draw(true);
+    }
+
+    pub fn event(&mut self, event: &Event) {
+        match event {
+            Event::Hello { planned, .. } => {
+                self.planned = *planned;
+                self.draw(true);
+            }
+            Event::Begin { context, name, .. } => {
+                self.current = format!("{context} / {}", name.trim_start_matches("swCommands_"));
+                self.draw(false);
+            }
+            Event::Command(c) if c.context != "plan" && c.context != "inspect" => {
+                self.done_now += 1;
+                self.current.clear();
+                let periodic = !self.tty && (self.done_before + self.done_now) % 25 == 0;
+                self.draw(periodic);
+            }
+            Event::Problem { severity, .. } if severity != "info" => {
+                self.problems += 1;
+                self.draw(false);
+            }
+            Event::Restart { number, .. } => self.restarts = *number,
+            _ => {}
+        }
+    }
+
+    pub fn finish(&mut self) {
+        if self.tty {
+            eprintln!();
+        } else {
+            eprintln!("{}", self.line());
+        }
+    }
+}
+
 enum Ended {
     /// The guest ended by itself, with this exit code.
     Exited(Option<i32>),
@@ -381,7 +493,7 @@ struct Env<'a> {
 
 /// One start of sw-sweep.exe: from SOLIDWORKS start (or the run's start) to the end of the walk,
 /// a crash or a hang.
-fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], screens: &mut Screens, deadline: Instant, executable: &mut Option<String>) -> Result<Ended, String> {
+fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], screens: &mut Screens, deadline: Instant, executable: &mut Option<String>, meter: &mut Meter) -> Result<Ended, String> {
     let stamp = now();
     let windows_dir = format!("C:\\DisplaySweep\\{stamp}");
     let guest_dir = unix_path(env.prefix, &windows_dir).ok_or("bad prefix path")?;
@@ -440,19 +552,27 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
     });
     let mut events = fs::OpenOptions::new().create(true).append(true).open(env.dir.join("events.jsonl")).map_err(|e| e.to_string())?;
     let silence = Duration::from_secs(options.hang_seconds.max(30));
+    let mut heard = Instant::now();
     let ended = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if Instant::now() >= deadline {
             break Ended::OutOfTime;
         }
-        let line = match rx.recv_timeout(silence.min(left)) {
+        let line = match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(line) => line,
-            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => break Ended::OutOfTime,
-            Err(mpsc::RecvTimeoutError::Timeout) => break Ended::Silent,
+            Err(mpsc::RecvTimeoutError::Timeout) if heard.elapsed() >= silence => break Ended::Silent,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                meter.draw(false);
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break Ended::Exited(None),
         };
+        heard = Instant::now();
         let _ = writeln!(events, "{line}");
-        match protocol::parse_line(&line) {
+        let parsed = protocol::parse_line(&line);
+        if let Some(event) = &parsed {
+            meter.event(event);
+        }
+        match parsed {
             Some(Event::Capture { seq, rect, .. }) => {
                 let meta = screens.capture(seq, rect);
                 let ok = meta.status == "ok";
@@ -540,6 +660,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     let mut notes: Vec<String> = Vec::new();
     if !sldworks_running() && restarter.able() && options.max_restarts > 0 {
         println!("SOLIDWORKS не запущен, запускаю: {}", restarter.describe());
+        let _ = std::io::stdout().flush();
         restarter.start()?;
         if !wait_for_solidworks(&mut screens, deadline) {
             return Err("SOLIDWORKS не показал главное окно за 10 минут".into());
@@ -549,9 +670,15 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     let env = Env { wine: &wine, server: &server, prefix: &config.prefix, dir: &dir };
     let mut executable = None;
     let mut exit_note = None;
+    let history = read_events(&dir);
+    let begun = protocol::progress(&history);
+    let problems = history.iter().filter(|e| matches!(e, Event::Problem { severity, .. } if severity != "info")).count();
+    let mut meter = Meter::new(begun.done.len(), begun.restarts, problems);
     loop {
         let before = protocol::progress(&read_events(&dir));
-        let ended = segment(&env, &options, &guest_args, &mut screens, deadline, &mut executable)?;
+        let dropped = before.dropped();
+        meter.dropped_done = before.done.iter().filter(|(c, _)| dropped.contains(c)).count();
+        let ended = segment(&env, &options, &guest_args, &mut screens, deadline, &mut executable, &mut meter)?;
         let mut after = protocol::progress(&read_events(&dir));
         if after.finished {
             if let Ended::Exited(Some(code)) = ended {
@@ -624,8 +751,10 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             break;
         }
         let number = after.restarts + 1;
-        append(&dir, &Event::Restart { number, reason: last.0.clone(), command: last.1.clone() });
-        println!("[{number}/{}] {} на «{}»: перезапускаю SOLIDWORKS ({})", options.max_restarts, last.0, last.1, restarter.describe());
+        let restart = Event::Restart { number, reason: last.0.clone(), command: last.1.clone() };
+        append(&dir, &restart);
+        meter.event(&restart);
+        meter.note(&format!("[{number}/{}] {} на «{}»: перезапускаю SOLIDWORKS ({})", options.max_restarts, last.0, last.1, restarter.describe()));
         restarter.stop_wine();
         if let Err(e) = restarter.start() {
             notes.push(format!("перезапуск SOLIDWORKS не удался: {e}"));
@@ -638,6 +767,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         screens.permission = None;
     }
 
+    meter.finish();
     let mut report = sweep_core::report::Report::new(created);
     if let Some(code) = exit_note {
         report.not_checked.push(format!("sw-sweep.exe завершился с кодом {code}; см. guest-stderr.log и events.jsonl"));
@@ -737,6 +867,18 @@ mod tests {
         let homebrew = "/opt/homebrew/bin/python3 -E -s -B /Users/n/Проекты/SOLIDWORKS 2025.app/Contents/Resources/engine/launch.py --config x";
         assert_eq!(launcher_from_command(homebrew), Some(PathBuf::from("/Users/n/Проекты/SOLIDWORKS 2025.app")));
         assert_eq!(launcher_from_command("/usr/bin/python3 other.py"), None);
+    }
+
+    #[test]
+    fn the_progress_line_counts_done_left_and_speed() {
+        let mut meter = Meter::new(100, 2, 5);
+        meter.tty = false;
+        meter.planned = 400;
+        meter.started = Instant::now() - Duration::from_secs(60);
+        meter.done_now = 30;
+        let line = meter.line();
+        assert!(line.starts_with("выполнено 130 из 400 (32%) · осталось 270 · 0.50 ком/с (30 в мин) · ≈ 0 ч 09 мин"), "{line}");
+        assert!(line.contains("перезапусков 2") && line.contains("проблем 5"), "{line}");
     }
 
     #[test]
