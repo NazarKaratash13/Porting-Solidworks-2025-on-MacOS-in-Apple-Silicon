@@ -13,6 +13,8 @@
 //! Exit status: 0 nothing new of high importance, 1 new high or critical findings, 2 error.
 
 mod analyze;
+#[cfg(test)]
+mod audit_tests;
 mod checks;
 mod night;
 mod reference;

@@ -433,6 +433,11 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
     }
 }
 
+#[cfg(test)]
+pub fn ui_findings_for_audit(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
+    ui_findings(run, record, out)
+}
+
 fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<Finding>, compared: &mut (u32, u32)) {
     let subject = view.scenario.clone();
     if !view.saved {
