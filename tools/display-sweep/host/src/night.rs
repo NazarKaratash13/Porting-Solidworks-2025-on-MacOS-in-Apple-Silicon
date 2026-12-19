@@ -112,6 +112,9 @@ pub struct Options {
     pub hang_seconds: u64,
     pub launcher_app: Option<PathBuf>,
     pub restart_command: Option<std::ffi::OsString>,
+    /// Keep a compact picture of every distinct window and make contact sheets (shots/, sheets/).
+    pub shots: bool,
+    pub shots_mb: u64,
 }
 
 fn now() -> String {
@@ -533,7 +536,7 @@ struct Env<'a> {
 
 /// One start of sw-sweep.exe: from SOLIDWORKS start (or the run's start) to the end of the walk,
 /// a crash or a hang.
-fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], screens: &mut Screens, deadline: Instant, executable: &mut Option<String>, meter: &mut Meter) -> Result<Ended, String> {
+fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], screens: &mut Screens, deadline: Instant, executable: &mut Option<String>, meter: &mut Meter, shots: &mut Option<crate::shots::Shots>) -> Result<Ended, String> {
     let stamp = now();
     let windows_dir = format!("C:\\DisplaySweep\\{stamp}");
     let guest_dir = unix_path(env.prefix, &windows_dir).ok_or("bad prefix path")?;
@@ -593,6 +596,7 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
     let mut events = fs::OpenOptions::new().create(true).append(true).open(env.dir.join("events.jsonl")).map_err(|e| e.to_string())?;
     let silence = Duration::from_secs(options.hang_seconds.max(30));
     let mut heard = Instant::now();
+    let mut current = ("view".to_string(), "setup".to_string());
     let ended = loop {
         if Instant::now() >= deadline {
             break Ended::OutOfTime;
@@ -613,13 +617,19 @@ fn segment(env: &Env, options: &Options, guest_args: &[std::ffi::OsString], scre
             meter.event(event);
         }
         match parsed {
-            Some(Event::Capture { seq, rect, .. }) => {
+            Some(Event::Capture { seq, rect, title, .. }) => {
                 let meta = screens.capture(seq, rect);
                 let ok = meta.status == "ok";
                 let _ = fs::write(env.dir.join(format!("captures/{seq:04}.json")), serde_json::to_string_pretty(&meta).unwrap());
                 let _ = stdin.write_all(protocol::ack(seq, ok).as_bytes());
                 let _ = stdin.flush();
+                // After the answer, so the window is not held open for it.
+                if let (true, Some(shots)) = (ok, shots.as_mut()) {
+                    shots.add(&env.dir.join(format!("captures/{seq:04}.png")), seq, &current.0, &current.1, &title);
+                }
             }
+            Some(Event::Begin { context, name, .. }) => current = (context, name),
+            Some(Event::Command(_)) => current = ("view".into(), "after".into()),
             Some(Event::Hello { executable: exe, .. }) => *executable = Some(exe),
             Some(Event::View(view)) => {
                 if let (Some(source), Some(name)) = (unix_path(env.prefix, &view.bmp), view.bmp.rsplit('\\').next()) {
@@ -715,13 +725,14 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     let problems = history.iter().filter(|e| matches!(e, Event::Problem { severity, .. } if severity != "info")).count();
     let mut meter = Meter::new(begun.done.len(), begun.restarts, problems);
     let mut restart_times: Vec<Instant> = Vec::new();
+    let mut shots = options.shots.then(|| crate::shots::Shots::open(&dir, options.shots_mb));
     let mut setup_restarted = false;
     loop {
         let history_len = read_events(&dir).len();
         let before = protocol::progress(&read_events(&dir));
         let dropped = before.dropped();
         meter.dropped_done = before.done.iter().filter(|(c, _)| dropped.contains(c)).count();
-        let ended = segment(&env, &options, &guest_args, &mut screens, deadline, &mut executable, &mut meter)?;
+        let ended = segment(&env, &options, &guest_args, &mut screens, deadline, &mut executable, &mut meter, &mut shots)?;
         let mut after = protocol::progress(&read_events(&dir));
         if after.finished {
             if let Ended::Exited(Some(code)) = ended {
@@ -882,6 +893,20 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         });
     }
     crate::analyze::analyze(&run, &mut report, &sweep_core::imagecmp::Options::default());
+    if let Some(kept) = &shots {
+        match crate::shots::sheets(&dir) {
+            Ok(sheets) => {
+                let list = crate::shots::load(&dir);
+                let megabytes = list.iter().map(|s| s.bytes).sum::<u64>() as f64 / 1048576.0;
+                report.coverage.insert(
+                    "shots".into(),
+                    serde_json::json!({"окон для просмотра глазами (shots/)": list.len(), "листов по 9 (sheets/)": sheets,
+                                       "МБ": format!("{megabytes:.0}"), "не сохранено из-за предела места": kept.skipped_for_space}),
+                );
+            }
+            Err(e) => report.not_checked.push(format!("листы снимков: {e}")),
+        }
+    }
     if options.stubs {
         let program = executable
             .as_deref()

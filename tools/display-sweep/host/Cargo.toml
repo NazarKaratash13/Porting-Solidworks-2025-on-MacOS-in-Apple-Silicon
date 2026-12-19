@@ -10,4 +10,4 @@ description = "Night run on macOS: drives sw-sweep.exe in Wine, takes the screen
 sweep-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
-image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }

@@ -475,7 +475,7 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
         );
     }
     if !restarts.is_empty() {
-        report.coverage.insert("restarts".into(), serde_json::json!({"перезапусков SOLIDWORKS": restarts.len(), "после": restarts}));
+        report.coverage.insert("restarts".into(), serde_json::json!({"перезапусков": restarts.len(), "последний": restarts.last().cloned().unwrap_or_default()}));
     }
     if saw_views {
         report.coverage.insert("view".into(), serde_json::json!({"сравнено видов": compared.0, "совпало": compared.1}));

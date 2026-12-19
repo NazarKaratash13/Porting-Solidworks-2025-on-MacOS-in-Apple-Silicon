@@ -4,7 +4,7 @@
 //!                       [--replay-host PATH] [--host-pid PID] [--wine-src DIR] [--risks FILE]
 //!                       [--baseline report.json] [--no-stubs] [--max-hours H] [--max-restarts N]
 //!                       [--hang-seconds S] [--launcher-app APP] [--restart-command SH] [--no-restart]
-//!                       [--resume RUN_DIR] [-- GUEST ARGS...]
+//!                       [--resume RUN_DIR] [--no-shots] [--shots-max-mb MB] [-- GUEST ARGS...]
 //!   display-sweep analyze --run DIR [--baseline report.json]
 //!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
 //!   display-sweep compare --reference BMP --screen PNG --out DIR
@@ -13,6 +13,7 @@
 
 mod analyze;
 mod night;
+mod shots;
 mod stubs;
 
 use std::ffi::OsString;
@@ -138,6 +139,8 @@ fn night(mut args: Args) -> Result<i32, String> {
         hang_seconds: args.number("--hang-seconds").unwrap_or(180),
         launcher_app: args.path("--launcher-app"),
         restart_command: args.take("--restart-command"),
+        shots: !args.flag("--no-shots"),
+        shots_mb: args.number("--shots-max-mb").unwrap_or(1000),
     };
     args.done()?;
     let (dir, failed) = night::run(options)?;
