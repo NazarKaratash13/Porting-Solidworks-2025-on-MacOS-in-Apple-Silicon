@@ -901,6 +901,9 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
     let mut shots = options.shots.then(|| crate::shots::Shots::open(&dir, options.shots_mb));
     let mut setup_restarted = false;
     let mut stalled = 0u32;
+    // The cap counts restarts of this invocation only: a continued run starts with a full allowance
+    // (on 20.12 a resumed run began at 37 of 60 and stopped after 24).
+    let mut restarts_here = 0u32;
     loop {
         let history_len = read_events(&dir).len();
         let records_before = read_events(&dir).iter().filter(|e| matches!(e, Event::Command(_))).count();
@@ -1024,8 +1027,8 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             notes.push("не найдено, как перезапустить SOLIDWORKS (нет лаунчера); передайте --launcher-app или --restart-command".into());
             break;
         }
-        if after.restarts >= options.max_restarts {
-            notes.push(format!("достигнут предел перезапусков ({})", options.max_restarts));
+        if restarts_here >= options.max_restarts {
+            notes.push(format!("достигнут предел перезапусков за этот запуск ({})", options.max_restarts));
             break;
         }
         // At most 12 restarts in any hour: more means something is broken for good, not one command.
@@ -1035,11 +1038,12 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             break;
         }
         restart_times.push(Instant::now());
+        restarts_here += 1;
         let number = after.restarts + 1;
         let restart = Event::Restart { number, reason: last.0.clone(), command: last.1.clone() };
         append(&dir, &restart);
         meter.event(&restart);
-        meter.note(&format!("[{number}/{}] {} на «{}»: перезапускаю SOLIDWORKS ({})", options.max_restarts, last.0, last.1, restarter.describe()));
+        meter.note(&format!("[{number}, в этом запуске {restarts_here}/{}] {} на «{}»: перезапускаю SOLIDWORKS ({})", options.max_restarts, last.0, last.1, restarter.describe()));
         restarter.stop_wine();
         if let Err(e) = restarter.start() {
             notes.push(format!("перезапуск SOLIDWORKS не удался: {e}"));

@@ -19,6 +19,24 @@ pub const DENY: &[&str] = &[
     "holetable", "weldtable", "drawingview", "titleblock", "title_block", "drawsheet",
 ];
 
+/// Whole names (after swCommands_) of toolbars and CommandManager tabs. They are not commands:
+/// run as one, they show or hide a toolbar or hold a flyout open, and on 19.12–20.12 ten of them in
+/// a row (Features … Surfaces) did not return and cost a restart each. Matched exactly, not as parts.
+pub const TOOLBAR_NAMES: &[&str] = &[
+    "standard", "standardviews", "view", "features", "sketch", "sketching", "referencegeometry", "surfaces", "sheetmetal",
+    "molds", "moldtools", "weldments", "curves", "tools", "selectionfilter", "selectionfilters", "simulation",
+    "solidworksoffice", "solidworksaddins", "addins", "annotation", "annotations", "assembly", "drawing", "drawings",
+    "dimensions", "dimensionsrelations", "dimensionrelations", "dimxpert", "blocks", "layouttools", "lineformat",
+    "quicksnaps", "splinetools", "table", "tables", "align", "fastening", "fasteningfeatures", "explodesketch",
+    "2dto3d", "screencapture", "rendertools", "layer", "layers", "mbd", "mbddimensions", "directediting", "format",
+    "formatting", "headsupview", "photoview360", "sustainability", "evaluate", "markup", "mates", "structuresystem",
+];
+
+pub fn toolbar(name: &str) -> bool {
+    let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    TOOLBAR_NAMES.contains(&short.as_str())
+}
+
 /// Name parts of commands that work on sketch entities. Outside an open sketch SOLIDWORKS can wait
 /// for a selection that never comes (MirrorEntities hung the whole program on 19.12), so they run
 /// only in the "sketch" context.
@@ -72,7 +90,7 @@ pub fn forbidden(name: &str, options: &Options) -> bool {
     if options.allow.iter().any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(&short)) {
         return false;
     }
-    DENY.iter().any(|d| short.contains(d)) || options.deny.iter().any(|d| short.contains(&d.to_ascii_lowercase()))
+    toolbar(name) || DENY.iter().any(|d| short.contains(d)) || options.deny.iter().any(|d| short.contains(&d.to_ascii_lowercase()))
 }
 
 pub struct Options {
@@ -138,7 +156,7 @@ pub fn allowed(name: &str, options: &Options) -> bool {
     if !options.only.is_empty() && !options.only.iter().any(|o| short.contains(&o.to_ascii_lowercase())) {
         return false;
     }
-    !DENY.iter().any(|d| short.contains(d)) && !options.deny.iter().any(|d| short.contains(&d.to_ascii_lowercase()))
+    !toolbar(name) && !DENY.iter().any(|d| short.contains(d)) && !options.deny.iter().any(|d| short.contains(&d.to_ascii_lowercase()))
 }
 
 #[cfg(test)]
@@ -155,7 +173,11 @@ mod tests {
         for name in ["swCommands_Underline", "swCommands_Italic", "swCommands_CropView", "swCommands_Exit", "swCommands_Save_As", "swCommands_Print", "swCommands_Toggle_Grid", "swCommands_Open", "swCommands_RunMacro", "swCommands_CommandManager", "swCommands_View_Toolbar_Standard", "swCommands_FullScreen"] {
             assert!(!allowed(name, &o), "{name}");
         }
-        for name in ["swCommands_Options", "swCommands_Mass_Properties", "swCommands_Measure", "swCommands_Fillet"] {
+        // Toolbars and CommandManager tabs (they hung one after another on 20.12), by whole name only.
+        for name in ["swCommands_Features", "swCommands_SheetMetal", "swCommands_StandardViews", "swCommands_Surfaces", "swCommands_SolidworksOffice", "swCommands_Molds"] {
+            assert!(!allowed(name, &o) && forbidden(name, &o), "{name}");
+        }
+        for name in ["swCommands_Options", "swCommands_Mass_Properties", "swCommands_Measure", "swCommands_Fillet", "swCommands_InsertSurfaceFillet", "swCommands_FeatureStatistics"] {
             assert!(allowed(name, &o), "{name}");
         }
         let mut o = options();
