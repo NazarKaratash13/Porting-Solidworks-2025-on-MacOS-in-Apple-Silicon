@@ -249,22 +249,18 @@ final class ProgramManager: ObservableObject {
             ?? folder.appendingPathComponent("SOLIDWORKS \(year)-\(UUID().uuidString)", isDirectory: true)
     }
 
-    func inspectMedia(_ selection: URL, year: Int) async -> ToolMessage? {
-        await tool(["inspect-media", selection.path, "--kit-year", String(year)], record: false, returnError: true)
-    }
-
-    /// Runs an installer the user downloaded from SOLIDWORKS in a prefix of its own.
-    func startInstall(year: Int, installer: URL, folder: URL) -> Bool {
-        guard engine.readyToManage, work == nil, !engine.ansys.busy else { return false }
-        let prefix = Self.place(for: year, in: folder)
-        // Reserve the operation before changing views. The ANSYS workspace starts
-        // a background ANSYS status check when it is selected.
+    /// Runs an installer the user downloaded from SOLIDWORKS in a prefix of its own (InstallWizard), and waits.
+    /// The new installation's prefix, or nil after a problem the user has been told about or a cancel.
+    func installAndWait(year: Int, installer: URL, prefix: URL) async -> String? {
+        guard engine.readyToManage, work == nil, !engine.ansys.busy else {
+            engine.alert = engine.t(.problemWorking)
+            return nil
+        }
         work = .installing(year, stage: "prefix")
-        Task { await install(year: year, installer: installer, prefix: prefix) }
-        return true
+        return await install(year: year, installer: installer, prefix: prefix)
     }
 
-    private func install(year: Int, installer: URL, prefix: URL) async {
+    private func install(year: Int, installer: URL, prefix: URL) async -> String? {
         let arguments = ["install", "--config", engine.userConfig.path,
                          "--release", engine.engineDir.appendingPathComponent("cadnativeui").path,
                          "--cache", engine.runtimeCache.path, "--prefix", prefix.path, "--installer", installer.path,
@@ -273,8 +269,9 @@ final class ProgramManager: ObservableObject {
             if let stage = message.stage { self.work = .installing(year, stage: stage) }
         }
         work = nil
-        guard let answer, let path = answer.prefix else { return }
+        guard let answer, let path = answer.prefix else { return nil }
         add(answer.new ?? [], prefix: path, none: .installedNothing)
+        return path
     }
 
     /// Unpacks the Toolbox models of an installation kit, which the user chose, for an installed version.

@@ -12,6 +12,11 @@
   their owner, and exchange formats it can import as an alternate. The project page, the update feed and
   the keys updates must be signed with come from release.json, the one place that names the repository.
 
+--test-build makes "SOLIDWORKS 2025 Test.app": its own bundle identifier, settings and logs, no update feed and
+no claim on SOLIDWORKS documents in Finder, so it can be tried beside the installed launcher and removed again.
+
+Contents/Helpers/sw-setup is the install wizard's helper (sw-setup/, Rust), built here with cargo.
+
 Without --identity the app is signed ad hoc (development and CI builds). Releases are signed with the
 self-signed identity of release-keys.sh, so macOS keeps the permissions it gave the app across updates.
 
@@ -61,7 +66,10 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def info_plist(version):
+TEST_SUFFIX = ".test"
+
+
+def info_plist(version, test=False):
     imported = [{
         "UTTypeIdentifier": f"com.solidworks.{ext}",
         "UTTypeDescription": name,
@@ -75,7 +83,7 @@ def info_plist(version):
     }]
     owned = [f"com.solidworks.{ext}" for ext in DOCUMENTS]
     owned += [f"com.shapr3d.solidworks.{ext}" for ext in ("sldprt", "sldasm", "slddrw")]
-    return {
+    plist = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleLocalizations": LANGUAGES,
         "CFBundleDisplayName": "SOLIDWORKS 2025",
@@ -107,6 +115,23 @@ def info_plist(version):
         "SWUpdateFeeds": [FEED],
         "SWUpdateKeys": RELEASE["update_keys"],
     }
+    if test:
+        # Beside the installed launcher: other name and identifier, no updates, and Finder keeps sending
+        # documents to the installed one (Engine.swift reads SWTestBuild for its own folders).
+        plist.update({"CFBundleDisplayName": "SOLIDWORKS 2025 Test", "CFBundleName": "SOLIDWORKS 2025 Test",
+                      "CFBundleIdentifier": BUNDLE_ID + TEST_SUFFIX, "SWTestBuild": True, "SWUpdateFeeds": []})
+        for kind in plist["CFBundleDocumentTypes"]:
+            kind["LSHandlerRank"] = "None"
+    return plist
+
+
+def build_sw_setup(output, signing):
+    """The install wizard's helper: a release build of sw-setup/ for arm64 macOS."""
+    crate = FEX / "sw-setup"
+    sp.run(["cargo", "build", "--locked", "--release", "--target", "aarch64-apple-darwin",
+            "--manifest-path", crate / "Cargo.toml"], check=True)
+    shutil.copy2(crate / "target/aarch64-apple-darwin/release/sw-setup", output)
+    sp.run(["codesign", "--force", *signing, output], check=True)
 
 
 def main():
@@ -115,13 +140,15 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.7.5.30")
+    parser.add_argument("--version", default="0.8.0")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     parser.add_argument("--identity", help="code-signing identity; ad hoc without it")
     parser.add_argument("--keychain", type=Path, help="the keychain that holds --identity")
     parser.add_argument("--python-archive", type=Path, help="Cached copy of the exact pinned CPython archive")
     parser.add_argument("--without-bundled-python", action="store_true", help="For local developer builds using system Python")
     parser.add_argument("--developer-id", action="store_true", help="Use hardened runtime and a secure timestamp")
+    parser.add_argument("--test-build", action="store_true",
+                        help='"SOLIDWORKS 2025 Test": installs beside the launcher, with its own settings and no updates')
     args = parser.parse_args()
     if args.developer_id and not args.identity:
         parser.error("--developer-id requires a Developer ID Application identity")
@@ -136,7 +163,7 @@ def main():
         resources = contents / "Resources"
         engine = resources / "engine"
         engine.mkdir(parents=True)
-        (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(args.version)))
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(args.version, args.test_build)))
         (contents / "PkgInfo").write_text("APPL????")
 
         # The 3D view is the one of the Quick Look preview.
@@ -154,7 +181,11 @@ def main():
         sp.run(["bash", REPO / "tools/solidworks-macos/build-icon.sh", resources / "SOLIDWORKS.icns"], check=True)
 
         plugins = Path(temp) / "plugins"
-        sp.run(["bash", REPO / "tools/solidworks-quicklook/build.sh", plugins, BUNDLE_ID, args.version], check=True)
+        bundle_id = BUNDLE_ID + (TEST_SUFFIX if args.test_build else "")
+        # A test build's Quick Look extensions answer for a type no file has, so Finder keeps the installed ones.
+        claimed = [f"{bundle_id}.none"] if args.test_build else []
+        sp.run(["bash", REPO / "tools/solidworks-quicklook/build.sh", plugins, bundle_id, args.version, *claimed],
+               check=True)
         (contents / "PlugIns").mkdir()
         for name in ("SOLIDWORKSThumbnail.appex", "SOLIDWORKSPreview.appex"):
             shutil.copytree(plugins / name, contents / "PlugIns" / name, symlinks=True)
@@ -245,6 +276,7 @@ def main():
                 "-std=c++20", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-framework", "Foundation",
                 *sorted((HERE / "AnsysNative").glob("*.mm")), "-o", ansys], check=True)
         sp.run(["codesign", "--force", *signing, ansys], check=True)
+        build_sw_setup(helpers / "sw-setup", signing)
         if args.identity:
             # The extensions keep their sandbox entitlements and take the app's certificate.
             for name in ("SOLIDWORKSThumbnail.appex", "SOLIDWORKSPreview.appex"):
