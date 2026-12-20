@@ -731,7 +731,7 @@ fn summary(launches: &[Launch], files: &Windows, profiles: &[(String, Profile)])
     out
 }
 
-fn build_profiles(profile_dir: &Path, samples: &Samples) -> Vec<(String, Profile)> {
+fn build_profiles(profile_dir: &Path, samples: &Samples) -> (Vec<(String, Profile)>, String) {
     let memory = fs::read_to_string(profile_dir.join("vmmap.txt")).map(|t| Memory::parse(&t)).unwrap_or_default();
     let mut profiles: Vec<(String, Profile)> = Vec::new();
     for (label, paths) in samples {
@@ -743,7 +743,19 @@ fn build_profiles(profile_dir: &Path, samples: &Samples) -> Vec<(String, Profile
         }
         profiles.push((label.clone(), p));
     }
-    profiles
+    let named = memory.named_dlls();
+    let note = if named.is_empty() {
+        String::new()
+    } else {
+        let exact: Vec<&str> = named.iter().filter(|(_, e)| *e).map(|(n, _)| n.as_str()).collect();
+        let rough: Vec<&str> = named.iter().filter(|(_, e)| !*e).map(|(n, _)| n.as_str()).collect();
+        format!(
+            "\nИмена функций DLL Wine: точные (таблица символов) у {}; примерные (ближайший экспорт, «после …») у {}.\n",
+            if exact.is_empty() { "ни одной".to_string() } else { exact.join(", ") },
+            if rough.is_empty() { "ни одной".to_string() } else { rough.join(", ") }
+        )
+    };
+    (profiles, note)
 }
 
 /// The sample files of an earlier run (profile/<label>-<n>.txt), in the order the run took them.
@@ -769,8 +781,8 @@ pub fn analyze(dir: &Path) -> Result<PathBuf, String> {
     if samples.is_empty() {
         return Err(format!("{}: нет profile/*.txt", dir.display()));
     }
-    let profiles = build_profiles(&dir.join("profile"), &samples);
-    let text = summary(&[], &Windows { files: Vec::new() }, &profiles);
+    let (profiles, note) = build_profiles(&dir.join("profile"), &samples);
+    let text = summary(&[], &Windows { files: Vec::new() }, &profiles) + &note;
     let path = dir.join("PROFILE.md");
     fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok(path)
@@ -862,8 +874,8 @@ pub fn run(options: Options) -> Result<PathBuf, String> {
         }
         std::thread::sleep(Duration::from_secs(3));
     }
-    let profiles = build_profiles(&dir.join("profile"), &samples);
-    let text = summary(&launches, &files, &profiles);
+    let (profiles, note) = build_profiles(&dir.join("profile"), &samples);
+    let text = summary(&launches, &files, &profiles) + &note;
     fs::write(dir.join("SUMMARY.md"), &text).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&guest_dir);
     Ok(dir)

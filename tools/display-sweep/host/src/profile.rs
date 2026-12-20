@@ -129,6 +129,18 @@ impl Memory {
         self.regions.is_empty()
     }
 
+    /// DLLs whose addresses were named, and whether by their symbol table (exact) or by exports.
+    pub fn named_dlls(&self) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = self
+            .exports
+            .borrow()
+            .iter()
+            .map(|(path, (_, exact))| (path.rsplit('/').next().unwrap_or(path).to_string(), *exact))
+            .collect();
+        out.sort();
+        out
+    }
+
     fn region(&self, address: u64) -> Option<&(u64, u64, Option<String>)> {
         let at = self.regions.partition_point(|r| r.0 <= address);
         let region = self.regions.get(at.checked_sub(1)?)?;
