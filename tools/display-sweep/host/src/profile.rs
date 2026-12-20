@@ -83,10 +83,14 @@ fn is(list: &[&str], name: &str) -> bool {
     list.contains(&name)
 }
 
-/// The executable regions of the process: start, end, and the file mapped there (if any).
-#[derive(Debug, Default, Clone)]
+/// The regions of the process: start, end, and the file mapped there (if any), with the export
+/// tables of the mapped DLLs to name a sampled address ("ucrtbase.dll!malloc+0x24").
+#[derive(Debug, Default)]
 pub struct Memory {
     regions: Vec<(u64, u64, Option<String>)>,
+    /// Lowest address of each mapped file: the image base of a DLL.
+    bases: HashMap<String, u64>,
+    exports: std::cell::RefCell<HashMap<String, Vec<(u32, String)>>>,
 }
 
 impl Memory {
@@ -104,20 +108,48 @@ impl Memory {
             regions.push((start, end, path));
         }
         regions.sort_by_key(|r| r.0);
-        Memory { regions }
+        let mut bases: HashMap<String, u64> = HashMap::new();
+        for (start, _, path) in &regions {
+            if let Some(p) = path {
+                let base = bases.entry(p.clone()).or_insert(*start);
+                *base = (*base).min(*start);
+            }
+        }
+        Memory { regions, bases, exports: Default::default() }
     }
 
     pub fn is_empty(&self) -> bool {
         self.regions.is_empty()
     }
 
+    fn region(&self, address: u64) -> Option<&(u64, u64, Option<String>)> {
+        let at = self.regions.partition_point(|r| r.0 <= address);
+        let region = self.regions.get(at.checked_sub(1)?)?;
+        (address < region.1).then_some(region)
+    }
+
     /// File name of the mapping that holds `address`; Some("") for anonymous memory; None if no
     /// region holds it.
     pub fn file(&self, address: u64) -> Option<String> {
-        let at = self.regions.partition_point(|r| r.0 <= address);
-        let (start, end, path) = self.regions.get(at.checked_sub(1)?)?;
-        (address >= *start && address < *end).then(|| {
-            path.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).unwrap_or_default()
+        self.region(address).map(|(_, _, path)| path.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).unwrap_or_default())
+    }
+
+    /// "ucrtbase.dll!malloc" for an address in a mapped PE DLL: the nearest export below it. Wine
+    /// keeps internal functions between exports, so a large offset means "somewhere after".
+    pub fn function(&self, address: u64) -> Option<String> {
+        let (_, _, Some(path)) = self.region(address)? else { return None };
+        let base = *self.bases.get(path)?;
+        let rva = u32::try_from(address.checked_sub(base)?).ok()?;
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let mut cache = self.exports.borrow_mut();
+        let list = cache.entry(path.clone()).or_insert_with(|| {
+            sweep_core::pe::read(std::path::Path::new(path)).map(|i| i.exports.addresses).unwrap_or_default()
+        });
+        let at = list.partition_point(|(r, _)| *r <= rva);
+        Some(match at.checked_sub(1).map(|i| &list[i]) {
+            Some((r, export)) if rva - r < 0x4000 => format!("{name}!{export}"),
+            Some((_, export)) => format!("{name}!(после {export})"),
+            None => format!("{name}!?"),
         })
     }
 }
@@ -150,6 +182,10 @@ pub struct Profile {
     pub threads: BTreeMap<String, BTreeMap<Kind, u64>>,
     /// Busy samples by module or DLL name, all threads.
     pub busy_modules: HashMap<String, u64>,
+    /// Busy samples by function ("ntdll.so!NtReadFile", "ucrtbase.dll!malloc"), all threads.
+    pub functions: HashMap<String, u64>,
+    /// Waits for files by system call and the Wine function that made it ("read ← NtReadFile").
+    pub disk: HashMap<String, u64>,
 }
 
 impl Profile {
@@ -202,10 +238,13 @@ impl Profile {
             if own == 0 {
                 continue;
             }
-            let (kind, module) = classify(nodes, index, frame, memory);
+            let (kind, module, function) = classify(nodes, index, frame, memory);
             *self.threads.entry(thread.to_string()).or_default().entry(kind).or_default() += own;
             if !kind.waiting() {
                 *self.busy_modules.entry(module).or_default() += own;
+                *self.functions.entry(function).or_default() += own;
+            } else if kind == Kind::WaitDisk {
+                *self.disk.entry(function).or_default() += own;
             }
         }
     }
@@ -229,11 +268,30 @@ impl Profile {
     }
 }
 
-fn classify(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, frame: &Frame, memory: &Memory) -> (Kind, String) {
+/// The nearest caller of a frame that lives in a unix module of Wine (ntdll.so…): who asked for a
+/// file or a wait.
+fn wine_caller(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize) -> Option<String> {
+    let mut parent = nodes[index].4;
+    for _ in 0..16 {
+        let p = parent?;
+        let frame = &nodes[p].2;
+        if frame.module.as_deref().is_some_and(|m| m.ends_with(".so")) && frame.symbol != "???" {
+            return Some(frame.symbol.clone());
+        }
+        parent = nodes[p].4;
+    }
+    None
+}
+
+fn classify(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, frame: &Frame, memory: &Memory) -> (Kind, String, String) {
     let name = frame.symbol.trim_start_matches('_');
     let raw = frame.symbol.as_str();
     if is(FILE_CALLS, raw) || is(FILE_CALLS, name) {
-        return (Kind::WaitDisk, raw.to_string());
+        let key = match wine_caller(nodes, index) {
+            Some(caller) => format!("{raw} ← {caller}"),
+            None => raw.to_string(),
+        };
+        return (Kind::WaitDisk, raw.to_string(), key);
     }
     if is(WAIT_CALLS, raw) || is(WAIT_CALLS, name) {
         // Who waits: a Wine server request shows ntdll.so's server_call above the system call,
@@ -243,14 +301,14 @@ fn classify(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, fra
             let Some(p) = parent else { break };
             let symbol = nodes[p].2.symbol.as_str();
             if SERVER_FRAMES.iter().any(|s| symbol == *s || symbol.trim_start_matches('_') == *s) {
-                return (Kind::WaitServer, raw.to_string());
+                return (Kind::WaitServer, raw.to_string(), raw.to_string());
             }
             if NETWORK_FRAMES.iter().any(|s| symbol.contains(s)) {
-                return (Kind::WaitNetwork, raw.to_string());
+                return (Kind::WaitNetwork, raw.to_string(), raw.to_string());
             }
             parent = nodes[p].4;
         }
-        return (Kind::WaitOther, raw.to_string());
+        return (Kind::WaitOther, raw.to_string(), raw.to_string());
     }
     let module = frame.module.clone().filter(|m| !m.starts_with('<'));
     match module {
@@ -267,19 +325,29 @@ fn classify(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, fra
             } else {
                 Kind::System
             };
-            (kind, m)
+            let function = if raw == "???" { m.clone() } else { format!("{m}!{raw}") };
+            (kind, m, function)
         }
         None => match frame.address.and_then(|a| memory.file(a)) {
-            Some(file) if file.is_empty() => (Kind::X64, "x64 (код FEX)".into()),
+            Some(file) if file.is_empty() => (Kind::X64, "x64 (код FEX)".into(), "x64 (код FEX)".into()),
             Some(file) => {
                 let lower = file.to_ascii_lowercase();
                 let kind = if lower.contains("fex") { Kind::Fex } else if lower.ends_with(".so") { Kind::WineUnix } else { Kind::WinePe };
-                (kind, file)
+                let function = frame.address.and_then(|a| memory.function(a)).unwrap_or_else(|| file.clone());
+                (kind, file, function)
             }
-            None if memory.is_empty() => (Kind::Unknown, "???".into()),
-            None => (Kind::X64, "x64 (код FEX)".into()),
+            None if memory.is_empty() => (Kind::Unknown, "???".into(), "???".into()),
+            None => (Kind::X64, "x64 (код FEX)".into(), "x64 (код FEX)".into()),
         },
     }
+}
+
+/// "a 30%, b 12%" for the largest entries of a count table.
+pub fn top(counts: &HashMap<String, u64>, limit: usize) -> String {
+    let total: u64 = counts.values().sum::<u64>().max(1);
+    let mut list: Vec<_> = counts.iter().collect();
+    list.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    list.into_iter().take(limit).map(|(k, n)| format!("{k} {}%", (n * 100 + total / 2) / total)).collect::<Vec<_>>().join(", ")
 }
 
 /// "x64 54%, wineserver 20%, …" for the largest shares.
@@ -355,6 +423,10 @@ mapped file              6ff000000-6ff100000 [ 1024K 1024K 0K 0K] r-x/r-x SM=COW
         let text = shares(main, 3);
         assert!(text.starts_with("x64-код SOLIDWORKS (переведённый FEX) 33%; FEX: перевод x64 (JIT) 22%"), "{text}");
         assert_eq!(profile.busy_modules.get("kernelbase.dll"), Some(&100));
+        // The DLL file is not on this computer, so the name falls back to "?".
+        assert_eq!(profile.functions.get("kernelbase.dll!?"), Some(&100));
+        assert_eq!(profile.functions.get("libarm64ecfex.so!Dispatcher::Run"), Some(&200));
+        assert_eq!(profile.disk.get("__read_nocancel ← start_thread"), Some(&100));
     }
 
     #[test]

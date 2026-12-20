@@ -379,6 +379,7 @@ fn one_launch(
 ) -> Launch {
     let mut launch = Launch { number, profiled: profile_dir.is_some(), ..Default::default() };
     stop_launcher(app);
+    let older_servers: Vec<u32> = night::processes().into_iter().filter(|(_, c)| kind_of(c, "\0") == Some("wineserver")).map(|(p, _)| p).collect();
     let t0 = Instant::now();
     let watcher = Watcher::start(t0, format!("{}/Contents/MacOS/", app.display()));
     let now = || round3(t0.elapsed().as_secs_f64());
@@ -408,7 +409,7 @@ fn one_launch(
         return launch;
     };
     let startup_sampler = profile_dir.map(|dir| {
-        let seconds = expected.get("startup").copied().unwrap_or(60.0) + 2.0;
+        let seconds = expected.get("startup").copied().map_or(900.0, |t| t + 2.0);
         Sampler::start(pid, dir, "startup", seconds)
     });
     match guest(env, &["--speed-ready".into(), "900".into()], false) {
@@ -432,7 +433,13 @@ fn one_launch(
         samples.push(("startup".into(), s.finish()));
     }
     launch.solidworks_cpu_s = cpu_seconds(pid);
-    launch.wineserver_cpu_s = watcher.first("wineserver").and_then(|(p, _)| cpu_seconds(p));
+    // The Wine server of this session started with it; an older one (another prefix) is not counted.
+    launch.wineserver_cpu_s = {
+        let seen = watcher.seen.lock().unwrap();
+        let ours: Vec<u32> = seen.values().filter(|s| s.kind == "wineserver" && !older_servers.contains(&s.pid)).map(|s| s.pid).collect();
+        drop(seen);
+        ours.iter().filter_map(|p| cpu_seconds(*p)).reduce(|a, b| a + b)
+    };
     if launch.ready_s.is_some() {
         open_files(&mut launch, env, files, opens, pid, profile_dir, expected, samples, &now);
         if let Some(dir) = profile_dir {
@@ -540,7 +547,7 @@ fn open_files(
                 cpu_before = cpu_seconds(pid);
                 if let (Some(dir), Some(input)) = (profile_dir, stdin.as_mut()) {
                     let label = format!("open-{kind}");
-                    let seconds = expected.get(&label).copied().unwrap_or(10.0) + 1.0;
+                    let seconds = expected.get(&label).copied().map_or(900.0, |t| t + 1.0);
                     sampler = Some((label.clone(), Sampler::start(pid, dir, &label, seconds)));
                     // `sample` needs a moment to attach before the open starts.
                     std::thread::sleep(Duration::from_millis(400));
@@ -686,16 +693,15 @@ fn summary(launches: &[Launch], files: &Windows, profiles: &[(String, Profile)])
         for (label, p) in profiles {
             let Some((_, main)) = p.main_thread() else { continue };
             let total: u64 = main.values().sum();
-            let mut modules: Vec<_> = p.busy_modules.iter().collect();
-            modules.sort_by(|a, b| b.1.cmp(a.1));
-            let busy: u64 = p.busy_modules.values().sum::<u64>().max(1);
             out.push_str(&format!(
-                "- **{label}** ({:.1} с главного потока): {}\n  все потоки, работа: {}\n  больше всего работы в: {}\n",
-                total as f64 / 1000.0,
+                "- **{label}** ({total} отсчётов главного потока): {}\n  все потоки, работа: {}\n  функции: {}\n",
                 profile::shares(main, 5),
                 profile::shares(&p.busy_total(), 4),
-                modules.iter().take(6).map(|(m, n)| format!("{m} {}%", (*n * 100 + busy / 2) / busy)).collect::<Vec<_>>().join(", "),
+                profile::top(&p.functions, 10),
             ));
+            if !p.disk.is_empty() {
+                out.push_str(&format!("  ожидание файлов: {}\n", profile::top(&p.disk, 5)));
+            }
         }
     }
     let problems: Vec<String> = launches.iter().flat_map(|l| l.problems.iter().map(move |p| format!("запуск {}: {p}", l.number))).collect();
@@ -759,6 +765,9 @@ pub fn run(options: Options) -> Result<PathBuf, String> {
     let mut samples: Samples = Vec::new();
     let mut expected: HashMap<String, f64> = HashMap::new();
     let total = options.launches + u32::from(options.profile);
+    if total == 0 {
+        return Err("нечего делать: --launches 0 без профилировщика".into());
+    }
     for number in 1..=total {
         let profiled = options.profile && number == total;
         println!("Запуск {number} из {total}{}…", if profiled { " (с профилировщиком, его время не считается)" } else { "" });

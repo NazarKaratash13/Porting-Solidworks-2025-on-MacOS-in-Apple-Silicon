@@ -64,6 +64,8 @@ pub struct Exports {
     pub ordinals: BTreeSet<u16>,
     /// Forwarded names: (exported name, "target.dll", target symbol).
     pub forwards: Vec<(String, String, Symbol)>,
+    /// Code exports by address: (RVA, name), sorted; for naming a sampled address in the DLL.
+    pub addresses: Vec<(u32, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -374,8 +376,11 @@ fn read_exports<R: Read + Seek>(r: &mut Reader<R>, rva: u32, size: u32, out: &mu
                 let exported = name.unwrap_or_else(|| format!("#{ordinal}"));
                 out.forwards.push((exported, module, symbol));
             }
+        } else if let Some(name) = name {
+            out.addresses.push((target, name));
         }
     }
+    out.addresses.sort();
     Ok(())
 }
 
@@ -581,6 +586,7 @@ mod tests {
             ]
         );
         assert!(image.exports.names.contains("Alpha") && image.exports.names.contains("Gamma"));
+        assert!(image.exports.addresses.iter().any(|(rva, n)| n == "Alpha" && *rva != 0));
         assert_eq!(image.exports.ordinals.len(), 3);
         assert_eq!(
             image.exports.forwards,
