@@ -97,7 +97,7 @@ pub struct Memory {
     regions: Vec<(u64, u64, Option<String>)>,
     /// Lowest address of each mapped file: the image base of a DLL.
     bases: HashMap<String, u64>,
-    exports: std::cell::RefCell<HashMap<String, Vec<(u32, String)>>>,
+    exports: std::cell::RefCell<HashMap<String, (Vec<(u32, String)>, bool)>>,
 }
 
 impl Memory {
@@ -149,11 +149,17 @@ impl Memory {
         let rva = u32::try_from(address.checked_sub(base)?).ok()?;
         let name = path.rsplit('/').next().unwrap_or(path);
         let mut cache = self.exports.borrow_mut();
-        let list = cache.entry(path.clone()).or_insert_with(|| {
-            sweep_core::pe::read(std::path::Path::new(path)).map(|i| i.exports.addresses).unwrap_or_default()
+        // The COFF symbol table when the DLL has one (exact, static functions too), else exports.
+        let (list, exact) = cache.entry(path.clone()).or_insert_with(|| {
+            match sweep_core::pe::read(std::path::Path::new(path)) {
+                Ok(i) if !i.symbols.is_empty() => (i.symbols, true),
+                Ok(i) => (i.exports.addresses, false),
+                Err(_) => (Vec::new(), false),
+            }
         });
         let at = list.partition_point(|(r, _)| *r <= rva);
         Some(match at.checked_sub(1).map(|i| &list[i]) {
+            Some((_, symbol)) if *exact => format!("{name}!{}", symbol.trim_start_matches('#')),
             Some((r, export)) if rva - r < 0x4000 => format!("{name}!{export}"),
             Some((_, export)) => format!("{name}!(после {export})"),
             None => format!("{name}!?"),

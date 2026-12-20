@@ -168,6 +168,7 @@ mod tests {
                 Import { dll: "mshtml.dll".into(), symbol: Symbol::Ordinal(3), delayed: true },
             ],
             exports: Exports::default(),
+            symbols: Vec::new(),
         };
         let modules = vec![(PathBuf::from("sldrgl4u.dll"), image)];
         let dir = std::env::temp_dir().join(format!("sweep-register-{}", std::process::id()));

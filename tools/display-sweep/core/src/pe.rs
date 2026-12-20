@@ -77,6 +77,9 @@ pub struct Image {
     pub wine_builtin: bool,
     pub imports: Vec<Import>,
     pub exports: Exports,
+    /// Functions of the COFF symbol table (RVA, name), sorted, when the file was not stripped:
+    /// static functions too, so a sampled address gets its real name.
+    pub symbols: Vec<(u32, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -252,6 +255,7 @@ fn parse<R: Read + Seek>(source: R, len: u64) -> Result<Image, PeError> {
         return err("too many sections");
     }
     let table = opt + optional_size;
+    let mut executable = Vec::new();
     for i in 0..nsections {
         let at = table + i * 40;
         r.sections.push(Section {
@@ -260,8 +264,10 @@ fn parse<R: Read + Seek>(source: R, len: u64) -> Result<Image, PeError> {
             rawsize: head_u32(&head, at + 16)?,
             raw: head_u32(&head, at + 20)?,
         });
+        executable.push(head_u32(&head, at + 36)? & 0x2000_0000 != 0);
     }
     r.cache = vec![None; r.sections.len()];
+    let symbols = read_symbols(&mut r, head_u32(&head, coff + 8)?, head_u32(&head, coff + 12)?, &executable).unwrap_or_default();
 
     let mut imports = Vec::new();
     if import_rva != 0 {
@@ -301,7 +307,7 @@ fn parse<R: Read + Seek>(source: R, len: u64) -> Result<Image, PeError> {
     if export_rva != 0 {
         read_exports(&mut r, export_rva, export_size, &mut exports)?;
     }
-    Ok(Image { machine, pe32_plus, is_dll: characteristics & 0x2000 != 0, wine_builtin, imports, exports })
+    Ok(Image { machine, pe32_plus, is_dll: characteristics & 0x2000 != 0, wine_builtin, imports, exports, symbols })
 }
 
 fn read_thunks<R: Read + Seek>(
@@ -331,6 +337,55 @@ fn read_thunks<R: Read + Seek>(
         out.push(Import { dll: dll.to_string(), symbol, delayed });
     }
     err("import thunk table has no terminator")
+}
+
+/// The COFF symbol table at the file offset `at`: symbols in executable sections, as (RVA, name).
+fn read_symbols<R: Read + Seek>(r: &mut Reader<R>, at: u32, count: u32, executable: &[bool]) -> Result<Vec<(u32, String)>, PeError> {
+    const MAX_SYMBOLS: u64 = 4_000_000;
+    if at == 0 || count == 0 || count as u64 > MAX_SYMBOLS {
+        return Ok(Vec::new());
+    }
+    let table = count as u64 * 18;
+    if at as u64 + table + 4 > r.len {
+        return Ok(Vec::new());
+    }
+    let mut raw = vec![0u8; table as usize + 4];
+    r.source.seek(SeekFrom::Start(at as u64)).map_err(|e| PeError(e.to_string()))?;
+    r.source.read_exact(&mut raw).map_err(|e| PeError(e.to_string()))?;
+    let strings_len = u32::from_le_bytes(raw[table as usize..].try_into().unwrap()) as u64;
+    let mut strings = Vec::new();
+    if (4..64 * 1024 * 1024).contains(&strings_len) && at as u64 + table + strings_len <= r.len {
+        strings = vec![0u8; strings_len as usize - 4];
+        r.source.read_exact(&mut strings).map_err(|e| PeError(e.to_string()))?;
+    }
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < count as usize {
+        let e = &raw[i * 18..i * 18 + 18];
+        let aux = e[17] as usize;
+        let value = u32::from_le_bytes(e[8..12].try_into().unwrap());
+        let section = i16::from_le_bytes(e[12..14].try_into().unwrap());
+        let class = e[16];
+        // External (2), static (3) and function (101) symbols in an executable section.
+        if section >= 1 && executable.get(section as usize - 1) == Some(&true) && matches!(class, 2 | 3 | 101) {
+            let name = if e[..4] == [0, 0, 0, 0] {
+                let offset = u32::from_le_bytes(e[4..8].try_into().unwrap()) as usize;
+                offset.checked_sub(4).and_then(|o| strings.get(o..)).map(|t| {
+                    String::from_utf8_lossy(&t[..t.iter().position(|&c| c == 0).unwrap_or(t.len())]).into_owned()
+                })
+            } else {
+                Some(String::from_utf8_lossy(&e[..e[..8].iter().position(|&c| c == 0).unwrap_or(8)]).into_owned())
+            };
+            // Section names (".text") and local labels are no functions.
+            if let Some(name) = name.filter(|n| !n.is_empty() && !n.starts_with('.') && !n.starts_with(".L") && !n.starts_with("$")) {
+                out.push((r.sections[section as usize - 1].va.wrapping_add(value), name));
+            }
+        }
+        i += 1 + aux;
+    }
+    out.sort();
+    out.dedup_by(|a, b| a.0 == b.0);
+    Ok(out)
 }
 
 fn read_exports<R: Read + Seek>(r: &mut Reader<R>, rva: u32, size: u32, out: &mut Exports) -> Result<(), PeError> {
@@ -613,5 +668,42 @@ mod tests {
         let mut broken = bytes.clone();
         broken[0x80] = b'X';
         assert!(parse_bytes(&broken).is_err());
+    }
+
+    #[test]
+    fn reads_the_coff_symbol_table_of_an_unstripped_dll() {
+        let mut bytes = pe(&Spec { imports: &[("a.dll", &["F"])], delayed: &[], exports: &["Alpha"], forwards: &[], wine: false });
+        let pe_at = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+        let coff = pe_at + 4;
+        let optional = u16::from_le_bytes(bytes[coff + 16..coff + 18].try_into().unwrap()) as usize;
+        let section = coff + 20 + optional;
+        let va = u32::from_le_bytes(bytes[section + 12..section + 16].try_into().unwrap());
+        // Mark the one section executable, as .text is.
+        let flags = u32::from_le_bytes(bytes[section + 36..section + 40].try_into().unwrap()) | 0x2000_0000;
+        bytes[section + 36..section + 40].copy_from_slice(&flags.to_le_bytes());
+        let table = bytes.len() as u32;
+        let mut symbol = |name: [u8; 8], value: u32, class: u8, aux: u8| {
+            let mut e = name.to_vec();
+            e.extend(value.to_le_bytes());
+            e.extend(1i16.to_le_bytes());
+            e.extend(0x20u16.to_le_bytes());
+            e.push(class);
+            e.push(aux);
+            e
+        };
+        let mut out = symbol(*b"short\0\0\0", 0x10, 2, 1);
+        out.extend([0u8; 18]); // its aux record
+        let mut long = [0u8; 8];
+        long[4..8].copy_from_slice(&4u32.to_le_bytes());
+        out.extend(symbol(long, 0x40, 3, 0));
+        out.extend(symbol(*b".text\0\0\0", 0, 3, 0));
+        let name = b"a_static_heap_helper\0";
+        out.extend(((name.len() + 4) as u32).to_le_bytes());
+        out.extend(name);
+        bytes.extend(out);
+        bytes[coff + 8..coff + 12].copy_from_slice(&table.to_le_bytes());
+        bytes[coff + 12..coff + 16].copy_from_slice(&4u32.to_le_bytes());
+        let image = parse_bytes(&bytes).unwrap();
+        assert_eq!(image.symbols, vec![(va + 0x10, "short".to_string()), (va + 0x40, "a_static_heap_helper".to_string())]);
     }
 }
