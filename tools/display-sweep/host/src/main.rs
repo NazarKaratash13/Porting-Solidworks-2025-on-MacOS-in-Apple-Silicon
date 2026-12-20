@@ -10,7 +10,7 @@
 //!   display-sweep reference --zip sw-reference-….zip --run DIR   compare with a Windows reference
 //!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
 //!   display-sweep compare --reference BMP --screen PNG --out DIR
-//!   display-sweep speed [--file PATH …] [--app APP] [--launches N] [--opens N] [--no-profile] [--profile-only]
+//!   display-sweep speed [--file PATH …] [--app APP] [--launches N] [--opens N] [--no-profile] [--profile-only] | speed --analyze RUN_DIR
 //!                       [--config FILE] [--out DIR] [--guest sw-sweep.exe]
 //!                       how fast SOLIDWORKS starts and opens files, and where the time goes
 //!
@@ -173,6 +173,13 @@ fn night(mut args: Args) -> Result<i32, String> {
 fn speed(mut args: Args) -> Result<i32, String> {
     // --profile-only: just the sampled launch (where the time goes), no timing launches.
     let profile_only = args.flag("--profile-only");
+    if let Some(run) = args.path("--analyze") {
+        args.done()?;
+        let path = speed::analyze(&run)?;
+        println!("{}", std::fs::read_to_string(&path).unwrap_or_default());
+        println!("Отчёт: {}", path.display());
+        return Ok(0);
+    }
     let default_guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/x86_64-pc-windows-gnullvm/release/sw-sweep.exe");
     let options = speed::Options {
         config: args.path("--config").unwrap_or_else(|| home().join("Library/Application Support/SOLIDWORKS ARM64/config.json")),

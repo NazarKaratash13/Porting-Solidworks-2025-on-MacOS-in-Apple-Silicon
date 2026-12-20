@@ -613,9 +613,13 @@ fn secs(x: Option<f64>) -> String {
 fn summary(launches: &[Launch], files: &Windows, profiles: &[(String, Profile)]) -> String {
     let mut out = String::from("# Скорость SOLIDWORKS в порте\n\n");
     let timed: Vec<&Launch> = launches.iter().filter(|l| !l.profiled).collect();
-    out.push_str("Файлы: ");
-    out.push_str(&files.files.iter().map(|(p, k)| format!("{k} {}", p.file_name().unwrap_or_default().to_string_lossy())).collect::<Vec<_>>().join(", "));
-    out.push_str("\n\n## Запуск (с нажатия до готовности)\n\n");
+    if !files.files.is_empty() {
+        out.push_str("Файлы: ");
+        out.push_str(&files.files.iter().map(|(p, k)| format!("{k} {}", p.file_name().unwrap_or_default().to_string_lossy())).collect::<Vec<_>>().join(", "));
+        out.push_str("\n\n");
+    }
+    if !timed.is_empty() {
+    out.push_str("## Запуск (с нажатия до готовности)\n\n");
     for l in &timed {
         let pre = l.solidworks_process_s;
         out.push_str(&format!(
@@ -688,6 +692,7 @@ fn summary(launches: &[Launch], files: &Windows, profiles: &[(String, Profile)])
             l.reg_after_s
         ));
     }
+    }
     if !profiles.is_empty() {
         out.push_str("\n## Куда уходит время (отдельный запуск с профилировщиком)\n\n");
         for (label, p) in profiles {
@@ -699,6 +704,12 @@ fn summary(launches: &[Launch], files: &Windows, profiles: &[(String, Profile)])
                 profile::shares(&p.busy_total(), 4),
                 profile::top(&p.functions, 10),
             ));
+            if !p.apis.is_empty() {
+                out.push_str(&format!("  вызовы Windows из x64-кода SOLIDWORKS (работа Wine): {}\n", profile::top(&p.apis, 8)));
+            }
+            if let Some(waits) = p.main_thread().and_then(|(name, _)| p.waits.get(name)) {
+                out.push_str(&format!("  главный поток ждёт в: {}\n", profile::top(waits, 5)));
+            }
             if !p.disk.is_empty() {
                 out.push_str(&format!("  ожидание файлов: {}\n", profile::top(&p.disk, 5)));
             }
@@ -712,6 +723,51 @@ fn summary(launches: &[Launch], files: &Windows, profiles: &[(String, Profile)])
         }
     }
     out
+}
+
+fn build_profiles(profile_dir: &Path, samples: &Samples) -> Vec<(String, Profile)> {
+    let memory = fs::read_to_string(profile_dir.join("vmmap.txt")).map(|t| Memory::parse(&t)).unwrap_or_default();
+    let mut profiles: Vec<(String, Profile)> = Vec::new();
+    for (label, paths) in samples {
+        let mut p = Profile::default();
+        for path in paths {
+            if let Ok(text) = fs::read_to_string(path) {
+                p.add_report(&text, &memory);
+            }
+        }
+        profiles.push((label.clone(), p));
+    }
+    profiles
+}
+
+/// The sample files of an earlier run (profile/<label>-<n>.txt), in the order the run took them.
+fn earlier_samples(profile_dir: &Path) -> Samples {
+    let mut out: Samples = Vec::new();
+    let mut files: Vec<PathBuf> = fs::read_dir(profile_dir).map(|r| r.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    files.retain(|p| p.extension().is_some_and(|e| e == "txt") && p.file_name().is_some_and(|n| n != "vmmap.txt"));
+    files.sort_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
+    for path in files {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let label = stem.rsplit_once('-').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map(|(l, _)| l.to_string()).unwrap_or(stem);
+        match out.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, list)) => list.push(path),
+            None => out.push((label, vec![path])),
+        }
+    }
+    out
+}
+
+/// `speed --analyze DIR`: read the samples of an earlier run again (no SOLIDWORKS), PROFILE.md.
+pub fn analyze(dir: &Path) -> Result<PathBuf, String> {
+    let samples = earlier_samples(&dir.join("profile"));
+    if samples.is_empty() {
+        return Err(format!("{}: нет profile/*.txt", dir.display()));
+    }
+    let profiles = build_profiles(&dir.join("profile"), &samples);
+    let text = summary(&[], &Windows { files: Vec::new() }, &profiles);
+    let path = dir.join("PROFILE.md");
+    fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 pub fn run(options: Options) -> Result<PathBuf, String> {
@@ -800,17 +856,7 @@ pub fn run(options: Options) -> Result<PathBuf, String> {
         }
         std::thread::sleep(Duration::from_secs(3));
     }
-    let memory = fs::read_to_string(dir.join("profile/vmmap.txt")).map(|t| Memory::parse(&t)).unwrap_or_default();
-    let mut profiles: Vec<(String, Profile)> = Vec::new();
-    for (label, paths) in &samples {
-        let mut p = Profile::default();
-        for path in paths {
-            if let Ok(text) = fs::read_to_string(path) {
-                p.add_report(&text, &memory);
-            }
-        }
-        profiles.push((label.clone(), p));
-    }
+    let profiles = build_profiles(&dir.join("profile"), &samples);
     let text = summary(&launches, &files, &profiles);
     fs::write(dir.join("SUMMARY.md"), &text).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&guest_dir);

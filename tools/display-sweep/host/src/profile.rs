@@ -25,6 +25,9 @@ pub enum Kind {
     System,
     /// Waiting for the Wine server to answer a request.
     WaitServer,
+    /// A Windows wait (WaitForSingleObject, Sleep, a COM call to another process): the thread
+    /// sleeps in wait_select_reply until the Wine server wakes it.
+    WaitObject,
     /// Waiting for a file: read, open, stat, directory listing.
     WaitDisk,
     /// Waiting for a name lookup or the network (getaddrinfo, a license or update server).
@@ -44,7 +47,8 @@ impl Kind {
             Kind::WineUnix => "Wine, unix-часть (ntdll.so, win32u.so…)",
             Kind::Graphics => "графика (CADMetalGL, Metal)",
             Kind::System => "macOS",
-            Kind::WaitServer => "ожидание wineserver",
+            Kind::WaitServer => "ожидание ответа wineserver на запрос",
+            Kind::WaitObject => "ожидание Windows (WaitFor…/Sleep/COM)",
             Kind::WaitDisk => "ожидание диска/файлов",
             Kind::WaitNetwork => "ожидание сети/DNS (getaddrinfo…)",
             Kind::WaitOther => "ожидание других потоков, событий, таймеров",
@@ -52,7 +56,7 @@ impl Kind {
         }
     }
     pub fn waiting(self) -> bool {
-        matches!(self, Kind::WaitServer | Kind::WaitDisk | Kind::WaitNetwork | Kind::WaitOther)
+        matches!(self, Kind::WaitServer | Kind::WaitObject | Kind::WaitDisk | Kind::WaitNetwork | Kind::WaitOther)
     }
 }
 
@@ -72,8 +76,11 @@ const WAIT_CALLS: &[&str] = &[
     "__disable_threadsignal", "__pthread_kill",
 ];
 /// Frames of Wine's client side of a server request (ntdll.so).
-const SERVER_FRAMES: &[&str] = &["server_call", "wine_server_call", "wait_reply", "read_reply_data", "send_request",
-    "server_select", "wait_select_reply", "server_wait", "server_queue_process_apc"];
+const SERVER_FRAMES: &[&str] = &["server_call", "server_call_unlocked", "wine_server_call", "wait_reply", "read_reply_data",
+    "send_request"];
+/// Frames of a thread blocked in a Windows wait (ntdll.so).
+const BLOCK_FRAMES: &[&str] = &["wait_select_reply", "server_select", "server_wait", "NtWaitForSingleObject",
+    "NtWaitForMultipleObjects", "NtDelayExecution", "NtSignalAndWaitForSingleObject"];
 
 /// Frames of a name lookup or a network wait (libsystem_info, mDNSResponder client, sockets).
 const NETWORK_FRAMES: &[&str] = &["getaddrinfo", "gethostbyname", "getnameinfo", "DNSService", "si_addrinfo",
@@ -186,6 +193,11 @@ pub struct Profile {
     pub functions: HashMap<String, u64>,
     /// Waits for files by system call and the Wine function that made it ("read ← NtReadFile").
     pub disk: HashMap<String, u64>,
+    /// Work by the Windows function SOLIDWORKS's x64 code called ("ucrtbase.dll!longjmp"), all
+    /// threads: what x64 code asked Wine to do.
+    pub apis: HashMap<String, u64>,
+    /// Waits by thread and the Windows function that waits ("kernelbase.dll!WaitForSingleObjectEx").
+    pub waits: BTreeMap<String, HashMap<String, u64>>,
 }
 
 impl Profile {
@@ -246,6 +258,15 @@ impl Profile {
             } else if kind == Kind::WaitDisk {
                 *self.disk.entry(function).or_default() += own;
             }
+            if kind != Kind::X64 {
+                if let Some(api) = entry_api(nodes, index, memory) {
+                    if kind.waiting() {
+                        *self.waits.entry(thread.to_string()).or_default().entry(api).or_default() += own;
+                    } else {
+                        *self.apis.entry(api).or_default() += own;
+                    }
+                }
+            }
         }
     }
 
@@ -283,30 +304,65 @@ fn wine_caller(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize) 
     None
 }
 
+/// The Windows function SOLIDWORKS's x64 code called on the way to this frame: walking up the
+/// stack, the last frame in a Wine PE DLL (not FEX) before the first x64 frame. Its return address
+/// sits near its entry, so the nearest export names it well.
+fn entry_api(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, memory: &Memory) -> Option<String> {
+    let mut at = Some(index);
+    let mut candidate: Option<String> = None;
+    for _ in 0..96 {
+        let i = at?;
+        let frame = &nodes[i].2;
+        let module = frame.module.as_deref().filter(|m| !m.starts_with('<'));
+        match module {
+            Some(m) => {
+                let lower = m.to_ascii_lowercase();
+                if (lower.ends_with(".dll") || lower.ends_with(".drv")) && !lower.contains("fex") {
+                    candidate = Some(if frame.symbol == "???" { m.to_string() } else { format!("{m}!{}", frame.symbol) });
+                }
+            }
+            None => match frame.address.and_then(|a| memory.file(a)) {
+                Some(file) if file.is_empty() => return candidate,
+                Some(file) if !file.to_ascii_lowercase().contains("fex") && !file.ends_with(".so") => {
+                    candidate = frame.address.and_then(|a| memory.function(a)).or(Some(file));
+                }
+                _ => {}
+            },
+        }
+        at = nodes[i].4;
+    }
+    None
+}
+
 fn classify(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, frame: &Frame, memory: &Memory) -> (Kind, String, String) {
     let name = frame.symbol.trim_start_matches('_');
     let raw = frame.symbol.as_str();
-    if is(FILE_CALLS, raw) || is(FILE_CALLS, name) {
-        let key = match wine_caller(nodes, index) {
-            Some(caller) => format!("{raw} ← {caller}"),
-            None => raw.to_string(),
-        };
-        return (Kind::WaitDisk, raw.to_string(), key);
-    }
-    if is(WAIT_CALLS, raw) || is(WAIT_CALLS, name) {
-        // Who waits: a Wine server request shows ntdll.so's server_call above the system call,
-        // a host name lookup getaddrinfo (Wine's ws2_32 asks macOS).
+    let file = is(FILE_CALLS, raw) || is(FILE_CALLS, name);
+    if file || is(WAIT_CALLS, raw) || is(WAIT_CALLS, name) {
+        // Who waits: a thread blocked in a Windows wait sleeps under wait_select_reply, a Wine
+        // server request shows server_call above the system call, a host name lookup getaddrinfo.
         let mut parent = nodes[index].4;
         for _ in 0..24 {
             let Some(p) = parent else { break };
             let symbol = nodes[p].2.symbol.as_str();
-            if SERVER_FRAMES.iter().any(|s| symbol == *s || symbol.trim_start_matches('_') == *s) {
-                return (Kind::WaitServer, raw.to_string(), raw.to_string());
+            let bare = symbol.trim_start_matches('_');
+            if BLOCK_FRAMES.iter().any(|s| bare == *s) {
+                return (Kind::WaitObject, raw.to_string(), format!("{raw} ← {symbol}"));
+            }
+            if SERVER_FRAMES.iter().any(|s| bare == *s) {
+                return (Kind::WaitServer, raw.to_string(), format!("{raw} ← {symbol}"));
             }
             if NETWORK_FRAMES.iter().any(|s| symbol.contains(s)) {
                 return (Kind::WaitNetwork, raw.to_string(), raw.to_string());
             }
             parent = nodes[p].4;
+        }
+        if file {
+            let key = match wine_caller(nodes, index) {
+                Some(caller) => format!("{raw} ← {caller}"),
+                None => raw.to_string(),
+            };
+            return (Kind::WaitDisk, raw.to_string(), key);
         }
         return (Kind::WaitOther, raw.to_string(), raw.to_string());
     }
@@ -434,5 +490,34 @@ mapped file              6ff000000-6ff100000 [ 1024K 1024K 0K 0K] r-x/r-x SM=COW
         let mut profile = Profile::default();
         profile.add_report(REPORT, &Memory::default());
         assert_eq!(profile.threads["Thread_12"].get(&Kind::Unknown), Some(&400));
+    }
+
+    #[test]
+    fn windows_waits_and_the_api_x64_code_called() {
+        let report = "Call graph:
+    300 Thread_21
+    + 300 thread_start  (in libsystem_pthread.dylib) + 8  [0x19a479b80]
+    +   300 ???  [0x7000003000]
+    +     300 ???  [0x5000100]
+    +       200 ???  [0x6ff000200]
+    +       ! 200 ???  [0x6fe000100]
+    +       100 ???  [0x6ff000300]
+    +         100 wait_select_reply  (in ntdll.so) + 8  [0x3000]
+    +           100 read  (in libsystem_kernel.dylib) + 8  [0x19a43e000]
+
+";
+        let vmmap = "VM_ALLOCATE              7000000000-7010000000 [256.0M] rwx/rwx SM=PRV
+mapped file              5000000-5100000 [1M] r-x/r-x SM=COW          /x/libarm64ecfex.dll
+mapped file              6ff000000-6ff100000 [1M] r-x/r-x SM=COW          /x/kernelbase.dll
+mapped file              6fe000000-6fe100000 [1M] r-x/r-x SM=COW          /x/ntdll.dll
+";
+        let mut profile = Profile::default();
+        profile.add_report(report, &Memory::parse(vmmap));
+        let kinds = &profile.threads["Thread_21"];
+        assert_eq!(kinds.get(&Kind::WinePe), Some(&200));
+        assert_eq!(kinds.get(&Kind::WaitObject), Some(&100));
+        assert_eq!(kinds.get(&Kind::WaitDisk), None);
+        assert_eq!(profile.apis.get("kernelbase.dll!?"), Some(&200));
+        assert_eq!(profile.waits["Thread_21"].get("kernelbase.dll!?"), Some(&100));
     }
 }
