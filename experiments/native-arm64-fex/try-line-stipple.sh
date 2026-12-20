@@ -9,6 +9,7 @@
 # The launcher keeps using its own overlay; quit SOLIDWORKS in the launcher first.
 #
 #   sh experiments/native-arm64-fex/try-line-stipple.sh [launch.py options]   (default: --graphics balanced)
+#   sh experiments/native-arm64-fex/try-line-stipple.sh --capture [options]   (also records GL calls of a few frames)
 #   sh experiments/native-arm64-fex/try-line-stipple.sh --remove              (deletes the copy and the build)
 #
 # Needs Xcode command line tools, cmake (brew install cmake) and network access to GitHub.
@@ -20,6 +21,10 @@ support="$HOME/Library/Application Support/SOLIDWORKS ARM64"
 work=${LINE_STIPPLE_WORK:-"$HOME/swlab/line-stipple"}
 overlay="$support/overlay-line-stipple"
 session="$support/session-line-stipple.json"
+# --capture (first option): also record a few frames of GL calls once SOLIDWORKS is up (CADMetalGL's
+# frame capture, ~/Library/Logs/WineMetalGL/capture-frame) and sum up their line calls in frame-lines.txt.
+capture=0
+if [ "${1:-}" = --capture ]; then capture=1; shift; fi
 if [ "${1:-}" = --remove ]; then
     rm -rf "$overlay" "$session" "$work"
     echo "Removed $overlay, $session and $work. The app was not changed."
@@ -105,7 +110,27 @@ echo "Starting SOLIDWORKS with the dashed-line core. Check: a part with a hole, 
 echo "a sketch with a centerline or construction line. With --gl-log draw:2 the summary after SOLIDWORKS quits says"
 echo "which path its lines took. To undo: sh $0 --remove"
 cd "$engine"
+frames_dir="$HOME/Library/Logs/WineMetalGL"
+capturer=""
+if [ "$capture" = 1 ]; then
+    mkdir -p "$frames_dir"
+    touch "$work/.capture-start"
+    echo "Frame capture starts in 60 s: open the drawing and keep panning or zooming it for two minutes."
+    ( sleep 60; n=0; while [ $n -lt 6 ]; do touch "$frames_dir/capture-frame"; sleep 15; n=$((n + 1)); done ) &
+    capturer=$!
+fi
 "$python" -E -s -B launch.py --config "$session" "$@" 2>&1 | tee "$work/session.log" || true
+if [ -n "$capturer" ]; then
+    kill "$capturer" 2>/dev/null || true
+    rm -f "$frames_dir/capture-frame"
+    : > "$work/frame-lines.txt"
+    for frame in $(find "$frames_dir" -name '*-frame-*.txt' -newer "$work/.capture-start" | sort); do
+        echo "== $frame ($(wc -l < "$frame") calls)" >> "$work/frame-lines.txt"
+        grep -E "glLineStipple|cap 0xb24\)|glPushAttrib|glPopAttrib|glCallList|glLineWidth|glUseProgram\(|glPolygonMode|glBegin\(|glDraw" "$frame" |
+            sed -E 's/^[^g]*(gl[A-Za-z]+)/\1/' | uniq -c | head -400 >> "$work/frame-lines.txt"
+    done
+    echo "--- GL line calls of the captured frames: $work/frame-lines.txt ($(grep -c '^==' "$work/frame-lines.txt") frames)"
+fi
 # What CADMetalGL said about GL_LINE_STIPPLE (needs --gl-log draw:2), here and in the newest session log.
 latest=$(ls -t "$HOME/Library/Logs/SOLIDWORKS-ARM64"/session-*.log 2>/dev/null | head -1 || true)
 said=$(grep -h "GL_LINE_STIPPLE" "$work/session.log" ${latest:+"$latest"} 2>/dev/null |
