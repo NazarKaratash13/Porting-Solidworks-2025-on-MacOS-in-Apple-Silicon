@@ -1,0 +1,14 @@
+[package]
+name = "port-cli"
+description = "Developer and CI tool around port-core: check translations, verify feeds, call any core method."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "port-cli"
+path = "src/main.rs"
+
+[dependencies]
+port-core = { path = "../port-core" }
+serde_json.workspace = true

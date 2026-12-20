@@ -1,0 +1,61 @@
+{
+  "_comment": "Products the port can run. Adding a product = one entry here + strings product.<id>.* in locales. The UI (filters, settings, installer, Finder types) is built from this file.",
+  "format": 1,
+  "products": [
+    {
+      "id": "solidworks",
+      "name": "SOLIDWORKS",
+      "vendor": "Dassault Systèmes",
+      "glyph": "stripes",
+      "accent": "#C8432F",
+      "beta": false,
+      "documents": [
+        { "ext": "sldprt", "kind": "part", "uti": "com.solidworks.part" },
+        { "ext": "sldasm", "kind": "assembly", "uti": "com.solidworks.assembly" },
+        { "ext": "slddrw", "kind": "drawing", "uti": "com.solidworks.drawing" },
+        { "ext": "prtdot", "kind": "template", "uti": "com.solidworks.part-template" },
+        { "ext": "asmdot", "kind": "template", "uti": "com.solidworks.assembly-template" },
+        { "ext": "drwdot", "kind": "template", "uti": "com.solidworks.drawing-template" }
+      ],
+      "filters": ["part", "assembly", "drawing"],
+      "kit": {
+        "setup": ["setup.exe", "sldim/sldim.exe"],
+        "markers": ["swdata", "sldim", "swwi"],
+        "name_hints": ["solidworks", "sw20"],
+        "required_gb": 27
+      },
+      "years": [2024, 2025, 2026],
+      "settings": [
+        { "id": "language", "kind": "choice", "source": "installed_languages", "default": "auto", "arg": "--sw-language" },
+        { "id": "units", "kind": "choice", "options": ["template", "mmgs", "cgs", "mks", "ips"], "default": "template", "arg": "--new-units" },
+        { "id": "graphics", "kind": "choice", "options": ["maximum", "balanced", "compatible"], "default": "maximum", "arg": "--graphics" },
+        { "id": "smooth_edges", "kind": "toggle", "default": false, "arg": "--smooth-view", "disabled_when": { "graphics": "compatible" } }
+      ],
+      "integrations": ["excel", "pdf_print", "mac_apps"]
+    },
+    {
+      "id": "ansys-student",
+      "name": "ANSYS Student",
+      "vendor": "Ansys",
+      "glyph": "letter-a",
+      "accent": "#E8B210",
+      "beta": true,
+      "documents": [
+        { "ext": "wbpj", "kind": "project", "uti": "com.ansys.workbench-project" },
+        { "ext": "wbpz", "kind": "project", "uti": "com.ansys.workbench-archive" }
+      ],
+      "filters": ["project"],
+      "kit": {
+        "setup": ["setup.exe"],
+        "markers": ["winx64"],
+        "name_hints": ["ansys", "student"],
+        "required_gb": 60
+      },
+      "years": [2027],
+      "settings": [
+        { "id": "graphics", "kind": "choice", "options": ["balanced", "compatible"], "default": "balanced", "arg": "--graphics" }
+      ],
+      "integrations": []
+    }
+  ]
+}

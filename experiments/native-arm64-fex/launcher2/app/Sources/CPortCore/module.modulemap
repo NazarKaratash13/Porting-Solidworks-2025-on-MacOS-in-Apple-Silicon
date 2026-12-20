@@ -1,0 +1,5 @@
+module CPortCore [system] {
+    header "port_core.h"
+    link "port_core"
+    export *
+}

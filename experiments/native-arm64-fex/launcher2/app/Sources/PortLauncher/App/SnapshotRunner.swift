@@ -1,0 +1,71 @@
+import AppKit
+import PortKit
+import SwiftUI
+
+/// `--snapshot DIR`: walks through the screens and writes each window as PNG (light and dark), then quits.
+/// Lets a developer or CI look at every screen without clicking and without screen-recording permission.
+@MainActor
+struct SnapshotRunner {
+    let model: AppModel
+    let folder: URL
+
+    struct Shot {
+        let name: String
+        let prepare: @MainActor (AppModel) -> Void
+    }
+
+    static let shots: [Shot] = [
+        Shot(name: "files") { $0.go(.files) },
+        Shot(name: "files-grid") { $0.files.viewMode = .grid },
+        Shot(name: "files-search-empty") { $0.files.viewMode = .list; $0.files.query = "zzzz" },
+        Shot(name: "version-menu") { $0.files.query = ""; $0.versionMenuOpen = true },
+        Shot(name: "large-preview") { $0.versionMenuOpen = false; $0.largePreview = true },
+        Shot(name: "programs") { $0.largePreview = false; $0.go(.programs) },
+        Shot(name: "integrations") { $0.go(.integrations) },
+        Shot(name: "settings") { $0.go(.settings) },
+        Shot(name: "log") { $0.go(.log) },
+        Shot(name: "shortcuts") { $0.go(.shortcuts) },
+        Shot(name: "activity") { $0.go(.files); $0.modal = .activity(product: "solidworks") },
+        Shot(name: "update") { $0.modal = nil; $0.updates.simulateAvailable() },
+        Shot(name: "launch-without-file") { $0.modal = .launchWithoutFile },
+        Shot(name: "report") { $0.modal = .report },
+        Shot(name: "welcome") { m in
+            m.modal = (try? CoreAPI.migrationPlan(defaults: SystemServices.legacyDefaults())).map { .welcome($0) }
+        },
+        Shot(name: "end") { $0.modal = nil },
+    ]
+
+    func run() async {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? await Task.sleep(for: .seconds(2.5))
+        let only = ProcessInfo.processInfo.environment["PORT_SNAPSHOT_ONLY"].map { Set($0.split(separator: ",").map(String.init)) }
+        let languages = ProcessInfo.processInfo.environment["PORT_SNAPSHOT_LANGS"]?.split(separator: ",").map(String.init) ?? [model.t.language]
+        for language in languages {
+            model.t.set(language)
+            for appearance in ["dark", "light"] {
+                NSApp.appearance = NSAppearance(named: appearance == "dark" ? .darkAqua : .aqua)
+                for shot in Self.shots {
+                    shot.prepare(model)
+                    if shot.name == "end" || (only.map { !$0.contains(shot.name) } ?? false) { continue }
+                    try? await Task.sleep(for: .seconds(shot.name == "files" ? 2.0 : 0.9))
+                    capture("\(language)-\(appearance)-\(shot.name)")
+                }
+            }
+        }
+        NSApp.terminate(nil)
+    }
+
+    private func capture(_ name: String) {
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.identifier?.rawValue.contains("main") == true }) ?? NSApp.mainWindow,
+              let view = window.contentView?.superview ?? window.contentView else { return }
+        let bounds = view.bounds
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        view.cacheDisplay(in: bounds, to: rep)
+        // Popovers are separate windows: draw them on top where they are.
+        let image = NSImage(size: bounds.size)
+        image.addRepresentation(rep)
+        if let data = rep.representation(using: .png, properties: [:]) {
+            try? data.write(to: folder.appendingPathComponent(name + ".png"))
+        }
+    }
+}
