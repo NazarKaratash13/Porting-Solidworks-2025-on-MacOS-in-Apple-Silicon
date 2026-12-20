@@ -27,6 +27,8 @@ pub enum Kind {
     WaitServer,
     /// Waiting for a file: read, open, stat, directory listing.
     WaitDisk,
+    /// Waiting for a name lookup or the network (getaddrinfo, a license or update server).
+    WaitNetwork,
     /// Waiting for another thread, an event or a timer.
     WaitOther,
     /// Unnamed code with no vmmap to say what it is.
@@ -44,12 +46,13 @@ impl Kind {
             Kind::System => "macOS",
             Kind::WaitServer => "ожидание wineserver",
             Kind::WaitDisk => "ожидание диска/файлов",
+            Kind::WaitNetwork => "ожидание сети/DNS (getaddrinfo…)",
             Kind::WaitOther => "ожидание других потоков, событий, таймеров",
             Kind::Unknown => "неопознанный код",
         }
     }
     pub fn waiting(self) -> bool {
-        matches!(self, Kind::WaitServer | Kind::WaitDisk | Kind::WaitOther)
+        matches!(self, Kind::WaitServer | Kind::WaitDisk | Kind::WaitNetwork | Kind::WaitOther)
     }
 }
 
@@ -71,6 +74,10 @@ const WAIT_CALLS: &[&str] = &[
 /// Frames of Wine's client side of a server request (ntdll.so).
 const SERVER_FRAMES: &[&str] = &["server_call", "wine_server_call", "wait_reply", "read_reply_data", "send_request",
     "server_select", "wait_select_reply", "server_wait", "server_queue_process_apc"];
+
+/// Frames of a name lookup or a network wait (libsystem_info, mDNSResponder client, sockets).
+const NETWORK_FRAMES: &[&str] = &["getaddrinfo", "gethostbyname", "getnameinfo", "DNSService", "si_addrinfo",
+    "si_host_byname", "_mdns_", "nw_connection"];
 
 fn is(list: &[&str], name: &str) -> bool {
     list.contains(&name)
@@ -229,13 +236,17 @@ fn classify(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, fra
         return (Kind::WaitDisk, raw.to_string());
     }
     if is(WAIT_CALLS, raw) || is(WAIT_CALLS, name) {
-        // Who waits: a Wine server request shows ntdll.so's server_call above the system call.
+        // Who waits: a Wine server request shows ntdll.so's server_call above the system call,
+        // a host name lookup getaddrinfo (Wine's ws2_32 asks macOS).
         let mut parent = nodes[index].4;
-        for _ in 0..12 {
+        for _ in 0..24 {
             let Some(p) = parent else { break };
             let symbol = nodes[p].2.symbol.as_str();
             if SERVER_FRAMES.iter().any(|s| symbol == *s || symbol.trim_start_matches('_') == *s) {
                 return (Kind::WaitServer, raw.to_string());
+            }
+            if NETWORK_FRAMES.iter().any(|s| symbol.contains(s)) {
+                return (Kind::WaitNetwork, raw.to_string());
             }
             parent = nodes[p].4;
         }
@@ -297,7 +308,9 @@ Call graph:
     100 Thread_11   DispatchQueue_1: com.apple.main-thread  (serial)
     + 100 start  (in dyld) + 6076  [0x19a0f6b98]
     +   100 main  (in wine) + 360  [0x100f89d3c]
-    +     100 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x19a43c5ec]
+    +     60 __psynch_cvwait  (in libsystem_kernel.dylib) + 8  [0x19a43c5ec]
+    +     40 getaddrinfo  (in libsystem_info.dylib) + 8  [0x19a500000]
+    +       40 mach_msg2_trap  (in libsystem_kernel.dylib) + 8  [0x19a43c000]
     900 Thread_12
     + 900 thread_start  (in libsystem_pthread.dylib) + 8  [0x19a479b80]
     +   900 start_thread  (in ntdll.so) + 40  [0x2000]
@@ -337,7 +350,8 @@ mapped file              6ff000000-6ff100000 [ 1024K 1024K 0K 0K] r-x/r-x SM=COW
         assert_eq!(main.get(&Kind::WaitDisk), Some(&100));
         assert_eq!(main.get(&Kind::Graphics), Some(&50));
         assert_eq!(main.get(&Kind::WineUnix), Some(&50));
-        assert_eq!(profile.threads["Thread_11"].get(&Kind::WaitOther), Some(&100));
+        assert_eq!(profile.threads["Thread_11"].get(&Kind::WaitOther), Some(&60));
+        assert_eq!(profile.threads["Thread_11"].get(&Kind::WaitNetwork), Some(&40));
         let text = shares(main, 3);
         assert!(text.starts_with("x64-код SOLIDWORKS (переведённый FEX) 33%; FEX: перевод x64 (JIT) 22%"), "{text}");
         assert_eq!(profile.busy_modules.get("kernelbase.dll"), Some(&100));
