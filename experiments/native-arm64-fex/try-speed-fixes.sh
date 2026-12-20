@@ -76,7 +76,8 @@ stamp=$(cat "$cadnativeui/build_pe.py" "$cadnativeui/user32-mdi-children.patch" 
 user32="$work/user32-$stamp.dll"
 if [ ! -f "$user32" ]; then
     echo "Building user32.dll (log: $work/build-user32.log)..."
-    "$python" -I "$cadnativeui/build_pe.py" "$lab" user32 "$user32.tmp" > "$work/build-user32.log" 2>&1 ||
+    # Not -I: build_pe.py imports build.py from its own folder.
+    "$python" -E -s "$cadnativeui/build_pe.py" "$lab" user32 "$user32.tmp" > "$work/build-user32.log" 2>&1 ||
         { tail -40 "$work/build-user32.log"; rm -f "$user32.tmp"; exit 1; }
     mv "$user32.tmp" "$user32"
 fi
