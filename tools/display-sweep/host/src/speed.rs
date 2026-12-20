@@ -239,11 +239,29 @@ fn newest_files() -> Vec<PathBuf> {
     ["part", "assembly", "drawing"].iter().filter_map(|k| best.remove(k).map(|(_, p)| p)).collect()
 }
 
+/// The test copy of the launcher ("SOLIDWORKS 2025 Test", build-app.py --test-build): in the
+/// Applications folders, else wherever Spotlight knows its bundle identifier. The installed
+/// launcher is never used by default.
 fn default_app() -> Option<PathBuf> {
-    [PathBuf::from("/Applications/SOLIDWORKS 2025 Test.app"), crate::home().join("Applications/SOLIDWORKS 2025 Test.app")]
+    let usable = |p: &Path| p.join("Contents/MacOS").is_dir();
+    if let Some(p) = [PathBuf::from("/Applications/SOLIDWORKS 2025 Test.app"), crate::home().join("Applications/SOLIDWORKS 2025 Test.app")]
         .into_iter()
-        .find(|p| p.join("Contents/MacOS").is_dir())
+        .find(|p| usable(p))
+    {
+        return Some(p);
+    }
+    let out = Command::new("/usr/bin/mdfind").arg(format!("kMDItemCFBundleIdentifier == '{TEST_BUNDLE_ID}'")).output().ok()?;
+    let mut found: Vec<PathBuf> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(PathBuf::from)
+        .filter(|p| p.extension().is_some_and(|e| e == "app") && usable(p) && !p.components().any(|c| c.as_os_str() == ".Trash"))
+        .collect();
+    // The newest build when there are several.
+    found.sort_by_key(|p| std::cmp::Reverse(fs::metadata(p).and_then(|m| m.modified()).ok()));
+    found.into_iter().next()
 }
+
+const TEST_BUNDLE_ID: &str = "org.swv3.arm64-fex.test";
 
 struct Env<'a> {
     wine: &'a Path,
@@ -703,7 +721,7 @@ pub fn run(options: Options) -> Result<PathBuf, String> {
     if night::sldworks_running() {
         return Err("SOLIDWORKS уже запущен. Сохраните работу, закройте SOLIDWORKS и запустите замер снова.".into());
     }
-    let app = options.app.clone().or_else(default_app).ok_or("не найден «SOLIDWORKS 2025 Test.app»; передайте --app ПУТЬ")?;
+    let app = options.app.clone().or_else(default_app).ok_or("не найден «SOLIDWORKS 2025 Test.app» ни в Программах, ни через Spotlight; передайте --app ПУТЬ_К_.app")?;
     let files = if options.files.is_empty() { newest_files() } else { options.files.clone() };
     let mut list = Vec::new();
     for f in files {
@@ -716,6 +734,7 @@ pub fn run(options: Options) -> Result<PathBuf, String> {
     if list.is_empty() {
         return Err("не нашёл файлов SOLIDWORKS в Документах, на Рабочем столе и в Загрузках; передайте --file ПУТЬ".into());
     }
+    println!("Лаунчер: {}", app.display());
     for (f, k) in &list {
         println!("{k}: {}", f.display());
     }
