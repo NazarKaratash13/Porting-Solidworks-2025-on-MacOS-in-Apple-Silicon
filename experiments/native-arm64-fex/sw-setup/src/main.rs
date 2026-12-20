@@ -29,7 +29,7 @@ struct Args {
     options: Vec<(String, Option<String>)>,
 }
 
-const FLAGS: [&str; 2] = ["--wine-present", "--dry-run"];
+const FLAGS: [&str; 3] = ["--wine-present", "--dry-run", "--version"];
 
 fn parse(raw: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args {
@@ -85,6 +85,11 @@ impl Args {
 }
 
 fn dispatch(a: &Args) -> Result<Outcome, String> {
+    if a.positional.is_empty() && a.flag("--version") {
+        return Ok(Ok(
+            json!({"finished": true, "version": env!("CARGO_PKG_VERSION")}),
+        ));
+    }
     Ok(match a.pos(0)? {
         "media" => {
             a.check(&["--year"])?;
@@ -168,7 +173,6 @@ fn dispatch(a: &Args) -> Result<Outcome, String> {
                 },
             )
         }
-        "--version" => Ok(json!({"finished": true, "version": env!("CARGO_PKG_VERSION")})),
         other => return Err(format!("unknown command {other}")),
     })
 }

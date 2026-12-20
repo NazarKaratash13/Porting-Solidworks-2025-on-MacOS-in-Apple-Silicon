@@ -281,6 +281,10 @@ fn wrong_arguments_are_refused() {
     assert_eq!(run(&["media", "x", "--bogus", "1"], &d).0, 2);
     assert_eq!(run(&["nothing"], &d).0, 2);
     assert_eq!(
+        last(&run(&["--version"], &d))["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    assert_eq!(
         run(
             &["journal", "record", d.join("j").to_str().unwrap(), "media"],
             &d
