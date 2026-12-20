@@ -10,6 +10,7 @@ public final class PortBackend {
     }
 
     private let engine = Engine()
+    private let printing = DrawingPrint()
 
     public init() {}
 
@@ -78,6 +79,17 @@ public final class PortBackend {
         else if engine.isBusy { engine.showSolidworks() }
         else { engine.launch() }
         return nil
+    }
+
+    public func printDrawing(savePDF: Bool) async -> String? {
+        do {
+            try await printing.run(engine: engine, savePDF: savePDF)
+            return nil
+        } catch let error as DrawingPrint.PrintError {
+            return error.message(russian: engine.language == .russian)
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     public func showSolidworks() { engine.showSolidworks() }

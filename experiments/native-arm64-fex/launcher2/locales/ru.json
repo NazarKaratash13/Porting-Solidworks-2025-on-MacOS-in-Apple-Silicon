@@ -1,4 +1,6 @@
 {
+  "drawing.print": "Напечатать чертёж…",
+  "drawing.export_pdf": "Экспортировать чертёж в PDF…",
   "installer.trial": "Пробная установка…",
  "_meta": {"name": "Русский", "english": "Russian", "dir": "ltr", "fallback": "en"},
 

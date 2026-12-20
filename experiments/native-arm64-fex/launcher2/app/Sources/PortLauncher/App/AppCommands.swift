@@ -26,6 +26,24 @@ struct AppCommands: Commands {
             }
             #endif
         }
+        #if PORT_BACKEND
+        CommandGroup(replacing: .printItem) {
+            if let native = model.engine as? NativeEngine,
+               model.settings.integration("pdf_print", "enabled", default: true) {
+                Button(t("drawing.print")) {
+                    Task {
+                        if let error = await native.backend.printDrawing(savePDF: false) { model.show(notice: error) }
+                    }
+                }
+                .keyboardShortcut("p")
+                Button(t("drawing.export_pdf")) {
+                    Task {
+                        if let error = await native.backend.printDrawing(savePDF: true) { model.show(notice: error) }
+                    }
+                }
+            }
+        }
+        #endif
         CommandMenu(t("menu.view")) {
             ForEach(Page.tabs, id: \.self) { page in
                 Button(t(page.titleKey)) { model.go(page) }.shortcut(Shortcut.tab(page))

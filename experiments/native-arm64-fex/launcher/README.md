@@ -62,7 +62,7 @@ Then build the app:
 
 ```sh
 python3 build-app.py "SOLIDWORKS 2025.app" --overlay overlay-dir --compat compat-dir \
-  --cadnativeui cadnativeui-dir --version 0.7.5.30
+  --cadnativeui cadnativeui-dir --version 0.8.0
 ```
 
 The script compiles the launcher, the two guest bridges (`x86_64-w64-mingw32-gcc`) and the Quick Look extensions. It writes the document types and the update settings of `release.json` into `Info.plist`, copies the license notices and signs the bundle ad hoc, or with `--identity` and `--keychain` with the release certificate (`release-keys.sh`).

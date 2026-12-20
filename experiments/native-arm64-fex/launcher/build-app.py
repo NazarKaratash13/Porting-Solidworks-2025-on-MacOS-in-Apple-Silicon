@@ -52,7 +52,7 @@ EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com
             "public.standard-tesselated-geometry-format": ["stl"], "com.autodesk.dxf": ["dxf"],
             "com.autodesk.dwg": ["dwg"]}
 ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
-          "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
+          "design_tables.py", "design_table_texts.py", "drawing_pdf.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
           "ansys_student.py", "setup_media.py", "setup_webview.py", "runtime.lock.json")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
 RELEASE = json.loads((HERE / "release.json").read_text())

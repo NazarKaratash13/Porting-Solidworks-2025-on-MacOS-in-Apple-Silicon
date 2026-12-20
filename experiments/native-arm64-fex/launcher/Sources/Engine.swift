@@ -77,7 +77,7 @@ final class Engine: ObservableObject {
 
     static var reviewBuild: Bool { reviewRoot != nil }
     /// "SOLIDWORKS 2025 Test" (build-app.py --test-build): it sits beside the installed launcher with its own
-    /// settings and logs, starts from a copy of the installed launcher's list of programs, and leaves Finder alone.
+    /// settings, programs and logs, and leaves Finder alone.
     static let testBuild = Bundle.main.object(forInfoDictionaryKey: "SWTestBuild") as? Bool ?? false
     /// Finder's default app and Quick Look stay with the installed launcher in review and test builds.
     static var changesFinder: Bool { !reviewBuild && !testBuild }
@@ -106,24 +106,10 @@ final class Engine: ObservableObject {
         graphics = GraphicsPreset(rawValue: defaults.string(forKey: "graphics") ?? "") ?? .maximum
         smoothView = defaults.bool(forKey: "smoothView")
         newUnits = NewUnits(rawValue: defaults.string(forKey: "newUnits") ?? "") ?? .template
-        Engine.seedTestBuild(support)
         let tables = readConfig()["design_tables"] as? [String: Any]
         tablesOn = tables?["enabled"] as? Bool ?? true
         tablesUpdate = tables?["update_table"] as? Bool ?? true
         refresh()
-    }
-
-    /// The first start of a test build copies the installed launcher's config.json, so it opens the same
-    /// SOLIDWORKS. The installed launcher's own files are only read.
-    private static func seedTestBuild(_ support: URL) {
-        guard testBuild, reviewRoot == nil, ProcessInfo.processInfo.environment["SOLIDWORKS_LAUNCHER_TEST"] == nil else { return }
-        let files = FileManager.default
-        let own = support.appendingPathComponent("config.json")
-        let installed = files.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/SOLIDWORKS ARM64/config.json")
-        guard !files.fileExists(atPath: own.path), files.fileExists(atPath: installed.path) else { return }
-        try? files.createDirectory(at: support, withIntermediateDirectories: true)
-        try? files.copyItem(at: installed, to: own)
     }
 
     var language: UILanguage { UILanguage(rawValue: languageChoice) ?? .system }
@@ -244,6 +230,7 @@ final class Engine: ObservableObject {
         config["cadnativeui_release"] = engineDir.appendingPathComponent("cadnativeui").path
         config["runtime_cache"] = runtimeCache.path
         config["usage_file"] = usageFile.path
+        config["print_jobs"] = support.appendingPathComponent("print-jobs", isDirectory: true).path
         if config["home_drive"] == nil { config["home_drive"] = "H" }
         try files.createDirectory(at: support, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
