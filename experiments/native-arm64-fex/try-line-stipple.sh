@@ -1,5 +1,5 @@
 #!/bin/sh
-# Try dashed lines (GL_LINE_STIPPLE, patches/cadmetalgl-line-stipple.patch) in SOLIDWORKS
+# Try dashed lines (GL_LINE_STIPPLE, ui-lab/patches/cadmetalgl-line-stipple.patch) in SOLIDWORKS
 # without changing the installed app:
 #   1. builds the CADMetalGL core from pinned WineMetalGL 4.1.0 and the core patches,
 #   2. runs its host tests and GPU tests (including compat_line_stipple),
@@ -43,7 +43,10 @@ git -C "$work/source" clean -qfdx
 for patch in winemetalgl-4.1.0-cadmetalgl cadmetalgl-gl4-realview-core cadmetalgl-transient-memory \
              cadmetalgl-inline-geometry-shader cadmetalgl-gpu-texture-clear cadmetalgl-gpu-draw-count \
              cadmetalgl-line-stipple; do
-    git -C "$work/source" apply "$guide/patches/$patch.patch"
+    # The released core patches, then the unreleased one from ui-lab (patches/ holds release inputs only).
+    file="$guide/patches/$patch.patch"
+    [ -f "$file" ] || file="$guide/ui-lab/patches/$patch.patch"
+    git -C "$work/source" apply "$file"
 done
 echo "Building the CADMetalGL core (log: $work/build.log)..."
 cmake -S "$work/source" -B "$work/core" -DWMGL_HOST_ONLY=ON -DWMGL_LTO=ON -DCMAKE_BUILD_TYPE=Release \
