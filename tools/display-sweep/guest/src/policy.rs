@@ -153,7 +153,12 @@ pub fn allowed(name: &str, options: &Options) -> bool {
     if options.allow.iter().any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(&short)) {
         return true;
     }
-    if !options.only.is_empty() && !options.only.iter().any(|o| short.contains(&o.to_ascii_lowercase())) {
+    // --only: a part of the name, or "=Name" for that name exactly.
+    let wanted = |o: &String| match o.strip_prefix('=') {
+        Some(exact) => short == exact.trim_start_matches("swCommands_").to_ascii_lowercase(),
+        None => short.contains(&o.to_ascii_lowercase()),
+    };
+    if !options.only.is_empty() && !options.only.iter().any(wanted) {
         return false;
     }
     !toolbar(name) && !DENY.iter().any(|d| short.contains(d)) && !options.deny.iter().any(|d| short.contains(&d.to_ascii_lowercase()))
@@ -183,6 +188,8 @@ mod tests {
         let mut o = options();
         o.only = vec!["mass".into()];
         assert!(allowed("swCommands_Mass_Properties", &o) && !allowed("swCommands_Measure", &o));
+        o.only = vec!["=Fillet".into()];
+        assert!(allowed("swCommands_Fillet", &o) && !allowed("swCommands_InsertSurfaceFillet", &o));
         o.allow = vec!["swCommands_Print".into()];
         assert!(allowed("swCommands_Print", &o));
     }
