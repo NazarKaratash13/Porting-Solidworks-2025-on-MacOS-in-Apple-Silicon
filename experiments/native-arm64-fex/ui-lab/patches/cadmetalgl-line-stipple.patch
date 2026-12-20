@@ -47,10 +47,18 @@ index e4ca3f8..a880697 100644
          struct Uniforms {
              const Program* owner = nullptr;
 diff --git a/src/core/draw.mm b/src/core/draw.mm
-index 7eae772..e90a5ee 100644
+index 7eae772..7f653ed 100644
 --- a/src/core/draw.mm
 +++ b/src/core/draw.mm
-@@ -1387,9 +1387,13 @@ void DrawState::bindUniforms(id<MTLRenderCommandEncoder> encoder, LinkedProgram&
+@@ -1,6 +1,7 @@
+ #include "core/draw.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -1387,9 +1388,13 @@ void DrawState::bindUniforms(id<MTLRenderCommandEncoder> encoder, LinkedProgram&
          const shader::StageOutput& stage = program.link.stages[s];
          if (!stage.present) continue;
          const bool vertex = s == static_cast<int>(Stage::Vertex);
@@ -67,7 +75,7 @@ index 7eae772..e90a5ee 100644
              if (!e.fragmentDriverSet || std::memcmp(e.fragmentDriver, fragmentDriver, sizeof(fragmentDriver)) != 0) {
                  [encoder setFragmentBytes:fragmentDriver length:sizeof(fragmentDriver) atIndex:shader::kSlotDriverUniforms];
                  std::memcpy(e.fragmentDriver, fragmentDriver, sizeof(fragmentDriver));
-@@ -1997,6 +2001,21 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
+@@ -1997,6 +2002,21 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
      // FRAGMENT_SHADER_INVOCATIONS: a fragment function variant counts them.
      key.countFragments = key.rasterization && queriesCounting(ctx_, kStatFragmentShaderInvocations);
      key.mirrorColor = formats.mirrorColor;
@@ -89,7 +97,7 @@ index 7eae772..e90a5ee 100644
      for (int i = 0; i < 8; ++i) key.colorFormats[i] = static_cast<uint16_t>(formats.color[i]);
      // GL_COLOR_LOGIC_OP replaces blending on unsigned normalized and integer
      // attachments; the fragment function applies the operation (framebuffer
-@@ -2050,6 +2069,40 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
+@@ -2050,6 +2070,58 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
      return encoder;
  }
  
@@ -101,29 +109,47 @@ index 7eae772..e90a5ee 100644
 +        return !v || v[0] != '0';
 +    }();
 +    if (!enabled) return 0;
++    // Why a draw made while GL_LINE_STIPPLE is on keeps solid lines, once per
++    // reason: WINEMETALGL_LOG=draw:2 shows which path an application's lines take.
++    auto solid = [](int reason, const char* why) -> uint8_t {
++        static std::atomic<uint32_t> told{0};
++        if (!(told.fetch_or(1u << reason) & (1u << reason))) WMGL_INFO(Draw, "GL_LINE_STIPPLE is on, lines stay solid: %s", why);
++        return 0;
++    };
++    const bool geometry = program.link.geometry.active;
 +    // Wide lines are drawn as triangles (drawWideLines): the draw's own mode
 +    // says they are lines. GL_LINE_LOOP and the adjacency modes are drawn as
-+    // lists of segments (nativePrimitive), but GL counts on along them.
++    // lists of segments (nativePrimitive), but GL counts on along them, as
++    // along the strips a geometry shader emits (prepare gets its output type).
 +    const GLenum lines = ffWideLines_ ? drawMode_ : mode;
 +    shader::LineStippleMode m = shader::kLineStippleOff;
 +    switch (lines) {
-+    case GL_LINES: case GL_LINES_ADJACENCY: m = ffWideLines_ ? shader::kLineStippleContinuous : shader::kLineStippleSegments; break;
++    case GL_LINES: case GL_LINES_ADJACENCY:
++        m = ffWideLines_ || geometry ? shader::kLineStippleContinuous : shader::kLineStippleSegments;
++        break;
 +    case GL_LINE_STRIP: case GL_LINE_LOOP: case GL_LINE_STRIP_ADJACENCY: m = shader::kLineStippleContinuous; break;
-+    default: return 0;  // GL_LINE polygon mode and geometry shader lines keep solid lines
++    default:
++        if (geometry && mode != GL_POINTS) return solid(0, "a geometry shader emits triangles (lines drawn as quads)");
++        if (mode != GL_POINTS && st.polygonMode == GL_LINE) return solid(1, "GL_LINE polygon mode");
++        // Stipple applies to lines only; filled triangles drawn while it is
++        // on may be lines an application draws as quads.
++        return mode == GL_POINTS ? 0 : solid(6, "triangles drawn while it is on (lines drawn as quads?)");
 +    }
++    if (program.link.tess.active || tessInputs_.active) return solid(2, "a tessellation shader");
++    if (program.writesLayerOrViewport()) return solid(3, "gl_Layer or gl_ViewportIndex");
 +    // Transform feedback draws with its capture's own vertex functions.
-+    if (program.link.geometry.active || program.link.tess.active || tessInputs_.active || program.writesLayerOrViewport() ||
-+        (st.transformFeedback && st.transformFeedback->active))
-+        return 0;
-+    // Both variants must build (a vertex function at the varying limit cannot take one more).
-+    if (!program.vertexWithLineStipple(true, 0) ||
-+        !program.fragmentVariant(false, 0, nullptr, false, false, 0, 0, false, false, true)) {
-+        static std::once_flag warned;
-+        std::call_once(warned, [] { WMGL_WARN(Draw, "a program cannot take the line stipple variant: its lines stay solid"); });
-+        return 0;
-+    }
-+    static std::once_flag noted;
-+    std::call_once(noted, [] { WMGL_INFO(Draw, "GL_LINE_STIPPLE drawn by shader variants (WINEMETALGL_LINE_STIPPLE=0 turns it off)"); });
++    if (st.transformFeedback && st.transformFeedback->active) return solid(4, "transform feedback");
++    // The variants must build (a vertex function at the varying limit cannot
++    // take one more); a geometry shader's vertex function is checked as its
++    // pipeline is made (PipelineCache::describe falls back to solid lines).
++    if ((!geometry && !program.vertexWithLineStipple(true, 0)) ||
++        !program.fragmentVariant(false, 0, nullptr, false, false, 0, 0, false, false, true))
++        return solid(5, "the program cannot take the line stipple variant");
++    static std::once_flag noted, notedGeometry;
++    std::call_once(geometry ? notedGeometry : noted, [geometry] {
++        WMGL_INFO(Draw, "GL_LINE_STIPPLE drawn by shader variants%s (WINEMETALGL_LINE_STIPPLE=0 turns it off)",
++                  geometry ? " for geometry shader lines" : "");
++    });
 +    return m;
 +}
 +
@@ -147,27 +173,32 @@ index d2e4896..e7d6cb4 100644
      uint16_t colorFormats[8];  // MTLPixelFormat
      uint16_t depthFormat, stencilFormat;
 diff --git a/src/core/metal/pipeline_cache.mm b/src/core/metal/pipeline_cache.mm
-index c72d7ea..357f054 100644
+index c72d7ea..5edbcdb 100644
 --- a/src/core/metal/pipeline_cache.mm
 +++ b/src/core/metal/pipeline_cache.mm
-@@ -430,11 +430,16 @@ MTLRenderPipelineDescriptor* PipelineCache::describe(const PipelineKey& key, Lin
+@@ -430,7 +430,20 @@ MTLRenderPipelineDescriptor* PipelineCache::describe(const PipelineKey& key, Lin
      static id<MTLFunction> expandVertex = [Device::get().utilityLibrary() newFunctionWithName:@"wmgl_gs_expand_vertex"];
      static id<MTLFunction> rotateVertex =
          [Device::get().utilityLibrary() newFunctionWithName:@"wmgl_strips_provoking_last_vertex"];
+-    id<MTLFunction> vertex = key.geometryPass == 5 ? program.geometryInlineVertex()
 +    // GL_LINE_STIPPLE: a vertex function that passes its position on and a
 +    // fragment function that tests it (DrawState::prepare sets it only for
 +    // lines drawn by a program without geometry or tessellation emulation).
-+    const bool stipple = key.lineStipple && key.rasterization && !key.geometryPass && !key.tessellation;
-     id<MTLFunction> vertex = key.geometryPass == 5 ? program.geometryInlineVertex()
++    // Without its vertex function (a geometry shader's, or one at the
++    // varying limit) the lines stay solid.
++    bool stipple = key.lineStipple && key.rasterization && !key.tessellation &&
++                   (key.geometryPass == 0 || key.geometryPass == 1 || key.geometryPass == 5);
++    id<MTLFunction> stippleVertex =
++        !stipple ? nil
++        : key.geometryPass ? program.geometryVertexWithLineStipple(key.geometryPass == 5, pointSizeAllowed)
++                           : program.vertexWithLineStipple(pointSizeAllowed, key.borders[0]);
++    stipple = stippleVertex != nil;
++    id<MTLFunction> vertex = stipple ? stippleVertex
++                             : key.geometryPass == 5 ? program.geometryInlineVertex()
                               : key.geometryPass == 2 ? program.geometryKernelVertex(key.borders[0])
                               : key.geometryPass == 3 ? expandVertex
                               : key.geometryPass == 4 ? rotateVertex
-                              : key.tessellation ? program.postTessellationVertex(key.tessellation & 2, key.borders[0])
-+                             : stipple ? program.vertexWithLineStipple(pointSizeAllowed, key.borders[0])
-                              : key.borders[0] && !key.geometryPass
-                                  ? program.vertexWithBorders(key.rasterization, pointSizeAllowed, key.borders[0])
-                              : !key.rasterization ? program.vertexNoRaster()
-@@ -443,15 +448,15 @@ MTLRenderPipelineDescriptor* PipelineCache::describe(const PipelineKey& key, Lin
+@@ -443,15 +456,15 @@ MTLRenderPipelineDescriptor* PipelineCache::describe(const PipelineKey& key, Lin
                                                    : program.function(shader::Stage::Vertex);
      id<MTLFunction> fragment =
          key.sampleMask || key.logicOp || key.sampleShading || key.ignoreSampleMask || key.cull || key.borders[1] ||
@@ -187,10 +218,10 @@ index c72d7ea..357f054 100644
          // Depth-only pass (Foundation's shadow maps, issue #12): no fragment
          // shading for a fragment stage that can change nothing there
 diff --git a/src/core/program.h b/src/core/program.h
-index c357f73..9d3d41d 100644
+index c357f73..1e122ad 100644
 --- a/src/core/program.h
 +++ b/src/core/program.h
-@@ -47,12 +47,20 @@ struct LinkedProgram {
+@@ -47,12 +47,24 @@ struct LinkedProgram {
      // (shader::fragmentWithCullDistances).
      // `borders`: the clamp-to-border emulation variant (shader::borderVariantId; 0: none).
      // `countInvocations`: FRAGMENT_SHADER_INVOCATIONS (shader::fragmentCountingInvocations).
@@ -209,10 +240,14 @@ index c357f73..9d3d41d 100644
 +    // `borders`, that also passes its position on for GL_LINE_STIPPLE
 +    // (shader::vertexWithLineStipple). Nil if it cannot have it.
 +    id<MTLFunction> vertexWithLineStipple(bool pointSize, uint16_t borders);
++    // The same for a geometry shader's drawing vertex function: the stage
++    // that runs it inline (link.geometry.inlineVertex) or the pass-through
++    // of the kernel's emitted vertices.
++    id<MTLFunction> geometryVertexWithLineStipple(bool inlineStage, bool pointSize);
      // A kernel (the compute stage, or the geometry or tessellation control
      // emulation's: `output`) with clamp-to-border emulation variant `borders`.
      id<MTLComputePipelineState> kernelWithBorders(const shader::StageOutput& output, int stage, uint16_t borders);
-@@ -150,6 +158,7 @@ private:
+@@ -150,6 +162,7 @@ private:
      bool vertexNoRasterFailed_ = false;
      std::unordered_map<std::string, id<MTLFunction>> fragmentVariants_;  // nil entries: failed
      std::unordered_map<std::string, id<MTLFunction>> borderVertex_;
@@ -221,7 +256,7 @@ index c357f73..9d3d41d 100644
      std::unordered_map<uint16_t, id<MTLFunction>> geometryVertex_;  // nil entries: failed
      std::unordered_map<std::string, id<MTLComputePipelineState>> borderKernels_;
 diff --git a/src/core/program.mm b/src/core/program.mm
-index a128454..c45ba43 100644
+index a128454..6f31670 100644
 --- a/src/core/program.mm
 +++ b/src/core/program.mm
 @@ -321,16 +321,16 @@ bool LinkedProgram::writesSampleMask() { return (outputFlags() & kWritesSampleMa
@@ -254,7 +289,7 @@ index a128454..c45ba43 100644
      if (!msl.empty() && cull) msl = shader::fragmentWithCullDistances(msl, static_cast<int>(cull));
      // Both destinations receive the original output before logic ops read
      // each attachment's destination value.
-@@ -428,6 +431,23 @@ id<MTLFunction> LinkedProgram::vertexWithBorders(bool rasterization, bool pointS
+@@ -428,6 +431,42 @@ id<MTLFunction> LinkedProgram::vertexWithBorders(bool rasterization, bool pointS
      return function;
  }
  
@@ -271,6 +306,25 @@ index a128454..c45ba43 100644
 +    if (!msl.empty() && borders) msl = shader::mslWithBorders(msl, shader::borderVariantDefinitions(borders));
 +    if (!msl.empty()) msl = shader::vertexWithLineStipple(msl);
 +    id<MTLFunction> function = msl.empty() ? nil : compileFunction(msl, output.entryPoint, vs);
++    stippleVertex_[key] = function;
++    return function;
++}
++
++id<MTLFunction> LinkedProgram::geometryVertexWithLineStipple(bool inlineStage, bool pointSize) {
++    if (pipeline) {
++        // As geometryInlineVertex and geometryPassthrough.
++        const auto& vs = stageExecutable[static_cast<int>(shader::Stage::Vertex)];
++        return inlineStage || !vs ? nil : vs->geometryVertexWithLineStipple(false, pointSize);
++    }
++    const std::string key = std::string("g") + (inlineStage ? "i" : "p") + (pointSize ? "p" : "-");
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (auto it = stippleVertex_.find(key); it != stippleVertex_.end()) return it->second;
++    const shader::StageOutput& output = inlineStage ? link.geometry.inlineVertex : link.geometry.passthrough;
++    std::string msl = link.geometry.active && (!inlineStage || output.present) ? output.msl : std::string();
++    if (!msl.empty() && !pointSize) msl = withoutPointSize(msl);
++    if (!msl.empty()) msl = shader::vertexWithLineStipple(msl);
++    id<MTLFunction> function =
++        msl.empty() ? nil : compileFunction(msl, output.entryPoint, static_cast<int>(shader::Stage::Geometry));
 +    stippleVertex_[key] = function;
 +    return function;
 +}
@@ -492,7 +546,7 @@ index 0000000..a04de75
 +
 +}  // namespace wmgl::shader
 diff --git a/tests/gpu/compat_tests.cpp b/tests/gpu/compat_tests.cpp
-index 921b0fe..3433c40 100644
+index 921b0fe..a77bd23 100644
 --- a/tests/gpu/compat_tests.cpp
 +++ b/tests/gpu/compat_tests.cpp
 @@ -28,7 +28,8 @@
@@ -505,7 +559,7 @@ index 921b0fe..3433c40 100644
  
  #define WMGL_COMPAT_DECLARE(name) static PFN_##name name;
  WMGL_COMPAT_FUNCS(WMGL_COMPAT_DECLARE)
-@@ -1539,6 +1540,125 @@ COMPAT_TEST(compat_wide_lines) {
+@@ -1539,6 +1540,156 @@ COMPAT_TEST(compat_wide_lines) {
      CHECK_GL();
  }
  
@@ -606,6 +660,37 @@ index 921b0fe..3433c40 100644
 +    glUseProgram(0);
 +    glDeleteProgram(p);
 +    CHECK(dashesOf(lineRuns(true, 20, 0, 64), 8));
++    // Lines a geometry shader emits (SOLIDWORKS's GL4 edge shaders).
++    {
++        const char* sources[3] = {
++            "#version 150 compatibility\nvoid main() { gl_Position = ftransform(); }\n",
++            "#version 150 compatibility\nlayout(lines) in;\nlayout(line_strip, max_vertices = 2) out;\n"
++            "void main() { gl_Position = gl_in[0].gl_Position; EmitVertex();\n"
++            "  gl_Position = gl_in[1].gl_Position; EmitVertex(); EndPrimitive(); }\n",
++            "#version 150 compatibility\nvoid main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n"};
++        const GLenum types[3] = {GL_VERTEX_SHADER, GL_GEOMETRY_SHADER, GL_FRAGMENT_SHADER};
++        GLuint gp = glCreateProgram();
++        for (int i = 0; i < 3; ++i) {
++            GLuint sh = glCreateShader(types[i]);
++            glShaderSource(sh, 1, &sources[i], nullptr);
++            glCompileShader(sh);
++            glAttachShader(gp, sh);
++            glDeleteShader(sh);
++        }
++        glLinkProgram(gp);
++        GLint linked = 0;
++        glGetProgramiv(gp, GL_LINK_STATUS, &linked);
++        CHECK(linked == GL_TRUE);
++        clear();
++        glUseProgram(gp);
++        glBegin(GL_LINES);
++        glVertex2f(0, 44.5f);
++        glVertex2f(64, 44.5f);
++        glEnd();
++        glUseProgram(0);
++        glDeleteProgram(gp);
++        CHECK(dashesOf(lineRuns(true, 44, 0, 64), 8));
++    }
 +    // Wide lines: every row of the line has the dashes.
 +    clear();
 +    glLineWidth(3);
@@ -633,10 +718,10 @@ index 921b0fe..3433c40 100644
      GLubyte mask[128];
 diff --git a/tests/host/line_stipple_tests.cpp b/tests/host/line_stipple_tests.cpp
 new file mode 100644
-index 0000000..84855b6
+index 0000000..cd28ca7
 --- /dev/null
 +++ b/tests/host/line_stipple_tests.cpp
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,207 @@
 +// GL_LINE_STIPPLE: the shader variants (compiler.cpp) and the fragment test
 +// (line_stipple.h) against GL's stipple counter.
 +#include <cmath>
@@ -818,4 +903,29 @@ index 0000000..84855b6
 +    CHECK_EQ(words[kStippleFactorWord], 1u);
 +    lineStippleDriverWords(words, kLineStippleSegments, 0x00ff, 1000, win.viewport, 1.0f);
 +    CHECK_EQ(words[kStippleFactorWord], 256u);
++}
++
++// Lines a geometry shader emits (SOLIDWORKS's edge shaders): its drawing
++// vertex functions, inline and pass-through, take the variant too.
++TEST(line_stipple_geometry_vertex_functions) {
++    LinkInput in;
++    in.shaders.push_back({Stage::Vertex, "#version 150\nin vec4 p; void main() { gl_Position = p; }\n"});
++    in.shaders.push_back({Stage::Geometry, "#version 150\nlayout(lines) in;\nlayout(line_strip, max_vertices = 2) out;\n"
++                                           "void main() { gl_Position = gl_in[0].gl_Position; EmitVertex();\n"
++                                           "  gl_Position = gl_in[1].gl_Position; EmitVertex(); EndPrimitive(); }\n"});
++    in.shaders.push_back({Stage::Fragment, "#version 150\nout vec4 o; void main() { o = vec4(1.0); }\n"});
++    LinkResult r = link(in);
++    CHECK(r.ok);
++    if (!r.ok) {
++        std::fprintf(stderr, "%s\n", r.log.c_str());
++        return;
++    }
++    CHECK(r.geometry.active);
++    CHECK(r.geometry.inlineVertex.present);
++    for (const StageOutput* output : {&r.geometry.inlineVertex, &r.geometry.passthrough}) {
++        const std::string msl = vertexWithLineStipple(output->msl);
++        CHECK(!msl.empty());
++        CHECK(count(msl, "[[user(wmgl_stipple)]]") == 1);
++        CHECK(count(msl, "out.wmgl_stipple = out.gl_Position; return out;") == count(output->msl, "return out;"));
++    }
 +}

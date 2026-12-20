@@ -102,8 +102,13 @@ done
 [ -n "$python" ] || { echo "No arm64 Python 3.11 or later." >&2; exit 1; }
 [ "$#" -gt 0 ] || set -- --graphics balanced
 echo "Starting SOLIDWORKS with the dashed-line core. Check: a part with a hole, View > Display > Hidden Lines Visible;"
-echo "a sketch with a centerline or construction line. Then try once more with: --graphics compatible --gl-log draw:2"
-echo "(the session log then says 'GL_LINE_STIPPLE drawn by shader variants' if SOLIDWORKS asks for dashes)."
-echo "To undo: sh $0 --remove"
+echo "a sketch with a centerline or construction line. With --gl-log draw:2 the summary after SOLIDWORKS quits says"
+echo "which path its lines took. To undo: sh $0 --remove"
 cd "$engine"
-exec "$python" -E -s -B launch.py --config "$session" "$@"
+"$python" -E -s -B launch.py --config "$session" "$@" 2>&1 | tee "$work/session.log" || true
+# What CADMetalGL said about GL_LINE_STIPPLE (needs --gl-log draw:2), here and in the newest session log.
+latest=$(ls -t "$HOME/Library/Logs/SOLIDWORKS-ARM64"/session-*.log 2>/dev/null | head -1 || true)
+said=$(grep -h "GL_LINE_STIPPLE" "$work/session.log" ${latest:+"$latest"} 2>/dev/null |
+       sed 's/^.*GL_LINE_STIPPLE/GL_LINE_STIPPLE/' | sort | uniq -c || true)
+echo "--- GL_LINE_STIPPLE in this session:"
+echo "${said:-nothing: SOLIDWORKS never turned GL_LINE_STIPPLE on for a draw (or --gl-log draw:2 was not given)}"
