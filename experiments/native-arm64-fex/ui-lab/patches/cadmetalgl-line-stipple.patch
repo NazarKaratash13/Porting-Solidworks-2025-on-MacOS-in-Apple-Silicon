@@ -47,7 +47,7 @@ index e4ca3f8..a880697 100644
          struct Uniforms {
              const Program* owner = nullptr;
 diff --git a/src/core/draw.mm b/src/core/draw.mm
-index 7eae772..7f653ed 100644
+index 7eae772..caf93ea 100644
 --- a/src/core/draw.mm
 +++ b/src/core/draw.mm
 @@ -1,6 +1,7 @@
@@ -75,13 +75,58 @@ index 7eae772..7f653ed 100644
              if (!e.fragmentDriverSet || std::memcmp(e.fragmentDriver, fragmentDriver, sizeof(fragmentDriver)) != 0) {
                  [encoder setFragmentBytes:fragmentDriver length:sizeof(fragmentDriver) atIndex:shader::kSlotDriverUniforms];
                  std::memcpy(e.fragmentDriver, fragmentDriver, sizeof(fragmentDriver));
-@@ -1997,6 +2002,21 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
+@@ -1907,6 +1912,41 @@ void DrawState::applyDynamicState(id<MTLRenderCommandEncoder> encoder, const Ren
+ 
+ // --------------------------------------------------------------- prepare
+ 
++namespace {
++
++// WINEMETALGL_LOG=draw:2: how an application draws its lines, once per
++// path: by which program, with GL_LINE_STIPPLE or not, and with a 1D texture
++// in fixed-function units (the pattern SOLIDWORKS's GL4 render system
++// draws itself with: an alpha texture whose coordinate runs along the line).
++void noteLinePath(const ContextState& st, GLenum lines, const std::string& program, uint64_t programId) {
++    if (lines != GL_LINES && lines != GL_LINE_STRIP && lines != GL_LINE_LOOP && lines != GL_LINES_ADJACENCY &&
++        lines != GL_LINE_STRIP_ADJACENCY)
++        return;
++    const FixedState& f = st.fixed;
++    std::string textures;
++    if (!st.program && !st.programPipeline)
++        for (int u = 0; u < FixedState::kTextureUnits; ++u) {
++            if (!(f.textureEnables[static_cast<size_t>(u)] & FixedState::kTex1D)) continue;
++            const FixedState::TexGen& g = f.texGen[static_cast<size_t>(u)];
++            char text[160];
++            std::snprintf(text, sizeof(text), " unit %d: 1D texture, env 0x%x, texgen S %s 0x%x;", u,
++                          f.texEnv[static_cast<size_t>(u)].mode, (g.enabled & 1) ? "on" : "off", g.mode[0]);
++            textures += text;
++        }
++    char line[512];
++    std::snprintf(line, sizeof(line), "lines (mode 0x%x) by %s, GL_LINE_STIPPLE %s (pattern 0x%04x x%d), blend %s,%s", lines,
++                  program.c_str(), f.lineStipple ? "on" : "off", f.lineStipplePattern, f.lineStippleFactor,
++                  (st.blendEnable & 1) ? "on" : "off", textures.empty() ? " no 1D texture" : textures.c_str());
++    static std::mutex mutex;
++    static std::unordered_map<std::string, int> seen;
++    std::lock_guard<std::mutex> lock(mutex);
++    if (seen.size() >= 64) return;
++    const std::string key = std::to_string(programId) + line;
++    if (seen.emplace(key, 0).second) WMGL_INFO(Draw, "%s", line);
++}
++
++}  // namespace
++
+ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& primitive) {
+     stats::Timer phase(&stats::Frame::prepareQueriesNanos);
+     queriesPrepareVisibility(ctx_);
+@@ -1997,6 +2037,24 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
      // FRAGMENT_SHADER_INVOCATIONS: a fragment function variant counts them.
      key.countFragments = key.rasterization && queriesCounting(ctx_, kStatFragmentShaderInvocations);
      key.mirrorColor = formats.mirrorColor;
 +    // GL_LINE_STIPPLE: the fragment function discards the fragments whose
 +    // pattern bit is clear (shader/line_stipple.h).
 +    key.lineStipple = key.rasterization ? lineStippleMode(mode, *program) : 0;
++    if (key.rasterization && ctx_.isCompat() && logEnabled(LogLevel::Info, LogCategory::Draw))
++        noteLinePath(st, ffWideLines_ ? drawMode_ : mode,
++                     program->link.geometry.active ? profileName() + " with a geometry shader" : profileName(), program->uid);
 +    std::memset(stippleWords_, 0, sizeof(stippleWords_));
 +    if (key.lineStipple) {
 +        static const float scale = [] {
@@ -97,7 +142,7 @@ index 7eae772..7f653ed 100644
      for (int i = 0; i < 8; ++i) key.colorFormats[i] = static_cast<uint16_t>(formats.color[i]);
      // GL_COLOR_LOGIC_OP replaces blending on unsigned normalized and integer
      // attachments; the fragment function applies the operation (framebuffer
-@@ -2050,6 +2070,58 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
+@@ -2050,6 +2108,58 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
      return encoder;
  }
  

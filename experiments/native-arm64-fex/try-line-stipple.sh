@@ -109,6 +109,8 @@ cd "$engine"
 # What CADMetalGL said about GL_LINE_STIPPLE (needs --gl-log draw:2), here and in the newest session log.
 latest=$(ls -t "$HOME/Library/Logs/SOLIDWORKS-ARM64"/session-*.log 2>/dev/null | head -1 || true)
 said=$(grep -h "GL_LINE_STIPPLE" "$work/session.log" ${latest:+"$latest"} 2>/dev/null |
-       sed 's/^.*GL_LINE_STIPPLE/GL_LINE_STIPPLE/' | sort | uniq -c || true)
+       sed -E 's/^.*(lines \(mode|GL_LINE_STIPPLE is on|GL_LINE_STIPPLE drawn)/\1/' | sort | uniq -c || true)
+printf '%s\n' "$said" > "$work/line-paths.txt"
 echo "--- GL_LINE_STIPPLE in this session:"
-echo "${said:-nothing: SOLIDWORKS never turned GL_LINE_STIPPLE on for a draw (or --gl-log draw:2 was not given)}"
+echo "${said:-nothing: no line draw was logged (was --gl-log draw:2 given?)}"
+echo "(saved to $work/line-paths.txt)"
