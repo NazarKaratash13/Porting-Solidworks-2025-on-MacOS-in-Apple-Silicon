@@ -198,6 +198,9 @@ pub struct Profile {
     pub apis: HashMap<String, u64>,
     /// Waits by thread and the Windows function that waits ("kernelbase.dll!WaitForSingleObjectEx").
     pub waits: BTreeMap<String, HashMap<String, u64>>,
+    /// The same, by the whole chain of Windows calls down to where the time went.
+    pub chains: HashMap<String, u64>,
+    pub wait_chains: BTreeMap<String, HashMap<String, u64>>,
 }
 
 impl Profile {
@@ -259,11 +262,15 @@ impl Profile {
                 *self.disk.entry(function).or_default() += own;
             }
             if kind != Kind::X64 {
-                if let Some(api) = entry_api(nodes, index, memory) {
+                if let Some(chain) = pe_chain(nodes, index, memory) {
+                    let api = chain[0].clone();
+                    let text = chain_text(&chain);
                     if kind.waiting() {
                         *self.waits.entry(thread.to_string()).or_default().entry(api).or_default() += own;
+                        *self.wait_chains.entry(thread.to_string()).or_default().entry(text).or_default() += own;
                     } else {
                         *self.apis.entry(api).or_default() += own;
+                        *self.chains.entry(text).or_default() += own;
                     }
                 }
             }
@@ -304,13 +311,19 @@ fn wine_caller(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize) 
     None
 }
 
-/// The Windows function SOLIDWORKS's x64 code called on the way to this frame: walking up the
-/// stack, the last frame in a Wine PE DLL (not FEX) before the first x64 frame. Its return address
-/// sits near its entry, so the nearest export names it well.
-fn entry_api(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, memory: &Memory) -> Option<String> {
+/// The Windows calls between SOLIDWORKS's x64 code and this frame, outermost first: every frame
+/// in a Wine PE DLL (not FEX) and the Nt* system call of ntdll.so it ended in, up to the first x64
+/// frame. The first entry is the function x64 code called; its return address sits near its
+/// entry, so the nearest export names it well. None when no x64 frame is above (a Wine thread).
+fn pe_chain(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, memory: &Memory) -> Option<Vec<String>> {
     let mut at = Some(index);
-    let mut candidate: Option<String> = None;
-    for _ in 0..96 {
+    let mut chain: Vec<String> = Vec::new();
+    let push = |name: String, chain: &mut Vec<String>| {
+        if chain.last() != Some(&name) {
+            chain.push(name);
+        }
+    };
+    for _ in 0..128 {
         let i = at?;
         let frame = &nodes[i].2;
         let module = frame.module.as_deref().filter(|m| !m.starts_with('<'));
@@ -318,13 +331,21 @@ fn entry_api(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, me
             Some(m) => {
                 let lower = m.to_ascii_lowercase();
                 if (lower.ends_with(".dll") || lower.ends_with(".drv")) && !lower.contains("fex") {
-                    candidate = Some(if frame.symbol == "???" { m.to_string() } else { format!("{m}!{}", frame.symbol) });
+                    push(if frame.symbol == "???" { m.to_string() } else { format!("{m}!{}", frame.symbol) }, &mut chain);
+                } else if lower.ends_with(".so") && (frame.symbol.starts_with("Nt") || frame.symbol.starts_with("__wine_syscall")) {
+                    push(format!("{m}!{}", frame.symbol), &mut chain);
                 }
             }
             None => match frame.address.and_then(|a| memory.file(a)) {
-                Some(file) if file.is_empty() => return candidate,
+                Some(file) if file.is_empty() => {
+                    if chain.is_empty() {
+                        return None;
+                    }
+                    chain.reverse();
+                    return Some(chain);
+                }
                 Some(file) if !file.to_ascii_lowercase().contains("fex") && !file.ends_with(".so") => {
-                    candidate = frame.address.and_then(|a| memory.function(a)).or(Some(file));
+                    push(frame.address.and_then(|a| memory.function(a)).unwrap_or(file), &mut chain);
                 }
                 _ => {}
             },
@@ -332,6 +353,15 @@ fn entry_api(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, me
         at = nodes[i].4;
     }
     None
+}
+
+/// "a → b → … → y → z": the first two and the last three of a long chain.
+fn chain_text(chain: &[String]) -> String {
+    if chain.len() <= 5 {
+        chain.join(" → ")
+    } else {
+        format!("{} → {} → … → {}", chain[0], chain[1], chain[chain.len() - 3..].join(" → "))
+    }
 }
 
 fn classify(nodes: &[(usize, u64, Frame, u64, Option<usize>)], index: usize, frame: &Frame, memory: &Memory) -> (Kind, String, String) {
@@ -519,5 +549,7 @@ mapped file              6fe000000-6fe100000 [1M] r-x/r-x SM=COW          /x/ntd
         assert_eq!(kinds.get(&Kind::WaitDisk), None);
         assert_eq!(profile.apis.get("kernelbase.dll!?"), Some(&200));
         assert_eq!(profile.waits["Thread_21"].get("kernelbase.dll!?"), Some(&100));
+        assert_eq!(profile.chains.get("kernelbase.dll!? → ntdll.dll!?"), Some(&200));
+        assert_eq!(profile.wait_chains["Thread_21"].get("kernelbase.dll!?"), Some(&100));
     }
 }

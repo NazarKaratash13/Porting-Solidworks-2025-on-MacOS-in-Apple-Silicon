@@ -707,8 +707,14 @@ fn summary(launches: &[Launch], files: &Windows, profiles: &[(String, Profile)])
             if !p.apis.is_empty() {
                 out.push_str(&format!("  вызовы Windows из x64-кода SOLIDWORKS (работа Wine): {}\n", profile::top(&p.apis, 8)));
             }
+            if !p.chains.is_empty() {
+                out.push_str(&format!("  цепочки вызовов (работа): {}\n", profile::top(&p.chains, 6)));
+            }
             if let Some(waits) = p.main_thread().and_then(|(name, _)| p.waits.get(name)) {
                 out.push_str(&format!("  главный поток ждёт в: {}\n", profile::top(waits, 5)));
+            }
+            if let Some(waits) = p.main_thread().and_then(|(name, _)| p.wait_chains.get(name)) {
+                out.push_str(&format!("  цепочки ожидания главного потока: {}\n", profile::top(waits, 4)));
             }
             if !p.disk.is_empty() {
                 out.push_str(&format!("  ожидание файлов: {}\n", profile::top(&p.disk, 5)));
