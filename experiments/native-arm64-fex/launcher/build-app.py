@@ -125,12 +125,12 @@ def info_plist(version, test=False):
     return plist
 
 
-def build_sw_setup(output, signing):
+def build_sw_setup(output, signing, target):
     """The install wizard's helper: a release build of sw-setup/ for arm64 macOS."""
     crate = FEX / "sw-setup"
     sp.run(["cargo", "build", "--locked", "--release", "--target", "aarch64-apple-darwin",
-            "--manifest-path", crate / "Cargo.toml"], check=True)
-    shutil.copy2(crate / "target/aarch64-apple-darwin/release/sw-setup", output)
+            "--manifest-path", crate / "Cargo.toml", "--target-dir", target], check=True)
+    shutil.copy2(target / "aarch64-apple-darwin/release/sw-setup", output)
     sp.run(["codesign", "--force", *signing, output], check=True)
 
 
@@ -276,7 +276,7 @@ def main():
                 "-std=c++20", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-framework", "Foundation",
                 *sorted((HERE / "AnsysNative").glob("*.mm")), "-o", ansys], check=True)
         sp.run(["codesign", "--force", *signing, ansys], check=True)
-        build_sw_setup(helpers / "sw-setup", signing)
+        build_sw_setup(helpers / "sw-setup", signing, Path(temp) / "sw-setup-build")
         if args.identity:
             # The extensions keep their sandbox entitlements and take the app's certificate.
             for name in ("SOLIDWORKSThumbnail.appex", "SOLIDWORKSPreview.appex"):
