@@ -15,11 +15,15 @@
 //!                reference run, pictures by PrintWindow, one folder and one zip beside the exe
 //!   sw-sweep.exe --inspect-pid PID [--host]     windows of one process, no COM
 //!   sw-sweep.exe --selftest-com                 IDispatch plumbing against Scripting.Dictionary
+//!   sw-sweep.exe --speed-ready S | --speed-open --file W… [--rounds N] [--sync] | --speed-exit
+//!                timing for `display-sweep speed` (speed.rs)
 
 #[cfg(windows)]
 mod com;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod policy;
+#[cfg(windows)]
+mod speed;
 #[cfg(windows)]
 mod sweep;
 #[cfg(windows)]
@@ -100,8 +104,16 @@ fn main() {
     let mut reference = false;
     let mut dropped: Vec<String> = Vec::new();
     let mut inspect_pid = None;
+    let (mut speed_ready, mut speed_open, mut speed_exit, mut speed_sync) = (None, false, false, false);
+    let (mut speed_files, mut speed_rounds) = (Vec::new(), 2u32);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--speed-ready" => speed_ready = Some(args.next().and_then(|v| v.parse().ok()).unwrap_or(600)),
+            "--speed-open" => speed_open = true,
+            "--speed-exit" => speed_exit = true,
+            "--sync" => speed_sync = true,
+            "--file" => speed_files.extend(args.next()),
+            "--rounds" => speed_rounds = args.next().and_then(|v| v.parse().ok()).unwrap_or(2),
             "--contexts" => options.contexts = list(args.next()),
             "--limit" => options.limit = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--only" => options.only = list(args.next()),
@@ -147,6 +159,15 @@ fn main() {
                 std::process::exit(2);
             }
         }
+    }
+    if let Some(seconds) = speed_ready {
+        std::process::exit(speed::wait_ready(seconds));
+    }
+    if speed_open {
+        std::process::exit(speed::open_files(&speed_files, speed_rounds, speed_sync));
+    }
+    if speed_exit {
+        std::process::exit(speed::exit_app());
     }
     if !dropped.is_empty() {
         options.contexts.retain(|c| !dropped.contains(c));
