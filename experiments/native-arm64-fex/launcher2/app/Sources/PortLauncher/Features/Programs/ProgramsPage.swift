@@ -11,6 +11,12 @@ struct ProgramsPage: View {
             Button { model.openInstaller() } label: { IconLabel(title: t("programs.install"), systemImage: "plus") }
                 .buttonStyle(.primary)
                 .disabled(!model.engine.capabilities.installs && !model.env.isPreview)
+            #if PORT_BACKEND
+            if model.engine is NativeEngine {
+                Button(t("installer.trial")) { model.openInstaller(trial: true) }
+                    .buttonStyle(.port(.secondary, .regular))
+            }
+            #endif
         } content: {
             VStack(spacing: 0) {
                 Hairline()

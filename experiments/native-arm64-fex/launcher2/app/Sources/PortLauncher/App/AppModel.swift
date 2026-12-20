@@ -33,6 +33,7 @@ final class AppModel {
     /// Sizes of port folders, computed in the background.
     var folderSizes: [String: UInt64] = [:]
     var installerKit: URL?
+    var installerTrial = false
     /// The program whose settings the Settings page shows (nil: the default of the focused product).
     var settingsProgramID: String?
     /// Preview builds: shows the first-run state of the Files page without hiding real data.
@@ -51,13 +52,17 @@ final class AppModel {
             let sim = SimulatedEngine()
             simulated = sim
             engine = sim
-        } else if let app = env.legacyApp {
-            simulated = nil
-            engine = LegacyAppEngine(app: app)
         } else {
-            let sim = SimulatedEngine()
-            simulated = sim
-            engine = sim
+            simulated = nil
+            #if PORT_BACKEND
+            engine = NativeEngine()
+            #else
+            if let app = env.legacyApp {
+                engine = LegacyAppEngine(app: app)
+            } else {
+                engine = SimulatedEngine()
+            }
+            #endif
         }
         files = FilesModel()
         launches = LaunchController()
@@ -84,6 +89,15 @@ final class AppModel {
         await reloadRecents()
         isReady = true
         updates.start()
+        #if PORT_BACKEND
+        if let native = engine as? NativeEngine {
+            native.backend.setLanguage(t.language)
+            await native.backend.restore()
+        }
+        #endif
+        if env.arguments.contains("--launch"), let program = defaultProgram(of: "solidworks") {
+            launchWithoutFile(program)
+        }
     }
 
     /// First start after 0.7.x: import its settings once and say what came over.
@@ -117,6 +131,14 @@ final class AppModel {
     func update(_ patch: [String: Any]) {
         do {
             settings = try CoreAPI.updateSettings(patch)
+            #if PORT_BACKEND
+            if patch["integrations"] != nil, let native = engine as? NativeEngine {
+                native.backend.setExcel(
+                    openTables: settings.integration("excel", "open_tables", default: true),
+                    updateWorkbook: settings.integration("excel", "update_workbook", default: true)
+                )
+            }
+            #endif
         } catch {
             show(notice: t.error(error))
         }
@@ -125,6 +147,9 @@ final class AppModel {
     func setLanguage(_ choice: String) {
         update(["launcher": ["language": choice]])
         t.set(choice)
+        #if PORT_BACKEND
+        (engine as? NativeEngine)?.backend.setLanguage(t.language)
+        #endif
         // The system menus (Edit, Window…) follow AppleLanguages at the next start.
         if choice == "auto" {
             UserDefaults.standard.removeObject(forKey: "AppleLanguages")
@@ -277,8 +302,9 @@ final class AppModel {
 
     // MARK: Installer
 
-    func openInstaller(kit: URL? = nil) {
+    func openInstaller(kit: URL? = nil, trial: Bool = false) {
         installerKit = kit
+        installerTrial = trial
         NotificationCenter.default.post(name: .openInstaller, object: nil)
     }
 

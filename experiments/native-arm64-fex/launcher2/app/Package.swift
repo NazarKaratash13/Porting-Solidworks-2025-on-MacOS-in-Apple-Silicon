@@ -4,7 +4,11 @@ import Foundation
 import PackageDescription
 
 let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-let rustLibrary = here.appendingPathComponent("../core/target/release").standardizedFileURL.path
+let env = ProcessInfo.processInfo.environment
+let rustLibrary = env["PORT_RUST_LIBRARY_DIR"]
+    ?? here.appendingPathComponent("../core/target/release").standardizedFileURL.path
+let backend = env["PORT_BACKEND_DIR"]
+let quicklook = env["PORT_QUICKLOOK_HEADERS"]
 
 let package = Package(
     name: "PortLauncher",
@@ -20,7 +24,16 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-L", rustLibrary])]
         ),
         // The SwiftUI app.
-        .executableTarget(name: "PortLauncher", dependencies: ["PortKit"]),
+        .executableTarget(
+            name: "PortLauncher",
+            dependencies: ["PortKit"],
+            swiftSettings: backend.map { directory in
+                var flags = ["-I", directory, "-D", "PORT_BACKEND"]
+                if let quicklook { flags += ["-Xcc", "-I" + quicklook] }
+                return [.unsafeFlags(flags)]
+            } ?? [],
+            linkerSettings: backend.map { [.unsafeFlags(["-L", $0]), .linkedLibrary("SWPortBackend"), .linkedLibrary("z")] } ?? []
+        ),
         .testTarget(name: "PortKitTests", dependencies: ["PortKit"]),
     ],
     swiftLanguageModes: [.v6]

@@ -18,6 +18,7 @@ struct InstallWizard: View {
     @ObservedObject var engine: Engine
     @ObservedObject var manager: ProgramManager
     let trial: Bool
+    private let initialKit: URL?
     var chooseExisting: (() -> Void)?
     var didStart: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -41,10 +42,11 @@ struct InstallWizard: View {
         .appendingPathComponent("SOLIDWORKS install trial \(UUID().uuidString.prefix(8))", isDirectory: true)
 
     init(engine: Engine, manager: ProgramManager, year: Int = ProgramConfig.tested, trial: Bool = false,
-         chooseExisting: (() -> Void)? = nil, didStart: @escaping () -> Void = {}) {
+         initialKit: URL? = nil, chooseExisting: (() -> Void)? = nil, didStart: @escaping () -> Void = {}) {
         self.engine = engine
         self.manager = manager
         self.trial = trial
+        self.initialKit = initialKit
         self.chooseExisting = chooseExisting
         self.didStart = didStart
         _year = State(initialValue: year)
@@ -344,10 +346,14 @@ struct InstallWizard: View {
             _ = await tool.run(["journal", "reset", journal])
             return
         }
-        guard let state = await tool.run(["journal", "show", journal]), state.finished == true else { return }
+        guard let state = await tool.run(["journal", "show", journal]), state.finished == true else {
+            if let initialKit { check(initialKit) }
+            return
+        }
         // A finished journal is the last installation: a new one starts from the beginning.
         if state.step == "done" {
             _ = await tool.run(["journal", "reset", journal])
+            if let initialKit { check(initialKit) }
             return
         }
         step = Step(rawValue: state.step ?? "") ?? .version
@@ -357,6 +363,7 @@ struct InstallWizard: View {
             media = await tool.run(["media", path, "--year", String(year)])
         }
         if let path = state.folder { folder = URL(fileURLWithPath: path) }
+        if kit == nil, let initialKit { check(initialKit) }
         newPrefix = state.prefix
         attempt = state.attempt
         if state.stale?.isEmpty == false {

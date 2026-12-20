@@ -20,6 +20,11 @@ struct AppCommands: Commands {
             Button(t("action.launch_without_file")) { model.modal = .launchWithoutFile }.shortcut(.launchWithoutFile)
             Divider()
             Button(t("programs.install")) { model.openInstaller() }
+            #if PORT_BACKEND
+            if model.engine is NativeEngine {
+                Button(t("installer.trial")) { model.openInstaller(trial: true) }
+            }
+            #endif
         }
         CommandMenu(t("menu.view")) {
             ForEach(Page.tabs, id: \.self) { page in
