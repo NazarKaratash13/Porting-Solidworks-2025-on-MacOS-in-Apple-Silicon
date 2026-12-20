@@ -30,6 +30,7 @@ struct LauncherTests {
         sizeRefresh()
         await documentDelivery()
         try designTables()
+        await installWizardHelper()
 
         precondition(NewUnits.template.arguments.isEmpty && NewUnits.mmgs.arguments == ["--new-units", "mmgs"])
 
@@ -474,5 +475,43 @@ struct LauncherTests {
         let archive = try LauncherReport.archive(text: "x", facts: facts, log: "log", picture: Data([1]), in: dir.appendingPathComponent("reports"))
         let names = Engine.run("/usr/bin/unzip", ["-Z1", archive.path])
         precondition(["report.txt", "session.log", "screenshot.png"].allSatisfy(names.contains), names)
+    }
+
+    /// The trial path of the install wizard through SetupTool and the real sw-setup: a placeholder kit,
+    /// the journal from version to finish, rehearsed steps, an error stage and a cancelled step.
+    @MainActor static func installWizardHelper() async {
+        precondition(SetupMessage.parse(#"{"stage":"toolbox","bytes":2,"total":8}"#)?.fraction == 0.25)
+        precondition(SetupMessage.parse("not json") == nil)
+        let tool = SetupTool()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wizard-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let journal = dir.appendingPathComponent("trial-journal.json").path
+        let kit = await tool.run(["sample-kit", dir.path])
+        precondition(kit?.service_pack == "5" && kit?.prerequisites == ["webview2", "vc"], "\(String(describing: kit))")
+        let checked = await tool.run(["media", kit!.path!])
+        precondition(checked?.finished == true)
+        for (step, extra) in [("version", ["--year", "2025"]), ("media", ["--media", dir.path]), ("place", ["--folder", dir.path])] {
+            let recorded = await tool.run(["journal", "record", journal, step, "--dry-run"] + extra)
+            precondition(recorded?.finished == true, step)
+        }
+        let r1 = await tool.run(["journal", "show", journal])
+        precondition(r1?.step == "install")
+        var stages: [String] = []
+        let done = await tool.run(["rehearse", "install", "--pace-ms", "0"]) { stages.append($0.stage ?? "") }
+        precondition(done?.finished == true && stages == ["components", "prefix", "webView", "installer"], "\(stages)")
+        let r2 = await tool.run(["rehearse", "install", "--pace-ms", "0", "--fail-at", "webView"])
+        precondition(r2?.error == "failed")
+        let r3 = await tool.run(["space", dir.path, "--free", "1"])
+        precondition(r3?.ok == false)
+        // Cancelling stops the helper and gives no answer; the journal is where it was.
+        Task { @MainActor in try? await Task.sleep(for: .milliseconds(300)); tool.cancel() }
+        let r4 = await tool.run(["rehearse", "install", "--pace-ms", "5000"])
+        precondition(r4 == nil)
+        let r5 = await tool.run(["journal", "show", journal])
+        precondition(r5?.step == "install")
+        let r6 = await tool.run(["journal", "record", journal, "install", "--dry-run", "--prefix", "/rehearsal/p"])
+        precondition(r6?.step == "finish")
+        let r7 = await tool.run(["journal", "record", journal, "finish", "--dry-run"])
+        precondition(r7?.step == "done")
     }
 }

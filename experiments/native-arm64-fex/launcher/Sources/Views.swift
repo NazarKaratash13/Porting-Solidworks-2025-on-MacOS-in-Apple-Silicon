@@ -622,7 +622,7 @@ struct LauncherView: View {
                     Spacer()
                     Button(engine.t(.finderRepair)) { Task { await engine.repairFinder() } }
                         .controlSize(.small)
-                        .disabled(Engine.reviewBuild)
+                        .disabled(!Engine.changesFinder)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Label(engine.t(.finderPreviews), systemImage: "eye").font(.system(size: 11))
@@ -645,8 +645,7 @@ struct SetupView: View {
 
     var body: some View {
         if engine.state == .setup && !importing {
-            InstallSheet(engine: engine, manager: engine.manager, version: .init(year: ProgramConfig.tested),
-                         chooseExisting: { importing = true }, didStart: didStart)
+            InstallWizard(engine: engine, manager: engine.manager, chooseExisting: { importing = true }, didStart: didStart)
         } else {
             importView
         }
