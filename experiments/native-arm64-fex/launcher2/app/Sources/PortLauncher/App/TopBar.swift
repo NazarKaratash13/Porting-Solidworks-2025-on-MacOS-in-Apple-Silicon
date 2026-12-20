@@ -1,0 +1,117 @@
+import PortKit
+import SwiftUI
+
+/// The bar of the prototype: traffic lights, product mark (a product switcher once several are installed),
+/// page tabs in the middle, the page's action, theme and settings on the right.
+struct TopBar: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Localizer.self) private var t
+
+    var body: some View {
+        ZStack {
+            WindowDragArea()
+            HStack(spacing: 0) {
+                Color.clear.frame(width: Metrics.trafficLightsInset)
+                Hairline(vertical: true).frame(height: 22).padding(.trailing, Space.l)
+                brand
+                Spacer(minLength: Space.l)
+                trailing
+            }
+            .padding(.trailing, Space.l)
+            tabs
+        }
+        .frame(height: Metrics.topBarHeight)
+        .background(Palette.paper)
+    }
+
+    private var installedProducts: [Product] {
+        model.products.filter { p in model.programList.programs.contains { $0.product == p.id } }
+    }
+
+    @ViewBuilder private var brand: some View {
+        let product = model.focusProduct
+        let label = HStack(spacing: Space.s + 2) {
+            ProductGlyph(product: product, size: 24)
+            Text(product?.name ?? "Port").font(.system(size: 15, weight: .bold)).foregroundStyle(Palette.ink)
+            if installedProducts.count > 1 {
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.sub)
+            }
+            if model.env.isPreview {
+                Chip(text: t("app.preview")).help(t("app.preview_help"))
+            }
+        }
+        if installedProducts.count > 1 {
+            Menu {
+                ForEach(installedProducts) { p in
+                    Button(p.name) { model.update(["launcher": ["focus_product": p.id]]) }
+                }
+            } label: { label }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        } else {
+            label
+        }
+    }
+
+    private var tabs: some View {
+        HStack(spacing: Space.xs) {
+            ForEach(Page.tabs, id: \.self) { page in
+                TabButton(title: t(page.titleKey), systemImage: page.systemImage, selected: model.page == page) {
+                    model.go(page)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var trailing: some View {
+        HStack(spacing: Space.s) {
+            if model.page == .files {
+                Button { model.modal = .launchWithoutFile } label: {
+                    IconLabel(title: t("action.launch_without_file"), systemImage: "play")
+                        .font(.system(size: 13.5, weight: .medium))
+                }
+                .buttonStyle(.port(.plain, .small))
+                .help(t("action.launch_without_file") + " · " + Shortcut.launchWithoutFile.display)
+            } else {
+                Button { model.go(.log) } label: {
+                    IconLabel(title: t("page.log"), systemImage: "doc.text")
+                        .font(.system(size: 13.5, weight: .medium))
+                }
+                .buttonStyle(.port(.plain, .small))
+            }
+            Hairline(vertical: true).frame(height: 20).padding(.horizontal, Space.xs)
+            IconButton(systemImage: isDark ? "sun.max" : "moon", help: t(isDark ? "theme.switch_to_light" : "theme.switch_to_dark") + " · " + Shortcut.theme.display) {
+                model.toggleAppearance()
+            }
+            IconButton(systemImage: "gearshape", help: t("page.settings") + " · ⌘,",
+                       tint: model.page == .settings ? Palette.active : Palette.ink) { model.go(.settings) }
+        }
+    }
+
+    @Environment(\.colorScheme) private var colorScheme
+    private var isDark: Bool { colorScheme == .dark }
+}
+
+struct TabButton: View {
+    let title: String
+    let systemImage: String
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Space.s) {
+                Image(systemName: systemImage).font(.system(size: 13))
+                Text(title).font(selected ? .system(size: 14, weight: .semibold) : Typography.tab)
+            }
+            .foregroundStyle(selected ? Palette.ink : Palette.sub)
+            .padding(.horizontal, Space.l)
+            .frame(height: 34)
+            .background(selected ? Palette.field : (hovering ? Palette.hover : .clear), in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
