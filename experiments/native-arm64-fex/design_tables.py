@@ -739,7 +739,8 @@ class DesignTables:
 
     def step(self):
         starting = time.monotonic() < self.documents_due and self.open_documents is None
-        if not (self.requested() or self.unsaved or self.links and not starting):
+        tables_enabled = self.options().get("enabled", True) is not False
+        if not (self.requested() or tables_enabled and (self.unsaved or self.links and not starting)):
             return
         if self.bridge is None:
             self.bridge = self.start_bridge()
@@ -757,7 +758,7 @@ class DesignTables:
                     self.handlers[kind](*arguments)
                 else:
                     tables.append(kind)
-            if self.options().get("enabled", True):
+            if tables_enabled:
                 if tables:
                     self.open_active(tables)
                 if self.unsaved:

@@ -141,7 +141,7 @@ struct RollbackDialog: View {
                 .font(Typography.body).foregroundStyle(Palette.sub).fixedSize(horizontal: false, vertical: true)
         } footer: {
             Button(t("action.cancel")) { model.modal = nil }.buttonStyle(.secondary).keyboardShortcut(.cancelAction)
-            Button(t("rollback.action", ["version": version])) { model.unavailable("rollback") }.buttonStyle(.port(.destructive))
+            Button(t("rollback.action", ["version": version])) { Task { await model.updates.rollback() } }.buttonStyle(.port(.destructive))
         }
     }
 }
@@ -241,7 +241,7 @@ struct BetaInfoDialog: View {
                 .font(Typography.body).foregroundStyle(Palette.sub).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
         } footer: {
             Button(t("action.close")) { model.modal = nil }.buttonStyle(.secondary)
-            Button(t("programs.install")) { model.modal = nil; model.openInstaller() }.buttonStyle(.primary)
+            Button(t("programs.install")) { model.modal = nil; model.openInstaller(product: product) }.buttonStyle(.primary)
         }
     }
 }

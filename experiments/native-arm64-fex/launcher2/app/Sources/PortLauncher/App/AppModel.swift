@@ -34,6 +34,7 @@ final class AppModel {
     var folderSizes: [String: UInt64] = [:]
     var installerKit: URL?
     var installerTrial = false
+    var installerProduct = "solidworks"
     /// The program whose settings the Settings page shows (nil: the default of the focused product).
     var settingsProgramID: String?
     /// Preview builds: shows the first-run state of the Files page without hiding real data.
@@ -302,9 +303,10 @@ final class AppModel {
 
     // MARK: Installer
 
-    func openInstaller(kit: URL? = nil, trial: Bool = false) {
+    func openInstaller(kit: URL? = nil, trial: Bool = false, product: String = "solidworks") {
         installerKit = kit
         installerTrial = trial
+        installerProduct = product
         NotificationCenter.default.post(name: .openInstaller, object: nil)
     }
 

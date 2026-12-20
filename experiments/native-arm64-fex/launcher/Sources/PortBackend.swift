@@ -11,10 +11,11 @@ public final class PortBackend {
 
     private let engine = Engine()
     private let printing = DrawingPrint()
+    private let updates = LauncherUpdates()
 
     public init() {}
 
-    public var isBusy: Bool { engine.isBusy || engine.blocked }
+    public var isBusy: Bool { engine.isBusy || engine.blocked || engine.ansys.busy }
 
     public var states: AnyPublisher<State, Never> {
         engine.$state.map { state in
@@ -45,7 +46,21 @@ public final class PortBackend {
     }
 
     public func installer(trial: Bool, kit: URL?, refresh: @escaping () -> Void) -> some View {
-        InstallWizard(engine: engine, manager: engine.manager, trial: trial, initialKit: kit, didStart: refresh)
+        PortInstallation(engine: engine, trial: trial, kit: kit, refresh: refresh)
+    }
+
+    public func ansysInstaller() -> some View {
+        AnsysWorkspace(engine: engine, manager: engine.ansys, programs: engine.manager)
+            .padding(24)
+            .frame(width: 720, height: 600)
+            .task { await self.engine.ansys.refresh() }
+    }
+
+    public func launchAnsys() async -> String? {
+        await engine.ansys.refresh()
+        guard engine.ansys.installed else { return engine.t(.ansysNotInstalled) }
+        await engine.ansys.perform(.run)
+        return engine.ansys.error
     }
 
     public func launch(prefix: String?, executable: String?, document: URL?, arguments: [String]) -> String? {
@@ -81,6 +96,31 @@ public final class PortBackend {
         return nil
     }
 
+    public var previousVersion: String? {
+        guard Engine.changesFinder else { return nil }
+        return PreviousVersion.find(engine.support)?.version
+    }
+
+    /// The caller has already verified the feed. Keep the existing HTTPS download, archive verification and swap.
+    public func installUpdate(url: URL, version: String, size: UInt64, digest: String, notes: String?,
+                              language: String, page: URL?) async -> String? {
+        guard Engine.changesFinder, UpdateSource.allowed(url), let bytes = Int(exactly: size),
+              let target = ReleaseVersion(version), let current = ReleaseVersion(Engine.version),
+              target > current else { return engine.t(.updateInvalid) }
+        let release = UpdateRelease(version: version, archive: url, size: bytes, digest: digest,
+                                    notes: notes.map { [language: $0] } ?? [:], page: page, feeds: [])
+        engine.alert = nil
+        await updates.install(release, engine: engine)
+        return engine.alert
+    }
+
+    public func rollbackUpdate() async -> String? {
+        guard previousVersion != nil else { return engine.t(.updateInvalid) }
+        engine.alert = nil
+        await updates.goBack(engine: engine)
+        return engine.alert
+    }
+
     public func printDrawing(savePDF: Bool) async -> String? {
         do {
             try await printing.run(engine: engine, savePDF: savePDF)
@@ -97,5 +137,25 @@ public final class PortBackend {
     public func requestQuit() {
         guard let pid = engine.liveSession?.pid else { return }
         NSRunningApplication(processIdentifier: pid)?.terminate()
+    }
+}
+
+private struct PortInstallation: View {
+    @ObservedObject var engine: Engine
+    let trial: Bool
+    let kit: URL?
+    let refresh: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var importing = false
+
+    var body: some View {
+        if importing {
+            SetupView(engine: engine, isPresented: Binding(get: { true }, set: { showing in
+                if !showing { refresh(); dismiss() }
+            }), importOnly: true)
+        } else {
+            InstallWizard(engine: engine, manager: engine.manager, trial: trial, initialKit: kit,
+                          chooseExisting: trial ? nil : { importing = true }, didStart: refresh)
+        }
     }
 }

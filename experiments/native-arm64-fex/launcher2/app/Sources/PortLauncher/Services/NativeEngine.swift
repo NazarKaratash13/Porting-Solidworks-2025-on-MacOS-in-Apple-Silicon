@@ -14,6 +14,15 @@ final class NativeEngine: PortEngine {
     nonisolated func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent> {
         let (stream, events) = AsyncStream.makeStream(of: LaunchEvent.self)
         Task { @MainActor in
+            if request.program.product == "ansys" {
+                if let error = await backend.launchAnsys() {
+                    events.yield(.failed(code: "handover_failed", detail: error))
+                } else {
+                    events.yield(.ready)
+                }
+                events.finish()
+                return
+            }
             if let reason = backend.launch(prefix: request.program.prefix, executable: request.program.executable,
                                            document: request.document, arguments: request.arguments) {
                 events.yield(.failed(code: "handover_failed", detail: reason))
