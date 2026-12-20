@@ -9,6 +9,7 @@
 # The launcher keeps using its own overlay; quit SOLIDWORKS in the launcher first.
 #
 #   sh experiments/native-arm64-fex/try-line-stipple.sh [launch.py options]   (default: --graphics balanced)
+#   sh experiments/native-arm64-fex/try-line-stipple.sh --build-only          (builds and tests without launching CAD)
 #   sh experiments/native-arm64-fex/try-line-stipple.sh --remove              (deletes the copy and the build)
 #
 # Needs Xcode command line tools, cmake (brew install cmake) and network access to GitHub.
@@ -27,8 +28,10 @@ if [ "${1:-}" = --remove ]; then
 fi
 [ "$(uname -m)" = arm64 ] || { echo "Run this on Apple silicon." >&2; exit 1; }
 command -v cmake >/dev/null || { echo "cmake is missing: brew install cmake" >&2; exit 1; }
-[ -f "$support/session.json" ] || { echo "Start SOLIDWORKS once from the launcher first (no session.json)." >&2; exit 1; }
-pgrep -qf 'SLDWORKS.exe|sldworks.exe' && { echo "Quit SOLIDWORKS first." >&2; exit 1; }
+if [ "${1:-}" != --build-only ]; then
+    [ -f "$support/session.json" ] || { echo "Start SOLIDWORKS once from the launcher first (no session.json)." >&2; exit 1; }
+    pgrep -qf 'SLDWORKS.exe|sldworks.exe' && { echo "Quit SOLIDWORKS first." >&2; exit 1; }
+fi
 
 base=72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
 mkdir -p "$work"
@@ -60,6 +63,11 @@ grep -E "compat_line_stipple" "$work/gpu-stipple.log"
 # Every GPU test, for regressions (their failures are reported, not fatal).
 if "$work/core/wmgl_gpu_tests" > "$work/gpu-tests.log" 2>&1; then tail -1 "$work/gpu-tests.log"
 else echo "Some GPU tests failed ($work/gpu-tests.log):"; grep -E "^FAIL" "$work/gpu-tests.log" | head -20; fi
+
+if [ "${1:-}" = --build-only ]; then
+    printf '%s\n' "$work/core/libwinemetalgl.dylib"
+    exit 0
+fi
 
 # The app's overlay, as its launcher last wrote it, copied with the new core.
 current=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["overlay"])' "$support/session.json")
