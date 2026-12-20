@@ -10,7 +10,7 @@
 //!   display-sweep reference --zip sw-reference-….zip --run DIR   compare with a Windows reference
 //!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
 //!   display-sweep compare --reference BMP --screen PNG --out DIR
-//!   display-sweep speed [--file PATH …] [--app APP] [--launches N] [--opens N] [--no-profile] [--profile-only] | speed --analyze RUN_DIR
+//!   display-sweep speed [--file PATH …] [--app APP] [--launches N] [--opens N] [--no-profile] [--profile-only] [--launch-command SH] | speed --analyze RUN_DIR
 //!                       [--config FILE] [--out DIR] [--guest sw-sweep.exe]
 //!                       how fast SOLIDWORKS starts and opens files, and where the time goes
 //!
@@ -190,6 +190,7 @@ fn speed(mut args: Args) -> Result<i32, String> {
         profile: !args.flag("--no-profile"),
         out: args.path("--out").unwrap_or_else(|| home().join("Library/Logs/SOLIDWORKS-ARM64/speed")),
         guest: args.path("--guest").unwrap_or(default_guest),
+        launch_command: args.take("--launch-command"),
     };
     args.done()?;
     let dir = speed::run(options)?;

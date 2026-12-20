@@ -35,6 +35,9 @@ pub struct Options {
     pub profile: bool,
     pub out: PathBuf,
     pub guest: PathBuf,
+    /// Start SOLIDWORKS with this shell command instead of the launcher button (a laboratory
+    /// script such as try-speed-fixes.sh); it may run until SOLIDWORKS ends.
+    pub launch_command: Option<std::ffi::OsString>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,7 +56,7 @@ fn kind_of(command: &str, app_inside: &str) -> Option<&'static str> {
         None
     } else if lower.contains("sldworks.exe") {
         Some("solidworks")
-    } else if command.contains(night::ENGINE) {
+    } else if command.contains(night::ENGINE) || command.contains("launch.py --config") {
         Some("launch.py")
     } else if command.starts_with(app_inside) {
         Some("launcher")
@@ -370,6 +373,7 @@ type Samples = Vec<(String, Vec<PathBuf>)>;
 fn one_launch(
     number: u32,
     app: &Path,
+    launch_command: Option<(&std::ffi::OsStr, &Path)>,
     env: &Env,
     files: &Windows,
     opens: u32,
@@ -378,18 +382,38 @@ fn one_launch(
     samples: &mut Samples,
 ) -> Launch {
     let mut launch = Launch { number, profiled: profile_dir.is_some(), ..Default::default() };
-    stop_launcher(app);
+    if launch_command.is_none() {
+        stop_launcher(app);
+    }
     let older_servers: Vec<u32> = night::processes().into_iter().filter(|(_, c)| kind_of(c, "\0") == Some("wineserver")).map(|(p, _)| p).collect();
     let t0 = Instant::now();
     let watcher = Watcher::start(t0, format!("{}/Contents/MacOS/", app.display()));
     let now = || round3(t0.elapsed().as_secs_f64());
-    match Command::new("/usr/bin/open").arg("-a").arg(app).args(["--args", "--launch"]).status() {
-        Ok(s) if s.success() => {}
-        other => {
-            launch.problems.push(format!("open -a: {other:?}"));
-            launch.processes = watcher.finish();
-            return launch;
+    let mut starter: Option<Child> = None;
+    match launch_command {
+        Some((command, log_dir)) => {
+            let log = fs::File::create(log_dir.join(format!("launch-{number}.log")));
+            let spawned = log.and_then(|log| {
+                let err = log.try_clone()?;
+                Command::new("/bin/sh").arg("-c").arg(command).stdin(Stdio::null()).stdout(log).stderr(err).spawn()
+            });
+            match spawned {
+                Ok(child) => starter = Some(child),
+                Err(e) => {
+                    launch.problems.push(format!("команда запуска: {e}"));
+                    launch.processes = watcher.finish();
+                    return launch;
+                }
+            }
         }
+        None => match Command::new("/usr/bin/open").arg("-a").arg(app).args(["--args", "--launch"]).status() {
+            Ok(s) if s.success() => {}
+            other => {
+                launch.problems.push(format!("open -a: {other:?}"));
+                launch.processes = watcher.finish();
+                return launch;
+            }
+        },
     }
     // SOLIDWORKS's own process.
     let deadline = Instant::now() + Duration::from_secs(600);
@@ -397,6 +421,11 @@ fn one_launch(
         if let Some((pid, at)) = watcher.first("solidworks") {
             launch.solidworks_process_s = Some(round3(at));
             break Some(pid);
+        }
+        // A launch script that ended before SOLIDWORKS showed up failed (its log says why).
+        if let Some(code) = starter.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
+            launch.problems.push(format!("команда запуска закончилась ({code}) без SOLIDWORKS; см. launch-{number}.log"));
+            break None;
         }
         if Instant::now() > deadline {
             break None;
@@ -479,6 +508,16 @@ fn one_launch(
             std::thread::sleep(Duration::from_millis(200));
         }
         launch.teardown_s = Some(round3(now() - exit_started));
+    }
+    if let Some(mut child) = starter {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
     let all = watcher.finish();
     launch.launcher_s = all.iter().find(|s| s.kind == "launcher").map(|s| s.first);
@@ -801,7 +840,12 @@ pub fn run(options: Options) -> Result<PathBuf, String> {
     if night::sldworks_running() {
         return Err("SOLIDWORKS уже запущен. Сохраните работу, закройте SOLIDWORKS и запустите замер снова.".into());
     }
-    let app = options.app.clone().or_else(default_app).ok_or("не найден «SOLIDWORKS 2025 Test.app» ни в Программах, ни через Spotlight; передайте --app ПУТЬ_К_.app")?;
+    let app = match (options.app.clone().or_else(default_app), &options.launch_command) {
+        (Some(app), _) => app,
+        // A launch command needs no launcher app.
+        (None, Some(_)) => PathBuf::from("/nonexistent/launcher.app"),
+        (None, None) => return Err("не найден «SOLIDWORKS 2025 Test.app» ни в Программах, ни через Spotlight; передайте --app ПУТЬ_К_.app".into()),
+    };
     let files = if options.files.is_empty() { newest_files() } else { options.files.clone() };
     let mut list = Vec::new();
     for f in files {
@@ -814,7 +858,10 @@ pub fn run(options: Options) -> Result<PathBuf, String> {
     if list.is_empty() {
         return Err("не нашёл файлов SOLIDWORKS в Документах, на Рабочем столе и в Загрузках; передайте --file ПУТЬ".into());
     }
-    println!("Лаунчер: {}", app.display());
+    match &options.launch_command {
+        Some(c) => println!("Запуск командой: {}", c.to_string_lossy()),
+        None => println!("Лаунчер: {}", app.display()),
+    }
     for (f, k) in &list {
         println!("{k}: {}", f.display());
     }
@@ -850,7 +897,8 @@ pub fn run(options: Options) -> Result<PathBuf, String> {
         if let Some(d) = &profile_dir {
             fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        let launch = one_launch(number, &app, &env, &files, options.opens, profile_dir.as_deref(), &expected, &mut samples);
+        let command = options.launch_command.as_deref().map(|c| (c, dir.as_path()));
+        let launch = one_launch(number, &app, command, &env, &files, options.opens, profile_dir.as_deref(), &expected, &mut samples);
         println!(
             "  готов через {}, открытия: {}",
             secs(launch.ready_s),
@@ -875,7 +923,11 @@ pub fn run(options: Options) -> Result<PathBuf, String> {
         std::thread::sleep(Duration::from_secs(3));
     }
     let (profiles, note) = build_profiles(&dir.join("profile"), &samples);
-    let text = summary(&launches, &files, &profiles) + &note;
+    let how = match &options.launch_command {
+        Some(c) => format!("\nЗапуск командой: `{}`\n", c.to_string_lossy()),
+        None => format!("\nЗапуск лаунчером: {}\n", app.display()),
+    };
+    let text = summary(&launches, &files, &profiles) + &note + &how;
     fs::write(dir.join("SUMMARY.md"), &text).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&guest_dir);
     Ok(dir)
