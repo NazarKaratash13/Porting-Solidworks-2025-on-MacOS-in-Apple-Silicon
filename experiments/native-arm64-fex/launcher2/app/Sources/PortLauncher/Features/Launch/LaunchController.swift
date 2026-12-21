@@ -71,6 +71,12 @@ final class LaunchController {
         case .failed(let code, let detail):
             sessions[i].state = .failed(code: code, detail: detail)
             CoreAPI.recordLaunch(program: sessions[i].program.id, ok: false, code: code)
+            // A launch without a file has no document row to show the failure in: say it where the user looks.
+            if sessions[i].document == nil, let model {
+                let reason = model.t.first(["launch.failed.\(code)", "launch.failed.generic"])
+                let more = (detail ?? "").split(separator: "\n").first.map { ": " + String($0.prefix(140)) } ?? ""
+                model.show(notice: "\(model.title(of: sessions[i].program)) — \(reason)\(more)")
+            }
         case .exited:
             if case .failed = sessions[i].state { break }
             sessions[i].state = .stopped

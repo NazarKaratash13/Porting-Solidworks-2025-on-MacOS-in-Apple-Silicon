@@ -417,7 +417,7 @@ final class AppModel {
         noticeTask?.cancel()
         withAnimation(Motion.standard) { self.notice = notice }
         noticeTask = Task {
-            try? await Task.sleep(for: .seconds(3.2))
+            try? await Task.sleep(for: .seconds(max(3.2, Double(notice.count) / 12)))
             guard !Task.isCancelled else { return }
             withAnimation(Motion.standard) { self.notice = nil }
         }

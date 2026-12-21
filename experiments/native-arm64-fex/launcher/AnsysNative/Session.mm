@@ -192,6 +192,28 @@ static void preparePrerequisites(const fs::path &root, const fs::path &wine, con
     fs::remove(reg);
 }
 
+// ANSYS Workbench is a .NET program, and Wine finds its Mono in C:\windows\mono\mono-2.0 before it looks next to
+// the runtime, where it is not found in this runtime bundle ("Wine Mono is not installed", exit status 255).
+// So the bundle's wine-mono is linked into the prefix; a link to another runtime is replaced.
+static void linkMono(const fs::path &prefix, const fs::path &wine) {
+    const auto share = wine.parent_path().parent_path() / "share/wine/mono";
+    fs::path source;
+    std::error_code error;
+    for (const auto &entry : fs::directory_iterator(share, error))
+        if (entry.is_directory() && entry.path().filename().string().rfind("wine-mono-", 0) == 0) source = entry.path();
+    if (source.empty()) return;
+    const auto folder = prefix / "drive_c/windows/mono";
+    const auto link = folder / "mono-2.0";
+    if (fs::is_symlink(link)) {
+        if (fs::read_symlink(link) == source) return;
+        fs::remove(link);
+    } else if (present(link)) {
+        return;
+    }
+    fs::create_directories(folder);
+    fs::create_directory_symlink(source, link);
+}
+
 void run(Mode mode, const fs::path &lab, const fs::path &runtime, const fs::path &mediaPath,
          uintmax_t room, const fs::path &logPath) {
     realDirectory(lab);
@@ -228,6 +250,7 @@ void run(Mode mode, const fs::path &lab, const fs::path &runtime, const fs::path
         if (!fs::is_regular_file(prefix / "system.reg")) throw std::runtime_error("Wine did not finish initializing the ANSYS prefix.");
     }
     inspectDrives(prefix);
+    linkMono(prefix, wine);
     if (mode == Mode::Workbench) {
         const auto exe = workbench(root);
         if (exe.empty()) throw std::runtime_error("Workbench is missing from this lab's ANSYS prefix.");
