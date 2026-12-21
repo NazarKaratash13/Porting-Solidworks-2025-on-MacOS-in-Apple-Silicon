@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <cctype>
 #include <fcntl.h>
+#include <fstream>
 #include <stdexcept>
 #include <sys/file.h>
 #include <unistd.h>
@@ -151,6 +152,46 @@ static void inspectDrives(const fs::path &prefix) {
     }
 }
 
+static bool registryHas(const fs::path &prefix, const char *needle) {
+    std::ifstream registry(prefix / "system.reg");
+    std::string line;
+    while (std::getline(registry, line))
+        if (line.find(needle) != std::string::npos) return true;
+    return false;
+}
+
+// The vendor's setup runs its prerequisites itself, and under Wine its run of the .NET Framework 4.7.2 and
+// Visual C++ 2022 installers ends in "There was a problem installing the following prerequisites". So they are
+// made ready beforehand: Visual C++ is installed quietly (that works), and the .NET Framework 4.7.2 is
+// declared in the registry, as wine-mono (bundled with the runtime) provides the 4.x runtime. A failure here
+// is logged and not fatal: setup still gets its chance.
+static void preparePrerequisites(const fs::path &root, const fs::path &wine, const fs::path &media, char letter,
+                                 NSDictionary *env, NSFileHandle *log) {
+    const auto prefix = root / "prefix";
+    for (const auto &item : {std::pair<const char *, const char *>{"vcredist.x64.exe", "VC,redist.x64,amd64"},
+                             std::pair<const char *, const char *>{"vcredist.x86.exe", "VC,redist.x86,x86"}}) {
+        if (!fs::is_regular_file(media / "prereq" / item.first) || registryHas(prefix, item.second)) continue;
+        try {
+            task(wine, @[[NSString stringWithFormat:@"%c:\\prereq\\%s", letter, item.first], @"/install", @"/quiet", @"/norestart"],
+                 media, env, log, 300);
+        } catch (const std::exception &error) {
+            [log writeData:[[NSString stringWithFormat:@"Prerequisite %s: %s\n", item.first, error.what()] dataUsingEncoding:NSUTF8StringEncoding]];
+        }
+    }
+    const auto reg = prefix / "drive_c/ndp472.reg";
+    std::ofstream(reg) << "Windows Registry Editor Version 5.00\r\n\r\n"
+        "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full]\r\n"
+        "\"Install\"=dword:00000001\r\n\"Release\"=dword:00070bf0\r\n\"Version\"=\"4.7.03062\"\r\n\"TargetVersion\"=\"4.0.0\"\r\n\r\n"
+        "[HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full]\r\n"
+        "\"Install\"=dword:00000001\r\n\"Release\"=dword:00070bf0\r\n\"Version\"=\"4.7.03062\"\r\n\"TargetVersion\"=\"4.0.0\"\r\n";
+    try {
+        task(wine, @[@"regedit", @"/S", @"C:\\ndp472.reg"], root, env, log, 60);
+    } catch (const std::exception &error) {
+        [log writeData:[[NSString stringWithFormat:@".NET Framework 4.7.2 entry: %s\n", error.what()] dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    fs::remove(reg);
+}
+
 void run(Mode mode, const fs::path &lab, const fs::path &runtime, const fs::path &mediaPath,
          uintmax_t room, const fs::path &logPath) {
     realDirectory(lab);
@@ -198,6 +239,10 @@ void run(Mode mode, const fs::path &lab, const fs::path &runtime, const fs::path
     }
     const auto link = mediaDrive(prefix / "dosdevices", media);
     const char letter = static_cast<char>(std::toupper(static_cast<unsigned char>(link.filename().string()[0])));
+    if (mode == Mode::Install) {
+        preparePrerequisites(root, wine, media, letter, env, log);
+        task(server, @[@"-w"], root, env, log, 120);
+    }
     // setup.exe can exit before instcore.exe. Keep its drive until the server drains.
     task(wine, @[[NSString stringWithFormat:@"%c:\\setup.exe", letter]], media, env, log);
     task(server, @[@"-w"], root, env, log);

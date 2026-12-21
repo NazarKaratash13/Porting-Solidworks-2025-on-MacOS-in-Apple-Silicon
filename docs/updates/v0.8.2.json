@@ -1,0 +1,16 @@
+{
+  "en": "ANSYS Student installation no longer stops at the .NET Framework 4.7.2 and Visual C++ 2022 prerequisites: they are prepared before the vendor's setup starts.",
+  "ru": "Установка ANSYS Student больше не останавливается на предварительных компонентах .NET Framework 4.7.2 и Visual C++ 2022: они готовятся до запуска установщика производителя.",
+  "uk": "Встановлення ANSYS Student більше не зупиняється на попередніх компонентах .NET Framework 4.7.2 і Visual C++ 2022: вони готуються до запуску встановлювача виробника.",
+  "de": "Die Installation von ANSYS Student bleibt nicht mehr bei den Voraussetzungen .NET Framework 4.7.2 und Visual C++ 2022 hängen: Sie werden vor dem Start des Herstellersetups vorbereitet.",
+  "fr": "L’installation d’ANSYS Student ne s’arrête plus sur les prérequis .NET Framework 4.7.2 et Visual C++ 2022 : ils sont préparés avant le lancement du programme d’installation de l’éditeur.",
+  "es": "La instalación de ANSYS Student ya no se detiene en los requisitos previos .NET Framework 4.7.2 y Visual C++ 2022: se preparan antes de iniciar el instalador del fabricante.",
+  "it": "L’installazione di ANSYS Student non si ferma più sui prerequisiti .NET Framework 4.7.2 e Visual C++ 2022: vengono preparati prima dell’avvio del programma di installazione del produttore.",
+  "pt-BR": "A instalação do ANSYS Student não para mais nos pré-requisitos .NET Framework 4.7.2 e Visual C++ 2022: eles são preparados antes de o instalador do fabricante iniciar.",
+  "pl": "Instalacja ANSYS Student nie zatrzymuje się już na wymaganiach wstępnych .NET Framework 4.7.2 i Visual C++ 2022: są przygotowywane przed uruchomieniem instalatora producenta.",
+  "fi": "ANSYS Studentin asennus ei enää pysähdy esivaatimuksiin .NET Framework 4.7.2 ja Visual C++ 2022: ne valmistellaan ennen valmistajan asennusohjelman käynnistystä.",
+  "ja": "ANSYS Student のインストールが、前提コンポーネントの .NET Framework 4.7.2 と Visual C++ 2022 で止まらなくなりました。メーカーのセットアップを始める前に準備します。",
+  "ko": "ANSYS Student 설치가 사전 요구 사항인 .NET Framework 4.7.2와 Visual C++ 2022에서 더 이상 멈추지 않습니다. 제조사 설치 프로그램을 시작하기 전에 미리 준비합니다.",
+  "zh-Hans": "ANSYS Student 安装不再卡在 .NET Framework 4.7.2 和 Visual C++ 2022 先决条件上：它们会在厂商安装程序启动前准备好。",
+  "zh-Hant": "ANSYS Student 安裝不再卡在 .NET Framework 4.7.2 與 Visual C++ 2022 先決條件：它們會在廠商安裝程式啟動前準備好。"
+}
