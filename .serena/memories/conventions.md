@@ -1,0 +1,2 @@
+- Leave the PE corpus immutable. Treat guest PE as read-only analysis input. Keep licensed binaries, prefixes, and private CAD fixtures out of source control.
+- For actual SOLIDWORKS engineering proof, use a disposable copy named `IPC-Control.SLDPRT` and a new sibling output. Keep original UI, geometry kernel, and saved format. Allow bounded read-only UI snapshots and leave the original controls available for commands with incomplete API coverage.

@@ -1,0 +1,2 @@
+- Run `python3 tools/dev.py check` for repository patches. See `AGENTS.md` for smoke and native-full conditions; report skips separately.
+- For COM changes, also verify with original running software, exercise negative mutation preconditions, and compare original geometry metrics after saving and closing/reopening the test SLDPRT. Report available Win32/COM visibility separately from visual UI coverage.

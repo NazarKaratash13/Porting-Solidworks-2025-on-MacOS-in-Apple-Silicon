@@ -23,19 +23,24 @@ static IDispatch *get_object(IDispatch *object, WCHAR *name, WORD flags)
     return NULL;
 }
 
+static BOOL document_has_path(IDispatch *doc, const WCHAR *expected)
+{
+    VARIANT path;
+    invoke(doc, L"GetPathName", DISPATCH_METHOD, NULL, 0, &path);
+    BOOL matches = V_VT(&path) == VT_BSTR && V_BSTR(&path) && !_wcsicmp(V_BSTR(&path), expected);
+    VariantClear(&path);
+    return matches;
+}
+
 static BOOL ready(IDispatch *app, const WCHAR *expected)
 {
-    VARIANT started, path;
-    IDispatch *doc;
-    BOOL matches;
-
+    VARIANT started;
     invoke(app, L"StartupProcessCompleted", DISPATCH_PROPERTYGET, NULL, 0, &started);
     BOOL completed = V_VT(&started) == VT_BOOL && V_BOOL(&started);
     VariantClear(&started);
-    if (!completed || !(doc = get_object(app, L"ActiveDoc", DISPATCH_PROPERTYGET))) return FALSE;
-    invoke(doc, L"GetPathName", DISPATCH_METHOD, NULL, 0, &path);
-    matches = V_VT(&path) == VT_BSTR && V_BSTR(&path) && !_wcsicmp(V_BSTR(&path), expected);
-    VariantClear(&path);
+    IDispatch *doc = completed ? get_object(app, L"ActiveDoc", DISPATCH_PROPERTYGET) : NULL;
+    if (!doc) return FALSE;
+    BOOL matches = document_has_path(doc, expected);
     IDispatch_Release(doc);
     return matches;
 }
@@ -581,6 +586,8 @@ static int mouse_view(IDispatch *app, const WCHAR *path, const WCHAR *steps, con
     return sent == count && released ? 0 : 6;
 }
 
+#include "LiveProbe.h"
+
 int wmain(int argc, WCHAR **argv)
 {
     CLSID clsid;
@@ -594,7 +601,9 @@ int wmain(int argc, WCHAR **argv)
         SUCCEEDED(GetActiveObject(&clsid, NULL, &running)) &&
         SUCCEEDED(IUnknown_QueryInterface(running, &IID_IDispatch, (void **)&app)))
     {
-        if (argc == 3 && !wcscmp(argv[1], L"ready"))
+        if (argc == 2 && !wcscmp(argv[1], L"live-ipc"))
+            result = live_ipc(app);
+        else if (argc == 3 && !wcscmp(argv[1], L"ready"))
             result = ready(app, argv[2]) ? 0 : 3;
         else if (argc == 4 && !wcscmp(argv[1], L"measure"))
             result = measure(app, argv[2], argv[3]);
@@ -639,6 +648,7 @@ int wmain(int argc, WCHAR **argv)
         }
         IDispatch_Release(app);
     }
+    else if (argc == 2 && !wcscmp(argv[1], L"live-ipc")) result = live_ipc(NULL);
     if (running) IUnknown_Release(running);
     CoUninitialize();
     return result;

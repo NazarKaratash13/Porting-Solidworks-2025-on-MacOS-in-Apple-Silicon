@@ -1,0 +1,3 @@
+- V3 compatibility code and the ARM64 lifter are independent. `docs/DEVELOPMENT.md` maps launcher, runtime, and benchmark surfaces.
+- Live SOLIDWORKS work attaches to the existing original process using the same Wine prefix. See `mem:tech_stack`, `mem:conventions`, `mem:suggested_commands`, and `mem:task_completion`.
+- Datum CAD has been discontinued. Its source and outputs were moved outside the repository to `../experiments/datum-cad`; keep it out of V3.

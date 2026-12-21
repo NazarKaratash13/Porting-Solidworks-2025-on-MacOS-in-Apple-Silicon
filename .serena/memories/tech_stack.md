@@ -1,0 +1,2 @@
+- V3 launcher builds with Swift/AppKit. Wine/Rosetta execute the licensed original x86-64 SOLIDWORKS process. The separate recompiler uses Python, LLVM, and C.
+- `SolidWorksIPC.swift` builds as native ARM64; one request/reply goes through stdin/stdout to the existing x86-64 Probe in the running instance's Wine prefix. `LiveProbe.h` extends Probe's original COM dispatch and `NativeUIScanner.h` enumerates live Win32 controls.

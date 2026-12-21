@@ -1,0 +1,2 @@
+- `docs/SOLIDWORKS_LIVE_IPC_RU.md` documents the exact C/Swift build commands and same-prefix `snapshot`, `scan`, `edit-fixture` and `reopen` invocations.
+- `python3 tools/dev.py check` runs portable syntax/unit checks; `python3 tools/dev.py snapshot` verifies the original corpus.
