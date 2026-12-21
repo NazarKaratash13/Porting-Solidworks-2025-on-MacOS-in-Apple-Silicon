@@ -163,7 +163,7 @@
  "programs.install": "Install…",
  "programs.menu.install": "Install a Program…",
  "programs.menu.manage": "Manage Installations…",
- "programs.menu.install_ansys": "Install ANSYS Student…",
+ "programs.menu.install_ansys": "Install ANSYS…",
  "programs.add_version": "Install Another Version of {product}…",
  "programs.remove_custom": "Remove from the List",
  "programs.custom_caption": "Windows program",
@@ -231,7 +231,9 @@
  "settings.keep_launcher": "Do not delete the launcher: updates of the programs and the port layer come through it.",
 
  "setting.language": "{product} language",
+ "setting.language.detail": "Interface language of {product}. For ANSYS it is the language the program starts in; not every language has a translation in the product.",
  "setting.language.auto": "As installed",
+ "setting.language.system": "System language",
  "setting.units": "Units of new documents",
  "setting.units.template": "From template",
  "setting.units.mmgs": "MMGS (mm, g, s)",
@@ -299,7 +301,7 @@
  "update.disabled": "Updates are not set up in this build",
 
  "whatsnew.title": "What’s new in {version}",
- "whatsnew.items": "A new launcher, ready for several programs: SOLIDWORKS now, ANSYS Student in beta.\nRecent files with search, filters, thumbnails and a large preview (Space).\nOpen a document in any installed version from the arrow next to Open.\nA launch log with every step, and advice when something goes wrong.\nAn installer that checks the kit and the disk space before copying anything.\nThe launcher speaks 14 languages and follows the system or your choice.\nSettings, recent files and activity from 0.7 came over unchanged.",
+ "whatsnew.items": "A new launcher, ready for several programs: SOLIDWORKS now, ANSYS in beta.\nRecent files with search, filters, thumbnails and a large preview (Space).\nOpen a document in any installed version from the arrow next to Open.\nA launch log with every step, and advice when something goes wrong.\nAn installer that checks the kit and the disk space before copying anything.\nThe launcher speaks 14 languages and follows the system or your choice.\nSettings, recent files and activity from 0.7 came over unchanged.",
  "whatsnew.all_releases": "All releases",
  "whatsnew.sample_notes": "Fixed the hang on quit and the check boxes in dialogs.",
 
@@ -317,7 +319,7 @@
 
  "beta.title": "About the {product} beta",
  "beta.message": "{product} runs in the port as a beta: it installs and starts, but some features may not work yet. Reports from Settings → Support help finish it.",
- "product.ansys-student.beta_info": "ANSYS Student runs in the port as a beta. Workbench and Mechanical start; solvers that use many processor cores can be slow. Projects are kept on drive W:, like other documents.",
+ "product.ansys-student.beta_info": "ANSYS runs in the port as a beta. Workbench and Mechanical start; solvers that use many processor cores can be slow. Projects are kept on drive W:, like other documents.",
 
  "welcome.title": "Welcome to launcher {version}",
  "welcome.subtitle": "Everything from the previous version is in place.",

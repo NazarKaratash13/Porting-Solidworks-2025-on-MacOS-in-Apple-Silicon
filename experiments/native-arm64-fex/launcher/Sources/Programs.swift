@@ -251,20 +251,20 @@ final class ProgramManager: ObservableObject {
 
     /// Runs an installer the user downloaded from SOLIDWORKS in a prefix of its own (InstallWizard), and waits.
     /// The new installation's prefix, or nil after a problem the user has been told about or a cancel.
-    func installAndWait(year: Int, installer: URL, prefix: URL) async -> String? {
+    func installAndWait(year: Int, installer: URL, prefix: URL, locale: String? = nil) async -> String? {
         guard engine.readyToManage, work == nil, !engine.ansys.busy else {
             engine.alert = engine.t(.problemWorking)
             return nil
         }
         work = .installing(year, stage: "prefix")
-        return await install(year: year, installer: installer, prefix: prefix)
+        return await install(year: year, installer: installer, prefix: prefix, locale: locale)
     }
 
-    private func install(year: Int, installer: URL, prefix: URL) async -> String? {
+    private func install(year: Int, installer: URL, prefix: URL, locale: String?) async -> String? {
         let arguments = ["install", "--config", engine.userConfig.path,
                          "--release", engine.engineDir.appendingPathComponent("cadnativeui").path,
                          "--cache", engine.runtimeCache.path, "--prefix", prefix.path, "--installer", installer.path,
-                         "--kit-year", String(year), "--new-prefix"]
+                         "--kit-year", String(year), "--new-prefix"] + (locale.map { ["--locale", $0] } ?? [])
         let answer = await tool(arguments) { message in
             if let stage = message.stage { self.work = .installing(year, stage: stage) }
         }

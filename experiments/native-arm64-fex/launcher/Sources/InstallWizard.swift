@@ -33,6 +33,8 @@ struct InstallWizard: View {
     @State private var runtime: URL?
     @State private var hasPython = true
     @State private var working: String?
+    /// Language of the SOLIDWORKS installer (Installation Manager and its language packs): a Wine locale; "" is the system's.
+    @AppStorage("SWInstallLocale") private var installLocale = ""
     @State private var fraction: Double?
     @State private var problem: String?
     @State private var attempt: String?
@@ -244,6 +246,19 @@ struct InstallWizard: View {
                 Spacer()
                 Button(engine.t(.choose)) { chooseFolder() }.disabled(trial)
             }
+            Divider()
+            HStack {
+                Label(tr("Язык установщика", "Installer language"), systemImage: "globe")
+                Spacer()
+                Picker("", selection: $installLocale) {
+                    Text(verbatim: "System · Система").tag("")
+                    ForEach(AnsysManager.languages, id: \.locale) { Text(verbatim: $0.name).tag($0.locale) }
+                }
+                .labelsHidden().fixedSize().disabled(working != nil)
+            }
+            Text(tr("Так Installation Manager покажет языки программы: отметьте нужные в его окне, а выбрать, на каком запускать, можно потом в настройках.",
+                    "This is the language Installation Manager opens in. Tick the program languages you want in its window; choose which one to start with later, in Settings."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             Label(runtime == nil
                   ? tr("Wine для Apple Silicon будет загружен при установке (около 1 ГБ, проверяется по SHA-256).",
@@ -472,7 +487,8 @@ struct InstallWizard: View {
                 }
                 defer { watch.cancel() }
                 guard let installed = await manager.installAndWait(year: year, installer: URL(fileURLWithPath: installer),
-                                                                   prefix: prefix) else { return }
+                                                                   prefix: prefix,
+                                                                   locale: installLocale.isEmpty ? nil : installLocale) else { return }
                 newPrefix = installed
             }
             advance(.install, ["--prefix", newPrefix ?? ""])

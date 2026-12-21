@@ -91,12 +91,27 @@ fs::path workbench(const fs::path &root) {
     const auto drive = root / "prefix/drive_c";
     if (!fs::is_directory(drive) || fs::is_symlink(fs::symlink_status(root / "prefix")) || fs::canonical(drive) != drive)
         return {};
-    for (auto directory : {"Program Files/ANSYS Inc/ANSYS Student", "Program Files/ANSYS Student",
-                           "Program Files/ANSYS Inc", "ANSYS Student"}) {
-        const auto exe = drive / directory / "v271/Framework/bin/Win64/RunWB2.exe";
-        if (fs::is_regular_file(exe) && inside(fs::canonical(exe), drive)) return exe;
+    // "Program Files/ANSYS Inc/<edition>/v<NNN>/Framework/bin/Win64/RunWB2.exe", the edition folder being
+    // "ANSYS Student", "v271" itself (no edition folder) or another name; the highest version wins.
+    fs::path best;
+    std::string bestName;
+    std::vector<fs::path> parents = {drive / "Program Files/ANSYS Inc", drive / "Program Files/ANSYS Student", drive / "ANSYS Student",
+                                     drive / "ANSYS Inc"};
+    std::error_code error;
+    for (const auto &entry : fs::directory_iterator(drive / "Program Files/ANSYS Inc", error))
+        if (entry.is_directory() && !fs::is_symlink(entry.symlink_status())) parents.push_back(entry.path());
+    for (const auto &parent : parents) {
+        for (const auto &entry : fs::directory_iterator(parent, error)) {
+            const auto name = entry.path().filename().string();
+            if (!entry.is_directory() || name.size() < 2 || name[0] != 'v' || !std::isdigit(static_cast<unsigned char>(name[1]))) continue;
+            const auto exe = entry.path() / "Framework/bin/Win64/RunWB2.exe";
+            if (fs::is_regular_file(exe) && inside(fs::canonical(exe), drive) && (bestName.empty() || name > bestName)) {
+                best = exe;
+                bestName = name;
+            }
+        }
     }
-    return {};
+    return best;
 }
 
 static fs::path mediaDrive(const fs::path &drives, const fs::path &media) {
@@ -114,27 +129,44 @@ static fs::path mediaDrive(const fs::path &drives, const fs::path &media) {
     throw std::runtime_error("No free drive letter for ANSYS installation media.");
 }
 
+static std::string lowered(std::string text) {
+    for (char &c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+// A file of `directory` whose name ends with `suffix`, compared without case ("WINX64.7z" is also "winx64.7z").
+static bool hasFile(const fs::path &directory, const std::string &suffix) {
+    std::error_code error;
+    for (const auto &entry : fs::directory_iterator(directory, error))
+        if (entry.is_regular_file() && lowered(entry.path().filename().string()).size() >= suffix.size() &&
+            lowered(entry.path().filename().string()).ends_with(suffix)) return true;
+    return false;
+}
+
 static void verifyMedia(const fs::path &media, bool probe, uintmax_t room, const fs::path &root) {
-    for (const char *name : {"setup.exe", "271-1.dvd", "instcore/relinfo.xml", "instcore/winx64.7z", "manifest/winx64/student.xml"}) {
+    for (const char *name : {"setup.exe", "instcore/relinfo.xml", "instcore/winx64.7z"}) {
         const auto file = media / name;
         if (!fs::is_regular_file(file) || !inside(fs::canonical(file), media))
-            throw std::runtime_error(std::string("Missing ANSYS Student 2027 R1 media file: ") + name);
+            throw std::runtime_error(std::string("Missing ANSYS media file: ") + name);
     }
+    if (!hasFile(media / "manifest/winx64", ".xml"))
+        throw std::runtime_error("Missing ANSYS media file: manifest/winx64/*.xml");
     if (inside(root, media) || inside(media, root / "prefix") || media == root)
         throw std::runtime_error("Select an installer directory outside the ANSYS Wine prefix.");
     if (probe) {
-        if (present(media / "student/WINX64.7z") || present(media / "solver/WINX64.7z"))
-            throw std::runtime_error("The installer preview requires the prepared setup-only directory.");
+        bool product = false;
+        std::error_code error;
+        for (const auto &entry : fs::directory_iterator(media, error))
+            if (entry.is_directory() && entry.path().filename() != "instcore" && entry.path().filename() != "manifest" &&
+                entry.path().filename() != "util" && hasFile(entry.path(), "winx64.7z")) product = true;
+        if (product) throw std::runtime_error("The installer preview requires the prepared setup-only directory.");
         return;
     }
-    for (const char *name : {"student/WINX64.7z", "corewb/WINX64.7z", "solver/WINX64.7z",
-                             "prereq/vcredist.x86.exe", "prereq/vcredist.x64.exe",
-                             "prereq/dotnet-hosting-10.0.12-win.exe", "prereq/windowsdesktop-runtime-10.0.12-win-x64.exe",
-                             "prereq/ndp472-kb4054530-x86-x64-allos-enu.exe"}) {
-        const auto file = media / name;
-        if (!fs::is_regular_file(file) || !inside(fs::canonical(file), media))
-            throw std::runtime_error("Select the fully extracted ANSYS Student distribution.");
-    }
+    bool product = false;
+    std::error_code error;
+    for (const auto &entry : fs::directory_iterator(media, error))
+        if (entry.is_directory() && entry.path().filename() != "instcore" && hasFile(entry.path(), "winx64.7z")) product = true;
+    if (!product) throw std::runtime_error("Select the fully extracted ANSYS distribution.");
     constexpr uintmax_t required = 60'000'000'000;
     if (room < required || fs::space(root).available < required)
         throw std::runtime_error("Full installation needs 60 GB for components and temporary files. This lab has less available within its storage limit.");

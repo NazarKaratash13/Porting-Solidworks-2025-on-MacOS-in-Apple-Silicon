@@ -14,11 +14,13 @@ class AnsysStudentMediaTests(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.zip = self.folder / "Student.zip"
 
-    def write(self, extras=(), omitted=()):
+    KIT = ("manifest/winx64/student.xml", "student/winx64.7z")
+
+    def write(self, extras=(), omitted=(), kit=KIT):
         with zipfile.ZipFile(self.zip, "w") as archive:
             for name in sorted(ansys.REQUIRED.difference(omitted)):
                 archive.writestr(name, b"fixture")
-            for name in extras:
+            for name in (*kit, *extras):
                 archive.writestr(name, b"fixture")
 
     def test_setup_preview_leaves_out_payloads_and_prerequisite_installers(self):
@@ -39,10 +41,29 @@ class AnsysStudentMediaTests(unittest.TestCase):
                 with zipfile.ZipFile(self.zip) as archive, self.assertRaises(ValueError):
                     ansys.entries(archive)
 
-    def test_archive_missing_prerequisite_is_rejected(self):
-        self.write(omitted={"prereq/vcredist.x86.exe"})
-        with zipfile.ZipFile(self.zip) as archive, self.assertRaisesRegex(ValueError, "vcredist.x86.exe"):
-            ansys.entries(archive)
+    def test_any_edition_of_ansys_is_accepted(self):
+        self.write(kit=("manifest/winx64/academic_research.xml", "mechanical/WINX64.7z", "fluent/WINX64.7z"))
+        with zipfile.ZipFile(self.zip) as archive:
+            self.assertGreater(len(ansys.entries(archive)), 3)
+
+    def test_incomplete_archive_is_rejected(self):
+        for omitted, kit, message in (
+            ({"setup.exe"}, self.KIT, "setup.exe"),
+            ({"instcore/winx64.7z"}, self.KIT, "instcore"),
+            (set(), ("student/winx64.7z",), "manifest"),
+            (set(), ("manifest/winx64/student.xml",), "product archives"),
+        ):
+            with self.subTest(message=message):
+                self.write(omitted=omitted, kit=kit)
+                with zipfile.ZipFile(self.zip) as archive, self.assertRaisesRegex(ValueError, message):
+                    ansys.entries(archive)
+
+    def test_locale_reaches_the_guest_and_is_checked(self):
+        self.assertIsNone(ansys.locale_environment(None))
+        environment = ansys.locale_environment("ru_RU")
+        self.assertEqual((environment["LANG"], environment["LC_ALL"]), ("ru_RU.UTF-8", "ru_RU.UTF-8"))
+        with self.assertRaises(ValueError):
+            ansys.locale_environment("ru; rm -rf")
 
     def test_full_install_rechecks_budget_before_extracting_or_running(self):
         self.write()

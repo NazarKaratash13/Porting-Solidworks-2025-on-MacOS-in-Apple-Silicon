@@ -160,7 +160,7 @@
  "programs.install": "설치…",
  "programs.menu.install": "프로그램 설치…",
  "programs.menu.manage": "설치 관리…",
- "programs.menu.install_ansys": "ANSYS Student 설치…",
+ "programs.menu.install_ansys": "ANSYS 설치…",
  "programs.add_version": "{product}의 다른 버전 설치…",
  "programs.remove_custom": "목록에서 제거",
  "programs.custom_caption": "Windows 프로그램",
@@ -231,7 +231,9 @@
  "settings.keep_launcher": "런처를 삭제하지 마세요. 프로그램과 Port 레이어의 업데이트는 런처를 통해 제공됩니다.",
 
  "setting.language": "{product} 언어",
+ "setting.language.detail": "{product}의 인터페이스 언어입니다. ANSYS에서는 프로그램이 시작되는 언어이며, 모든 언어가 번역되어 있지는 않습니다.",
  "setting.language.auto": "설치된 대로",
+ "setting.language.system": "시스템 언어",
  "setting.units": "새 문서의 단위",
  "setting.units.template": "템플릿에서",
  "setting.units.mmgs": "MMGS (mm, g, s)",
@@ -299,7 +301,7 @@
  "update.disabled": "이 빌드에는 업데이트가 설정되어 있지 않습니다",
 
  "whatsnew.title": "{version}의 새로운 기능",
- "whatsnew.items": "여러 프로그램을 위한 새 런처: 지금은 SOLIDWORKS, ANSYS Student는 베타.\n검색, 필터, 썸네일, 큰 미리보기(스페이스)를 갖춘 최근 파일.\n‘열기’ 옆 화살표로 설치된 어떤 버전에서든 문서를 열 수 있습니다.\n모든 단계와 문제가 생겼을 때의 도움말을 보여 주는 실행 로그.\n복사 전에 패키지와 디스크 공간을 확인하는 설치 프로그램.\n런처는 14개 언어를 지원합니다. 시스템을 따르거나 직접 선택하세요.\n0.7의 설정, 최근 파일, 활동은 그대로 옮겨졌습니다.",
+ "whatsnew.items": "여러 프로그램을 위한 새 런처: 지금은 SOLIDWORKS, ANSYS는 베타.\n검색, 필터, 썸네일, 큰 미리보기(스페이스)를 갖춘 최근 파일.\n‘열기’ 옆 화살표로 설치된 어떤 버전에서든 문서를 열 수 있습니다.\n모든 단계와 문제가 생겼을 때의 도움말을 보여 주는 실행 로그.\n복사 전에 패키지와 디스크 공간을 확인하는 설치 프로그램.\n런처는 14개 언어를 지원합니다. 시스템을 따르거나 직접 선택하세요.\n0.7의 설정, 최근 파일, 활동은 그대로 옮겨졌습니다.",
  "whatsnew.all_releases": "모든 릴리스",
  "whatsnew.sample_notes": "종료 시 멈춤 현상과 대화상자의 체크상자 문제를 수정했습니다.",
 
@@ -317,7 +319,7 @@
 
  "beta.title": "{product} 베타 정보",
  "beta.message": "{product}은(는) Port에서 베타로 작동합니다. 설치와 실행은 되지만 일부 기능은 아직 작동하지 않을 수 있습니다. 설정 → 지원에서 보내는 보고서가 완성에 도움이 됩니다.",
- "product.ansys-student.beta_info": "ANSYS Student는 Port에서 베타로 작동합니다. Workbench와 Mechanical은 실행되지만, 많은 코어를 사용하는 솔버는 느릴 수 있습니다. 프로젝트는 다른 문서처럼 W: 드라이브에 저장됩니다.",
+ "product.ansys-student.beta_info": "ANSYS는 Port에서 베타로 작동합니다. Workbench와 Mechanical은 실행되지만, 많은 코어를 사용하는 솔버는 느릴 수 있습니다. 프로젝트는 다른 문서처럼 W: 드라이브에 저장됩니다.",
 
  "welcome.title": "런처 {version}에 오신 것을 환영합니다",
  "welcome.subtitle": "이전 버전의 모든 것이 그대로 있습니다.",

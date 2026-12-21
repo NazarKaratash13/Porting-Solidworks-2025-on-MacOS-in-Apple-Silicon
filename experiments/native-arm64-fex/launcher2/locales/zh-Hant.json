@@ -160,7 +160,7 @@
  "programs.install": "安裝…",
  "programs.menu.install": "安裝程式…",
  "programs.menu.manage": "管理安裝…",
- "programs.menu.install_ansys": "安裝 ANSYS Student…",
+ "programs.menu.install_ansys": "安裝 ANSYS…",
  "programs.add_version": "安裝 {product} 的另一個版本…",
  "programs.remove_custom": "從清單中移除",
  "programs.custom_caption": "Windows 程式",
@@ -231,7 +231,9 @@
  "settings.keep_launcher": "請勿刪除啟動器：程式與 Port 層的更新都透過它提供。",
 
  "setting.language": "{product} 語言",
+ "setting.language.detail": "{product} 的介面語言。對 ANSYS 而言是程式啟動時使用的語言；並非所有語言都有翻譯。",
  "setting.language.auto": "與安裝時相同",
+ "setting.language.system": "系統語言",
  "setting.units": "新文件的單位",
  "setting.units.template": "來自範本",
  "setting.units.mmgs": "MMGS（公釐、公克、秒）",
@@ -299,7 +301,7 @@
  "update.disabled": "此版本未設定更新",
 
  "whatsnew.title": "{version} 新功能",
- "whatsnew.items": "全新的啟動器，支援多個程式：目前為 SOLIDWORKS，ANSYS Student 為 Beta 版。\n最近使用的檔案支援搜尋、篩選、縮圖與大型預覽（空白鍵）。\n透過「打開」旁的箭頭，可在任一已安裝的版本中打開文件。\n啟動記錄會顯示每個步驟，並在出錯時提供建議。\n安裝程式會在拷貝前檢查安裝套件與磁碟空間。\n啟動器支援 14 種語言，可跟隨系統或自行選擇。\n0.7 中的設定、最近使用的檔案與活動已原樣保留。",
+ "whatsnew.items": "全新的啟動器，支援多個程式：目前為 SOLIDWORKS，ANSYS 為 Beta 版。\n最近使用的檔案支援搜尋、篩選、縮圖與大型預覽（空白鍵）。\n透過「打開」旁的箭頭，可在任一已安裝的版本中打開文件。\n啟動記錄會顯示每個步驟，並在出錯時提供建議。\n安裝程式會在拷貝前檢查安裝套件與磁碟空間。\n啟動器支援 14 種語言，可跟隨系統或自行選擇。\n0.7 中的設定、最近使用的檔案與活動已原樣保留。",
  "whatsnew.all_releases": "所有版本",
  "whatsnew.sample_notes": "修正了結束時停止回應以及對話框中核取方塊的問題。",
 
@@ -317,7 +319,7 @@
 
  "beta.title": "關於 {product} Beta 版",
  "beta.message": "{product} 在 Port 中以 Beta 版執行：可以安裝與啟動，但部分功能可能尚無法使用。從「設定」→「支援」傳送的報告有助於完善它。",
- "product.ansys-student.beta_info": "ANSYS Student 在 Port 中以 Beta 版執行。Workbench 與 Mechanical 可以啟動；使用大量處理器核心的求解器可能較慢。專案與其他文件一樣存放在 W: 磁碟機上。",
+ "product.ansys-student.beta_info": "ANSYS 在 Port 中以 Beta 版執行。Workbench 與 Mechanical 可以啟動；使用大量處理器核心的求解器可能較慢。專案與其他文件一樣存放在 W: 磁碟機上。",
 
  "welcome.title": "歡迎使用啟動器 {version}",
  "welcome.subtitle": "上一版的所有內容都還在。",

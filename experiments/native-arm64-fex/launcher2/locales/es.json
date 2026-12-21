@@ -160,7 +160,7 @@
  "programs.install": "Instalar…",
  "programs.menu.install": "Instalar un programa…",
  "programs.menu.manage": "Gestionar instalaciones…",
- "programs.menu.install_ansys": "Instalar ANSYS Student…",
+ "programs.menu.install_ansys": "Instalar ANSYS…",
  "programs.add_version": "Instalar otra versión de {product}…",
  "programs.remove_custom": "Quitar de la lista",
  "programs.custom_caption": "Programa de Windows",
@@ -231,7 +231,9 @@
  "settings.keep_launcher": "No elimines el lanzador: a través de él llegan las actualizaciones de los programas y de la capa del port.",
 
  "setting.language": "Idioma de {product}",
+ "setting.language.detail": "Idioma de la interfaz de {product}. En ANSYS es el idioma con el que arranca el programa; no todos los idiomas están traducidos.",
  "setting.language.auto": "Como se instaló",
+ "setting.language.system": "Idioma del sistema",
  "setting.units": "Unidades de los documentos nuevos",
  "setting.units.template": "De la plantilla",
  "setting.units.mmgs": "MMGS (mm, g, s)",
@@ -299,7 +301,7 @@
  "update.disabled": "Las actualizaciones no están configuradas en esta versión",
 
  "whatsnew.title": "Novedades de {version}",
- "whatsnew.items": "Un lanzador nuevo, listo para varios programas: SOLIDWORKS ahora y ANSYS Student en beta.\nArchivos recientes con búsqueda, filtros, miniaturas y vista previa grande (Espacio).\nAbre un documento en cualquier versión instalada con la flecha junto a Abrir.\nUn registro de inicio con cada paso y consejos cuando algo sale mal.\nUn instalador que revisa el paquete y el espacio en disco antes de copiar nada.\nEl lanzador habla 14 idiomas, como el sistema o según tu elección.\nLos ajustes, archivos recientes y la actividad de la 0.7 se conservaron tal cual.",
+ "whatsnew.items": "Un lanzador nuevo, listo para varios programas: SOLIDWORKS ahora y ANSYS en beta.\nArchivos recientes con búsqueda, filtros, miniaturas y vista previa grande (Espacio).\nAbre un documento en cualquier versión instalada con la flecha junto a Abrir.\nUn registro de inicio con cada paso y consejos cuando algo sale mal.\nUn instalador que revisa el paquete y el espacio en disco antes de copiar nada.\nEl lanzador habla 14 idiomas, como el sistema o según tu elección.\nLos ajustes, archivos recientes y la actividad de la 0.7 se conservaron tal cual.",
  "whatsnew.all_releases": "Todas las versiones",
  "whatsnew.sample_notes": "Se corrigieron el bloqueo al salir y las casillas de los diálogos.",
 
@@ -317,7 +319,7 @@
 
  "beta.title": "Acerca de la beta de {product}",
  "beta.message": "{product} funciona en el port como beta: se instala y se inicia, pero algunas funciones aún pueden no funcionar. Los informes desde Ajustes → Soporte ayudan a terminarla.",
- "product.ansys-student.beta_info": "ANSYS Student funciona en el port como beta. Workbench y Mechanical se inician; los solvers que usan muchos núcleos pueden ir lentos. Los proyectos se guardan en la unidad W:, como los demás documentos.",
+ "product.ansys-student.beta_info": "ANSYS funciona en el port como beta. Workbench y Mechanical se inician; los solvers que usan muchos núcleos pueden ir lentos. Los proyectos se guardan en la unidad W:, como los demás documentos.",
 
  "welcome.title": "Bienvenido al lanzador {version}",
  "welcome.subtitle": "Todo lo de la versión anterior está en su sitio.",

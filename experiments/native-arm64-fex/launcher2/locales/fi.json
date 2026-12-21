@@ -160,7 +160,7 @@
  "programs.install": "Asenna…",
  "programs.menu.install": "Asenna ohjelma…",
  "programs.menu.manage": "Hallitse asennuksia…",
- "programs.menu.install_ansys": "Asenna ANSYS Student…",
+ "programs.menu.install_ansys": "Asenna ANSYS…",
  "programs.add_version": "Asenna toinen {product}-versio…",
  "programs.remove_custom": "Poista luettelosta",
  "programs.custom_caption": "Windows-ohjelma",
@@ -231,7 +231,9 @@
  "settings.keep_launcher": "Älä poista käynnistintä: ohjelmien ja porttikerroksen päivitykset tulevat sen kautta.",
 
  "setting.language": "Ohjelman {product} kieli",
+ "setting.language.detail": "{product}-ohjelman käyttöliittymän kieli. ANSYS:ssä se on kieli, jolla ohjelma käynnistyy; kaikilla kielillä ei ole käännöstä.",
  "setting.language.auto": "Kuten asennettu",
+ "setting.language.system": "Järjestelmän kieli",
  "setting.units": "Uusien dokumenttien yksiköt",
  "setting.units.template": "Mallipohjasta",
  "setting.units.mmgs": "MMGS (mm, g, s)",
@@ -299,7 +301,7 @@
  "update.disabled": "Päivityksiä ei ole määritetty tässä versiossa",
 
  "whatsnew.title": "Uutta versiossa {version}",
- "whatsnew.items": "Uusi käynnistin, valmis usealle ohjelmalle: nyt SOLIDWORKS, ANSYS Student betana.\nViimeisimmät tiedostot haulla, suodattimilla, pienoiskuvilla ja suurella esikatselulla (välilyönti).\nAvaa dokumentti missä tahansa asennetussa versiossa Avaa-painikkeen vieressä olevalla nuolella.\nKäynnistysloki, jossa on jokainen vaihe ja vinkit, kun jokin menee pieleen.\nAsennusohjelma tarkistaa paketin ja levytilan ennen kuin mitään kopioidaan.\nKäynnistin puhuu 14 kieltä – järjestelmän mukaan tai oman valintasi.\nVersion 0.7 asetukset, viimeisimmät tiedostot ja aktiivisuus siirrettiin sellaisenaan.",
+ "whatsnew.items": "Uusi käynnistin, valmis usealle ohjelmalle: nyt SOLIDWORKS, ANSYS betana.\nViimeisimmät tiedostot haulla, suodattimilla, pienoiskuvilla ja suurella esikatselulla (välilyönti).\nAvaa dokumentti missä tahansa asennetussa versiossa Avaa-painikkeen vieressä olevalla nuolella.\nKäynnistysloki, jossa on jokainen vaihe ja vinkit, kun jokin menee pieleen.\nAsennusohjelma tarkistaa paketin ja levytilan ennen kuin mitään kopioidaan.\nKäynnistin puhuu 14 kieltä – järjestelmän mukaan tai oman valintasi.\nVersion 0.7 asetukset, viimeisimmät tiedostot ja aktiivisuus siirrettiin sellaisenaan.",
  "whatsnew.all_releases": "Kaikki julkaisut",
  "whatsnew.sample_notes": "Korjattu jumiutuminen lopetettaessa ja valintaruudut valintaikkunoissa.",
 
@@ -317,7 +319,7 @@
 
  "beta.title": "Tietoja ohjelman {product} betasta",
  "beta.message": "{product} toimii portissa betana: se asentuu ja käynnistyy, mutta osa toiminnoista ei ehkä vielä toimi. Raportit kohdasta Asetukset → Tuki auttavat viimeistelemään sen.",
- "product.ansys-student.beta_info": "ANSYS Student toimii portissa betana. Workbench ja Mechanical käynnistyvät; paljon suoritinytimiä käyttävät ratkaisijat voivat olla hitaita. Projektit ovat asemalla W: kuten muutkin dokumentit.",
+ "product.ansys-student.beta_info": "ANSYS toimii portissa betana. Workbench ja Mechanical käynnistyvät; paljon suoritinytimiä käyttävät ratkaisijat voivat olla hitaita. Projektit ovat asemalla W: kuten muutkin dokumentit.",
 
  "welcome.title": "Tervetuloa käynnistimeen {version}",
  "welcome.subtitle": "Kaikki edellisestä versiosta on tallella.",
