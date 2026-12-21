@@ -334,8 +334,7 @@ struct KitStep: View {
         .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
             guard let provider = providers.first else { return false }
             Task { @MainActor in
-                if let data = try? await provider.loadItem(forTypeIdentifier: "public.file-url") as? Data,
-                   let url = URL(dataRepresentation: data, relativeTo: nil) {
+                if let url = await provider.droppedFileURL() {
                     model.installer.choose(url)
                 }
             }

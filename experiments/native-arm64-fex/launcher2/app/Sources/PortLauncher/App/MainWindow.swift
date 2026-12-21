@@ -34,8 +34,7 @@ struct MainWindow: View {
             Task { @MainActor in
                 var urls: [URL] = []
                 for p in providers {
-                    if let url = try? await p.loadItem(forTypeIdentifier: "public.file-url") as? Data,
-                       let u = URL(dataRepresentation: url, relativeTo: nil) { urls.append(u) }
+                    if let url = await p.droppedFileURL() { urls.append(url) }
                 }
                 model.open(urls: urls)
             }
