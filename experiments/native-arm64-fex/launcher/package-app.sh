@@ -31,8 +31,19 @@ if [[ -n "$profile" ]]; then
     ditto -c -k --keepParent "$stage/payload/SOLIDWORKS 2025.app" "$stage/$stem.zip"
     unzip -tq "$stage/$stem.zip"
 fi
-hdiutil create -quiet -fs APFS -format UDZO -volname "SOLIDWORKS 2025" \
-    -srcfolder "$stage/payload" "$stage/$stem.dmg"
+# hdiutil create has failed with no message on GitHub's macos-15 runners right after the ZIP, and passed on
+# a rerun of the same commit (runs 50629007690 and 50712675250). Try three times, keep its error, and stop if
+# the last try fails.
+for attempt in 1 2 3; do
+    rm -f "$stage/$stem.dmg"
+    if hdiutil create -quiet -fs APFS -format UDZO -volname "SOLIDWORKS 2025" \
+        -srcfolder "$stage/payload" "$stage/$stem.dmg" 2> "$stage/hdiutil.err"; then
+        break
+    fi
+    printf 'hdiutil create failed (attempt %s): %s\n' "$attempt" "$(cat "$stage/hdiutil.err")" >&2
+    [[ "$attempt" -lt 3 ]] || exit 1
+    sleep 10
+done
 hdiutil verify -quiet "$stage/$stem.dmg"
 if [[ -n "$profile" ]]; then
     xcrun notarytool submit "$stage/$stem.dmg" --keychain-profile "$profile" --wait
