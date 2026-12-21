@@ -1,0 +1,50 @@
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -24,6 +24,8 @@
+ #endif
+ 
+ #define OEMRESOURCE
++#include <stdlib.h>
++#include <string.h>
+ #include "ntgdi_private.h"
+ #include "ntuser_private.h"
+ #include "wine/server.h"
+@@ -4524,6 +4526,27 @@
+ track_menu:
+     track_menu( menu, flags, 0, 0, hwnd, NULL );
+     exit_tracking( hwnd, FALSE );
++}
++
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_SW_COMPAT=1.
++ * Windows keeps one menu loop per thread: TrackPopupMenu called while a menu of
++ * the same thread is tracking fails with ERROR_POPUP_ALREADY_ACTIVE.  Wine only
++ * refuses the same menu again, so every right click or drag that reached the
++ * CommandManager while its context menu was open started one more nested menu
++ * with a menu of its own.  On the Mac each of them is a window, left on screen
++ * until the last loop ends: a stack of menu frames, the "ghost strip" beside the
++ * menu.  Only this thread's tracking menu is checked. */
++static BOOL sw_compat_menu_active(void)
++{
++    static int enabled = -1;
++
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_SW_COMPAT" );
++        enabled = value && !strcmp( value, "1" );
++    }
++    return enabled && top_popup && is_window( top_popup ) &&
++           get_window_thread( top_popup, NULL ) == GetCurrentThreadId();
+ }
+ 
+ /**********************************************************************
+@@ -4545,8 +4568,9 @@
+         return FALSE;
+     }
+ 
+-    if (is_window(menu->hWnd))
++    if (is_window(menu->hWnd) || sw_compat_menu_active())
+     {
++        TRACE( "a menu is already active (%p)\n", top_popup );
+         RtlSetLastWin32Error( ERROR_POPUP_ALREADY_ACTIVE );
+         return FALSE;
+     }
