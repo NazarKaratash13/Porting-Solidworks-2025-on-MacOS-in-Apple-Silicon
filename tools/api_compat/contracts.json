@@ -1,0 +1,76 @@
+{
+  "glu32.dll!gluNewNurbsRenderer": {
+    "summary": "Creates a NURBS renderer consumed by subsequent curve and surface calls.",
+    "source": "https://learn.microsoft.com/en-us/windows/win32/opengl/glunewnurbsrenderer",
+    "severity": 5,
+    "test": "compile and run experiments/native-arm64-fex/tests/glu_nurbs_test.c against the selected GLU",
+    "limits": "OpenGL context and allocations matter for a runtime comparison."
+  },
+  "glu32.dll!gluNurbsCurve": {
+    "summary": "Uses a renderer and produces the specified curve between gluBeginCurve and gluEndCurve.",
+    "source": "https://learn.microsoft.com/en-us/windows/win32/opengl/glunurbscurve",
+    "severity": 5,
+    "test": "compare pixels with an independently sampled NURBS curve in glu_nurbs_test.c"
+  },
+  "user32.dll!UpdateLayeredWindow": {
+    "summary": "Updates content, composition and geometry for a layered window according to the requested flags.",
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-updatelayeredwindow",
+    "severity": 4,
+    "test": "sample alpha composition and verify the geometry, failure path and previous pixels when unchanged"
+  },
+  "user32.dll!GetDpiForWindow": {
+    "summary": "Returns DPI based on the window awareness context and returns zero for an invalid HWND.",
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow",
+    "severity": 4,
+    "test": "compare unaware, system-aware, per-monitor and invalid HWND cases at native and scaled DPI"
+  },
+  "user32.dll!GetWindowRect": {
+    "summary": "Writes screen-space bounds, virtualized for DPI, and returns false with extended error information on failure.",
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect",
+    "severity": 4,
+    "test": "check output rectangle in two awareness contexts and exercise a destroyed HWND"
+  },
+  "user32.dll!SetWindowPos": {
+    "summary": "Applies the requested position, size, Z-order and activation flags to the window.",
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos",
+    "severity": 4,
+    "test": "verify sibling and owned popup ordering, activation and the sequence of window-position messages"
+  },
+  "user32.dll!SetGestureConfig": {
+    "summary": "Applies the requested gesture configuration to a window.",
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setgestureconfig",
+    "severity": 3,
+    "test": "set distinct pan and zoom flags, query them on two windows and exercise invalid arguments"
+  },
+  "user32.dll!GetGestureConfig": {
+    "summary": "Reads the gesture configuration and number of elements for the selected window.",
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getgestureconfig",
+    "severity": 3,
+    "test": "fill output with sentinels, compare returned flags after valid configuration and on invalid inputs"
+  },
+  "uxtheme.dll!BufferedPaintSetAlpha": {
+    "summary": "Sets alpha bytes within the requested rectangle in the supplied paint buffer.",
+    "severity": 4,
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/uxtheme/nf-uxtheme-bufferedpaintsetalpha",
+    "test": "verify the target alpha and untouched pixels outside the rectangle using the contract fixture",
+    "limits": "The documented effect is on the paint buffer. A visible SOLIDWORKS control failure must be reproduced separately."
+  },
+  "dwmapi.dll!DwmRegisterThumbnail": {
+    "summary": "Registers an output thumbnail handle linking two top-level windows with desktop composition available.",
+    "severity": 3,
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmregisterthumbnail",
+    "test": "verify a non-null handle and thumbnail size, then unregister; separately test invalid child HWNDs"
+  },
+  "comctl32.dll!#380": {
+    "summary": "Ordinal 380 corresponds to LoadIconMetric in version 6 common controls. Activation context determines the library.",
+    "severity": 4,
+    "source": "https://devblogs.microsoft.com/oldnewthing/20240816-00/?p=110136",
+    "test": "compare GetProcAddress in default and version 6 activation contexts; confirm actual CAD DLL loads separately"
+  },
+  "opengl32.dll!wglGetProcAddress": {
+    "summary": "Returns NULL when the calling thread has no current OpenGL context.",
+    "severity": 4,
+    "source": "https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-wglgetprocaddress",
+    "test": "check wglGetCurrentContext before and after the resolver and compare stock Wine and staged CADMetalGL"
+  }
+}

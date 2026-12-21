@@ -8,6 +8,7 @@ The desktop port and the ahead-of-time recompiler are separate projects in this 
 | Private desktop and preview app assembly | [tools/solidworks-macos](../tools/solidworks-macos) |
 | Wine window, COM and graphics compatibility | [docs/patches](patches) |
 | ScreenCaptureKit frame tracking and isolated CAD automation | [tools/solidworks-bench](../tools/solidworks-bench) |
+| Windows API compatibility evidence and contract probes | [Windows API Compatibility Analyzer](WINDOWS_API_COMPAT_RU.md) |
 | x86-64 PE analysis, LLVM IR lifting and ARM64 linking | [recompiler](../recompiler) |
 
 The desktop port runs licensed SOLIDWORKS Windows binaries. Wine implements Windows APIs and Rosetta translates the x86-64 host runtime. WineMetalGL optionally sends OpenGL work to Metal. Winemac owns the window and clips the viewport against surrounding Win32 UI. The recompiler follows a different route that lifts selected PE programs ahead of time and has an independent validation corpus. [Recompiler startup guide](../recompiler/START.md).
