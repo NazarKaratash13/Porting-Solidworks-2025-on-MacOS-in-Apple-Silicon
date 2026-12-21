@@ -2,7 +2,7 @@
 
 Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed, with RealView, Simulation and real Finder integration. The ARM64 build runs through FEX and Wine, and it draws through CADMetalGL, an OpenGL driver for Metal tuned for CAD.
 
-**[Download v0.7.5](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.5)** · [Release notes](docs/RELEASE-v0.7.5.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [Русская версия](README.ru.md)
+**[Download v0.7.5](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.5)** · [Release notes](docs/RELEASE-v0.7.5.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [Русская версия](README.ru.md)
 
 ![MyCNC with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
@@ -59,7 +59,7 @@ Double-clicking a file opens it in SOLIDWORKS, or in the copy that's already run
 
 ## Get started
 
-1. Download the DMG from [v0.8.0](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.8.0) on an Apple Silicon Mac with macOS 14 or later. Open the DMG, drag the launcher to Applications, then open it and choose **Install SOLIDWORKS**.
+1. Download the DMG from [v0.8.0](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/tag/v0.8.0) on an Apple Silicon Mac with macOS 14 or later. Open the DMG, drag the launcher to Applications, then open it and choose **Install SOLIDWORKS**.
 2. Get the complete licensed **SOLIDWORKS 2025 SP5** kit from [SOLIDWORKS downloads](https://www.solidworks.com/support/downloads). In Installation Manager on Windows, choose **Download and share all files**. Copy the full folder to the Mac or mount the ISO, then select the folder or its top-level setup.exe. [Official download guide](https://help.solidworks.com/2025/english/SolidWorks/install_guide/t_download_software_.htm?id=36.0.0.2)
 3. Choose **Download Wine**, or select an existing MetalSharp Wine app. Python is included.
 4. Choose **Open Installation Manager**. The launcher creates an isolated Wine prefix and prepares WebView2. Complete the vendor installation and activation with your license. The program appears in **Programs** when the launcher finds the installed executable.

@@ -233,7 +233,7 @@ SHA-256 `13806e77f5c97f11e337d788e0be2178f5e5d54f8dbe769c8cb4a8211473a466`.
 
 ## Первый запуск SOLIDWORKS 2025 SP5 в 0.7.5.29
 
-[В GitHub issue №5](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/issues/5)
+[В GitHub issue №5](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/issues/5)
 описаны два барьера первого запуска. Пользователь не мог открыть установщик с
 диска D:, а после ручного переноса в C: Installation Manager не смог создать
 контроллер WebView2. Ошибка регистрации swdocumentmgr.dll при ручном запуске

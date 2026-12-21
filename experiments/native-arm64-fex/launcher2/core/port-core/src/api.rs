@@ -83,6 +83,16 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             let list = legacy::programs(&roots, &settings::load(&roots)?);
             to(legacy::installed_languages(legacy::require(&list, &arg::<String>(args, "program")?)?))
         }
+        "programs.add_custom" => to(legacy::add_custom(
+            &state::roots()?,
+            &opt::<String>(args, "name").unwrap_or_default(),
+            &arg::<String>(args, "executable")?,
+            &arg::<String>(args, "prefix")?,
+        )?),
+        "programs.remove_custom" => {
+            legacy::remove_custom(&state::roots()?, &arg::<String>(args, "program")?)?;
+            to(true)
+        }
         "programs.record_launch" => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
             legacy::record_launch(&state::roots()?, &arg::<String>(args, "program")?, arg(args, "ok")?, opt(args, "code"), now)?;

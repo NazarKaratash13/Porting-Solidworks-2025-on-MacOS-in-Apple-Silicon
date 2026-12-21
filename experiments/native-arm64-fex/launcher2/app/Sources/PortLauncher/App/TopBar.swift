@@ -49,6 +49,8 @@ struct TopBar: View {
             }
             Button(t("programs.menu.install")) { model.openInstaller() }
                 .disabled(!model.engine.capabilities.installs && !model.env.isPreview)
+            Button(t("programs.menu.install_ansys")) { model.openInstaller(product: "ansys-student") }
+                .disabled(!model.engine.capabilities.installs && !model.env.isPreview)
             Button(t("programs.menu.manage")) { model.go(.programs) }
         } label: { label }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
@@ -66,13 +68,8 @@ struct TopBar: View {
 
     @ViewBuilder private var trailing: some View {
         HStack(spacing: Space.s) {
-            if model.page == .files {
-                Button { model.modal = .launchWithoutFile } label: {
-                    IconLabel(title: t("action.launch_without_file"), systemImage: "play")
-                        .font(.system(size: 13.5, weight: .medium))
-                }
-                .buttonStyle(.port(.plain, .small))
-                .help(t("action.launch_without_file") + " · " + Shortcut.launchWithoutFile.display)
+            if model.page == .files || model.page == .programs {
+                LaunchSplitButton()
             } else {
                 Button { model.go(.log) } label: {
                     IconLabel(title: t("page.log"), systemImage: "doc.text")
@@ -115,5 +112,60 @@ struct TabButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// "Launch without a file": the button starts the default program of the product in front, and the arrow
+/// beside it lists every program (SOLIDWORKS versions, ANSYS Student, Windows programs the user added) and
+/// "Other program…", which adds one more.
+struct LaunchSplitButton: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Localizer.self) private var t
+
+    private var target: Program? {
+        model.focusProduct.flatMap { model.defaultProgram(of: $0.id) } ?? model.programList.programs.first
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                if let target { model.launchWithoutFile(target) } else { model.modal = .launchWithoutFile }
+            } label: {
+                IconLabel(title: t("action.launch_without_file"), systemImage: "play.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .padding(.leading, Space.m + 2)
+                    .padding(.trailing, Space.m)
+                    .frame(height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(t("launch.split_help") + " · " + Shortcut.launchWithoutFile.display)
+            Rectangle().fill(.white.opacity(0.35)).frame(width: 1, height: 18)
+            Menu {
+                ForEach(model.programList.programs) { program in
+                    Button {
+                        model.launchWithoutFile(program)
+                    } label: {
+                        if program.isDefault {
+                            Label(model.title(of: program), systemImage: "checkmark")
+                        } else {
+                            Text(model.title(of: program))
+                        }
+                    }
+                    .disabled(program.status == "missing")
+                }
+                if !model.programList.programs.isEmpty { Divider() }
+                Button(t("launch.other")) { model.launchOtherProgram() }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 28, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .help(t("launch.split_help"))
+        }
+        .foregroundStyle(.white)
+        .background(Palette.accent, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
     }
 }

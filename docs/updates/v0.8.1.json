@@ -1,0 +1,16 @@
+{
+  "en": "Several SOLIDWORKS versions and ANSYS Student can be installed from the list of programs, the installer no longer gets stuck on “use an existing installation”, and Launch without a file has an arrow to choose any program, including other Windows programs.",
+  "ru": "Из списка программ можно установить несколько версий SOLIDWORKS и ANSYS Student, установщик больше не застревает на «подключить готовую установку», а у «Запуска без файла» есть стрелка для выбора любой программы, в том числе другой программы Windows.",
+  "uk": "Зі списку програм можна встановити кілька версій SOLIDWORKS і ANSYS Student, встановлювач більше не застрягає на «підключити готове встановлення», а «Запуск без файлу» має стрілку для вибору будь-якої програми, зокрема іншої програми Windows.",
+  "de": "Aus der Programmliste lassen sich mehrere SOLIDWORKS-Versionen und ANSYS Student installieren, der Installer bleibt nicht mehr bei „Vorhandene Installation verbinden“ hängen, und „Ohne Datei starten“ hat einen Pfeil zur Wahl jedes Programms, auch anderer Windows-Programme.",
+  "fr": "On peut installer plusieurs versions de SOLIDWORKS et ANSYS Student depuis la liste des programmes, l’installateur ne reste plus bloqué sur « connecter une installation existante », et « Lancer sans fichier » a une flèche pour choisir n’importe quel programme, y compris d’autres programmes Windows.",
+  "es": "Desde la lista de programas se pueden instalar varias versiones de SOLIDWORKS y ANSYS Student, el instalador ya no se queda en «conectar una instalación existente» y «Iniciar sin archivo» tiene una flecha para elegir cualquier programa, también otros programas de Windows.",
+  "it": "Dall’elenco dei programmi si possono installare più versioni di SOLIDWORKS e ANSYS Student, l’installatore non si blocca più su «collega un’installazione esistente» e «Avvia senza file» ha una freccia per scegliere qualsiasi programma, anche altri programmi Windows.",
+  "pt-BR": "Várias versões do SOLIDWORKS e o ANSYS Student podem ser instalados pela lista de programas, o instalador não fica mais preso em «conectar uma instalação existente» e «Iniciar sem arquivo» tem uma seta para escolher qualquer programa, inclusive outros programas do Windows.",
+  "pl": "Z listy programów można zainstalować kilka wersji SOLIDWORKS i ANSYS Student, instalator nie utyka już na „podłącz istniejącą instalację”, a „Uruchom bez pliku” ma strzałkę do wyboru dowolnego programu, także innych programów Windows.",
+  "fi": "Ohjelmaluettelosta voi asentaa useita SOLIDWORKS-versioita ja ANSYS Studentin, asennusohjelma ei enää jää jumiin kohtaan ”liitä olemassa oleva asennus”, ja ”Käynnistä ilman tiedostoa” -painikkeen nuolella voi valita minkä tahansa ohjelman, myös muita Windows-ohjelmia.",
+  "ja": "プログラム一覧から複数の SOLIDWORKS バージョンと ANSYS Student をインストールでき、インストーラーが「既存のインストールを接続」で動かなくなる問題を修正し、「ファイルなしで起動」の矢印から他の Windows プログラムを含む任意のプログラムを選べます。",
+  "ko": "프로그램 목록에서 여러 SOLIDWORKS 버전과 ANSYS Student를 설치할 수 있고, 설치 프로그램이 ‘기존 설치 연결’에서 멈추지 않으며, ‘파일 없이 실행’의 화살표로 다른 Windows 프로그램을 포함한 모든 프로그램을 고를 수 있습니다.",
+  "zh-Hans": "可在程序列表中安装多个 SOLIDWORKS 版本和 ANSYS Student，安装程序不再卡在“连接现有安装”，“无文件启动”新增箭头，可选择任意程序，包括其他 Windows 程序。",
+  "zh-Hant": "可在程式清單中安裝多個 SOLIDWORKS 版本與 ANSYS Student，安裝程式不再卡在「連接現有安裝」，「不開檔案直接啟動」新增箭頭，可選擇任何程式，包括其他 Windows 程式。"
+}

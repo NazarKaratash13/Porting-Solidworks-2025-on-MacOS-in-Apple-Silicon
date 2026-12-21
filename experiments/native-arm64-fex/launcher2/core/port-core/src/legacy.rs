@@ -32,7 +32,13 @@ pub struct Program {
     /// The id inside config.json ("main" or an entry of "programs").
     pub legacy_id: Option<String>,
     pub last_launch: Option<f64>,
+    /// What the user called it, for programs the catalog does not know ("other"); None for catalog products.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
+
+/// The product id of programs the user added by hand: any Windows program, run with the generic profile.
+pub const CUSTOM_PRODUCT: &str = "other";
 
 /// A catalog product without an installation, offered in Programs ("ANSYS Student · Not installed").
 #[derive(Debug, Clone, Serialize)]
@@ -145,16 +151,23 @@ pub fn programs(roots: &Roots, settings: &Settings) -> ProgramList {
             source: "legacy".into(),
             legacy_id: Some(legacy_id.clone()),
             last_launch: state.and_then(|s| s.last_success),
+            name: None,
             product: "solidworks".into(),
             id,
         });
     }
-    // Programs this launcher installed itself.
-    if let Ok(bytes) = std::fs::read(roots.data.join("programs.json")) {
-        if let Ok(own) = serde_json::from_slice::<Vec<Program>>(&bytes) {
-            let known: Vec<String> = list.iter().map(|p| p.id.clone()).collect();
-            list.extend(own.into_iter().filter(|p| !known.contains(&p.id)));
+    // ANSYS Student, installed by the launcher's own runner under the 0.7.x folder.
+    if let Some(program) = ansys_program(roots, &states) {
+        list.push(program);
+    }
+    // Programs the user added (`add_custom`) and the ones this launcher installed itself.
+    for mut own in read_own(roots) {
+        if list.iter().any(|p| p.id == own.id) {
+            continue;
         }
+        let exists = own.executable.as_ref().is_some_and(|e| Path::new(e).is_file());
+        own.status = status_of(exists, states.get(&own.id), false).into();
+        list.push(own);
     }
     // The default of each product: the user's choice, else 0.7.x's active program, else the first.
     let legacy_default = format!("solidworks.{active}");
@@ -329,6 +342,106 @@ pub fn previous_versions(roots: &Roots) -> Vec<String> {
     out
 }
 
+fn status_of(exists: bool, state: Option<&ProgramState>, used_before: bool) -> &'static str {
+    if !exists {
+        "missing"
+    } else if state.and_then(|s| s.last_success).is_some() || used_before {
+        "verified"
+    } else if state.and_then(|s| s.last_failure).is_some() {
+        "failed"
+    } else {
+        "never_launched"
+    }
+}
+
+/// Where ANSYS Student 2027 R1 puts Workbench inside the runner's prefix (AnsysNative `workbench()` looks in
+/// the same four folders).
+const ANSYS_FOLDERS: [&str; 4] =
+    ["Program Files/ANSYS Inc/ANSYS Student", "Program Files/ANSYS Student", "Program Files/ANSYS Inc", "ANSYS Student"];
+const ANSYS_WORKBENCH: &str = "v271/Framework/bin/Win64/RunWB2.exe";
+pub const ANSYS_PRODUCT: &str = "ansys-student";
+
+/// ANSYS Student, when the launcher's runner has installed it (`ansys-student-271/student/prefix`).
+fn ansys_program(roots: &Roots, states: &BTreeMap<String, ProgramState>) -> Option<Program> {
+    let prefix = roots.legacy.as_ref()?.join("ansys-student-271/student/prefix");
+    let drive = prefix.join("drive_c");
+    if prefix.is_symlink() || !drive.is_dir() {
+        return None;
+    }
+    let exe = ANSYS_FOLDERS.iter().map(|d| drive.join(d).join(ANSYS_WORKBENCH)).find(|e| e.is_file())?;
+    let id = format!("{ANSYS_PRODUCT}.main");
+    Some(Program {
+        status: status_of(true, states.get(&id), false).into(),
+        year: 2027,
+        edition: "R1".into(),
+        prefix: Some(prefix.to_string_lossy().to_string()),
+        executable: Some(exe.to_string_lossy().to_string()),
+        is_default: false,
+        source: "port".into(),
+        legacy_id: None,
+        last_launch: states.get(&id).and_then(|s| s.last_success),
+        name: None,
+        product: ANSYS_PRODUCT.into(),
+        id,
+    })
+}
+
+fn own_file(roots: &Roots) -> PathBuf {
+    roots.data.join("programs.json")
+}
+
+fn read_own(roots: &Roots) -> Vec<Program> {
+    std::fs::read(own_file(roots)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Adds a Windows program of the user's choice, to run with the generic profile in `prefix` (a prefix the
+/// launcher already has). Returns it; adding the same program again only renames it.
+pub fn add_custom(roots: &Roots, name: &str, executable: &str, prefix: &str) -> CoreResult<Program> {
+    let exe = Path::new(executable);
+    let is_exe = exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    if !is_exe || !exe.is_file() {
+        return Err(CoreError::new("not_a_program", executable.to_string()));
+    }
+    let root = Path::new(prefix);
+    if !root.join("system.reg").is_file() || !root.join("drive_c").is_dir() {
+        return Err(CoreError::new("not_a_prefix", prefix.to_string()));
+    }
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let name = if name.trim().is_empty() { stem } else { name.trim().to_string() };
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{prefix}\n{executable}").as_bytes());
+    let id = format!("{CUSTOM_PRODUCT}.{}", digest.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>());
+    let program = Program {
+        id: id.clone(),
+        product: CUSTOM_PRODUCT.into(),
+        year: 0,
+        edition: String::new(),
+        prefix: Some(prefix.to_string()),
+        executable: Some(executable.to_string()),
+        status: "never_launched".into(),
+        is_default: false,
+        source: "port".into(),
+        legacy_id: None,
+        last_launch: None,
+        name: Some(name),
+    };
+    let mut own = read_own(roots);
+    own.retain(|p| p.id != id);
+    own.push(program.clone());
+    crate::fsx::write_atomic_json(&own_file(roots), &own)?;
+    Ok(program)
+}
+
+/// Takes a program the user added off the list (the files stay where they are).
+pub fn remove_custom(roots: &Roots, id: &str) -> CoreResult<()> {
+    if !id.starts_with(&format!("{CUSTOM_PRODUCT}.")) {
+        return Err(CoreError::new("unknown_program", id.to_string()));
+    }
+    let mut own = read_own(roots);
+    own.retain(|p| p.id != id);
+    crate::fsx::write_atomic_json(&own_file(roots), &own)
+}
+
 pub fn require<'a>(list: &'a ProgramList, id: &str) -> CoreResult<&'a Program> {
     list.programs.iter().find(|p| p.id == id).ok_or_else(|| CoreError::new("unknown_program", id.to_string()))
 }
@@ -380,6 +493,60 @@ mod tests {
         assert_eq!(list.programs[0].edition, "SP5");
         assert_eq!(installed_languages(&list.programs[0]), ["english", "russian"]);
         assert!(list.available.iter().any(|a| a.product == "ansys-student"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn scratch(tag: &str) -> (PathBuf, Roots) {
+        let dir = std::env::temp_dir().join(format!("port-core-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(dir.join("legacy")).unwrap();
+        let roots = Roots { data: dir.join("data"), legacy: Some(dir.join("legacy")), logs: dir.join("logs"), preview: true, home: None };
+        (dir, roots)
+    }
+
+    #[test]
+    fn ansys_student_is_listed_once_its_workbench_is_installed() {
+        let (dir, roots) = scratch("ansys");
+        let settings = Settings::default();
+        assert!(programs(&roots, &settings).programs.iter().all(|p| p.product != ANSYS_PRODUCT));
+        assert!(programs(&roots, &settings).available.iter().any(|a| a.product == ANSYS_PRODUCT));
+        let bench = dir.join("legacy/ansys-student-271/student/prefix/drive_c/Program Files/ANSYS Inc/ANSYS Student").join(ANSYS_WORKBENCH);
+        std::fs::create_dir_all(bench.parent().unwrap()).unwrap();
+        std::fs::write(&bench, b"MZ").unwrap();
+        let list = programs(&roots, &settings);
+        let ansys = list.programs.iter().find(|p| p.product == ANSYS_PRODUCT).expect("ANSYS listed");
+        assert_eq!((ansys.id.as_str(), ansys.year, ansys.status.as_str()), ("ansys-student.main", 2027, "never_launched"));
+        assert!(ansys.is_default, "the only program of a product is its default");
+        assert!(list.available.iter().all(|a| a.product != ANSYS_PRODUCT));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn custom_programs_are_added_listed_and_removed() {
+        let (dir, roots) = scratch("custom");
+        let prefix = dir.join("prefix");
+        std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+        std::fs::write(prefix.join("system.reg"), b"WINE REGISTRY").unwrap();
+        let exe = dir.join("Game.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let (exe_s, prefix_s) = (exe.to_string_lossy().to_string(), prefix.to_string_lossy().to_string());
+
+        assert_eq!(add_custom(&roots, "", "/nope.exe", &prefix_s).unwrap_err().code, "not_a_program");
+        assert_eq!(add_custom(&roots, "", &exe_s, &dir.to_string_lossy()).unwrap_err().code, "not_a_prefix");
+        let added = add_custom(&roots, " ", &exe_s, &prefix_s).unwrap();
+        assert_eq!(added.name.as_deref(), Some("Game"));
+        assert!(added.id.starts_with("other."));
+        // The same program again renames it and does not duplicate it.
+        let again = add_custom(&roots, "My game", &exe_s, &prefix_s).unwrap();
+        assert_eq!(again.id, added.id);
+        let list = programs(&roots, &Settings::default());
+        let mine: Vec<_> = list.programs.iter().filter(|p| p.product == CUSTOM_PRODUCT).collect();
+        assert_eq!((mine.len(), mine[0].name.as_deref(), mine[0].status.as_str()), (1, Some("My game"), "never_launched"));
+        std::fs::remove_file(&exe).unwrap();
+        assert_eq!(programs(&roots, &Settings::default()).programs.iter().find(|p| p.id == added.id).unwrap().status, "missing");
+        assert_eq!(remove_custom(&roots, "solidworks.main").unwrap_err().code, "unknown_program");
+        remove_custom(&roots, &added.id).unwrap();
+        assert!(programs(&roots, &Settings::default()).programs.iter().all(|p| p.product != CUSTOM_PRODUCT));
         std::fs::remove_dir_all(dir).ok();
     }
 }

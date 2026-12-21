@@ -20,6 +20,10 @@ pub struct Product {
     pub accent: String,
     #[serde(default)]
     pub beta: bool,
+    /// The set of Wine/graphics fixes the product runs with: "solidworks", "ansys" or "generic"
+    /// (docs/PROFILES.md). Products the catalog does not list use "generic".
+    #[serde(default)]
+    pub profile: String,
     pub documents: Vec<DocumentType>,
     pub filters: Vec<String>,
     pub kit: KitRules,
@@ -104,6 +108,7 @@ mod tests {
             for f in &p.filters {
                 assert!(p.documents.iter().any(|d| &d.kind == f), "{}: filter {f} has no documents", p.id);
             }
+            assert!(matches!(p.profile.as_str(), "solidworks" | "ansys" | "generic"), "{}: profile {:?}", p.id, p.profile);
             for s in &p.settings {
                 assert!(matches!(s.kind.as_str(), "choice" | "toggle"), "{}: setting {}", p.id, s.id);
             }

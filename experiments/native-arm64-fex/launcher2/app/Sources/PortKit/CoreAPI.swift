@@ -58,6 +58,15 @@ public enum CoreAPI {
 
     public static func programs() throws -> ProgramList { try Core.call("programs.list") }
 
+    /// Adds a Windows program of the user's (run with the generic profile in `prefix`) and returns it.
+    public static func addCustomProgram(name: String, executable: String, prefix: String) throws -> Program {
+        try Core.call("programs.add_custom", ["name": name, "executable": executable, "prefix": prefix])
+    }
+
+    public static func removeCustomProgram(_ program: String) throws {
+        let _: Bool = try Core.call("programs.remove_custom", ["program": program])
+    }
+
     public static func installedLanguages(program: String) -> [String] {
         (try? Core.call("programs.languages", ["program": program], as: [String].self)) ?? []
     }

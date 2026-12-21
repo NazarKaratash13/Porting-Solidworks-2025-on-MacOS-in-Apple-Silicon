@@ -94,7 +94,7 @@ cat > "$PLIST" <<EOF
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticTermination</key><false/>
   <key>PortPreview</key><$PREVIEW/>
-  <key>PortRepository</key><string>NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon</string>
+  <key>PortRepository</key><string>NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon</string>
   <key>PortUpdateProduct</key><string>org.swv3.arm64-fex</string>
 </dict></plist>
 EOF

@@ -246,7 +246,7 @@ caffeinate -dims tools/display-sweep/target/release/display-sweep night --wine-s
 (скачивает набор в «Загрузки», распаковывает и запускает; для пробы добавить `--limit 30` в конце):
 
 ```powershell
-$sha="5BD5B41E4EB4217682D3DD1B20A3C02A35A88ED2B3650B15D8F0E48743177679"; $d="$env:USERPROFILE\Downloads\sw-reference"; mkdir -Force $d | Out-Null; iwr "https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/raw/ac66b42f61584a6513dbccc44474b046816b2f01/tools/display-sweep/reference-kit/sw-reference-windows.zip" -OutFile "$d\kit.zip"; if ((Get-FileHash "$d\kit.zip" -Algorithm SHA256).Hash -ne $sha) { throw "Хеш не совпал, не запускать" }; Expand-Archive -Force "$d\kit.zip" $d; & "$d\sw-reference\run-reference.bat"
+$sha="5BD5B41E4EB4217682D3DD1B20A3C02A35A88ED2B3650B15D8F0E48743177679"; $d="$env:USERPROFILE\Downloads\sw-reference"; mkdir -Force $d | Out-Null; iwr "https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/raw/ac66b42f61584a6513dbccc44474b046816b2f01/tools/display-sweep/reference-kit/sw-reference-windows.zip" -OutFile "$d\kit.zip"; if ((Get-FileHash "$d\kit.zip" -Algorithm SHA256).Hash -ne $sha) { throw "Хеш не совпал, не запускать" }; Expand-Archive -Force "$d\kit.zip" $d; & "$d\sw-reference\run-reference.bat"
 ```
 
 Ссылка указывает на коммит, а не на ветку, и архив проверяется по SHA256 до распаковки: при новой

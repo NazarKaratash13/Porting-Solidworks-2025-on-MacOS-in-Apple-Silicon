@@ -389,19 +389,37 @@ def copy_setup(source, target):
         (target / name).unlink(missing_ok=True)
 
 
+# Which fixes each kind of program runs with. SOLIDWORKS has its own launcher (launch.py: the compatibility
+# win32u, its registry profile, the COM, menu and key bridges), ANSYS Student its runner (ansys_student.py).
+# Every other Windows program gets the generic profile (docs/PROFILES.md): the fixes that belong to Wine
+# itself (the window-tree cache, execute-memory tracking, the surface flush) and CADMetalGL for OpenGL,
+# without anything that is specific to SOLIDWORKS. A product-specific profile is one more dictionary here.
+GENERIC_PROFILE = {"CADNATIVEUI_TRANSACTIONS": "1", "CADNATIVEUI_MAC_COMMIT": "1",
+                   "CADNATIVEUI_WINDOW_TREE_CACHE": "1", "CADNATIVEUI_EXEC_TRACKING": "1",
+                   "CADNATIVEUI_FLUSH_TRYLOCK": "1"}
+GENERIC_OVERRIDES = "concrt140=n,b;winedbg.exe=d;opengl32=n,b;cadmetalgl=n,b"
+
+
 class Wine:
     """The Wine tree of the release, checked as for a session, in a prefix."""
 
-    def __init__(self, cfg, release, cache, prefix):
-        from launch import release_runtime
+    def __init__(self, cfg, release, cache, prefix, *, overlay=None):
+        """`overlay` (the CADMetalGL files) selects the generic profile: the program runs with the
+        Wine-level fixes and the graphics, without what is specific to SOLIDWORKS. Without it the session is
+        the installer's, which has the SOLIDWORKS compatibility win32u."""
+        from launch import FLAGS, release_runtime
 
         runtime = Path(cfg["runtime_app"]).expanduser().resolve(strict=True) / "Contents"
         self.wine, _, _ = release_runtime(release, runtime, cache)
         self.server = self.wine.with_name("wineserver")
         self.env = {key: value for key, value in os.environ.items()
-                    if not key.startswith(("WINE", "FEX", "DYLD_", "CADNATIVEUI_", "CADMETALGL_", "COR_", "CORECLR_"))}
-        self.env.update(WINEPREFIX=str(prefix), WINESERVER=str(self.server), WINEDEBUG="-all,err+all",
-                        CADNATIVEUI_SW_COMPAT="1", CADNATIVEUI_MAC_COMMIT="1")
+                    if not key.startswith(("WINE", "FEX", "DYLD_", "CADNATIVEUI_", "CADMETALGL_", "SWV3_WMGL_", "COR_", "CORECLR_"))}
+        self.env.update(WINEPREFIX=str(prefix), WINESERVER=str(self.server), WINEDEBUG="-all,err+all")
+        if overlay is None:
+            self.env.update(CADNATIVEUI_SW_COMPAT="1", CADNATIVEUI_MAC_COMMIT="1")
+        else:
+            self.env.update(FLAGS)
+            self.env.update(GENERIC_PROFILE, WINEDLLPATH=str(overlay), WINEDLLOVERRIDES=GENERIC_OVERRIDES)
 
     def run(self, *command, **options):
         options.setdefault("cwd", self.env["WINEPREFIX"])
@@ -613,6 +631,39 @@ def install(cfg, release, cache, prefix, installer, source=None, *, new_prefix=F
     tell(finished=True, prefix=str(prefix), programs=programs, status=result, new=new)
 
 
+def run_program(cfg, release, cache, overlay, prefix, program):
+    """Start a Windows program of the user's with the generic profile and wait until it and everything it
+    started has gone. A program inside the prefix's drive C is started where it is; any other is started from
+    its folder, which gets a drive letter of its own for as long as it runs (never the whole Mac)."""
+    from launch import lock, verify_overlay
+
+    program = program.resolve(strict=True)
+    prefix = prefix.resolve(strict=True)
+    if program.suffix.lower() != ".exe" or not program.is_file():
+        raise Problem("program", str(program))
+    if not (prefix / "system.reg").is_file() or not (prefix / "drive_c").is_dir():
+        raise Problem("prefix", str(prefix))
+    verify_overlay(overlay)
+    session = Wine(cfg, release, cache, prefix, overlay=overlay.resolve(strict=True))
+    drive_c = prefix / "drive_c"
+    with ExitStack() as stack:
+        for path in prefix_lock_paths(cfg, prefix):
+            stack.enter_context(lock(path))
+        if program.is_relative_to(drive_c):
+            guest = "C:\\" + "\\".join(program.relative_to(drive_c).parts)
+        else:
+            letter = stack.enter_context(installer_drive(prefix / "dosdevices", program.parent))
+            guest = letter + "\\" + program.name
+        tell(stage="running")
+        try:
+            status = session.run(guest, cwd=program.parent).returncode
+            session.wait()  # the program goes on in processes of its own
+        except BaseException:
+            session.stop()
+            raise
+    tell(finished=True, status=status)
+
+
 # Toolbox
 
 def toolbox_kit(source, year):
@@ -746,6 +797,13 @@ def main():
     item.add_argument("source", type=Path)
     item.add_argument("folder", type=Path)
     item.add_argument("--name")
+    item = commands.add_parser("run", help="Run a Windows program of the user's with the generic profile")
+    item.add_argument("--config", type=Path, required=True)
+    item.add_argument("--release", type=Path, required=True, help="The CADNativeUI modules of the launcher")
+    item.add_argument("--cache", type=Path, required=True, help="Where launch.py keeps its Wine trees")
+    item.add_argument("--overlay", type=Path, required=True, help="The CADMetalGL files of the launcher")
+    item.add_argument("--prefix", type=Path, required=True)
+    item.add_argument("program", type=Path)
     commands.add_parser("recover").add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -763,6 +821,8 @@ def main():
             move(args.config, args.source, args.folder, args.name)
         elif args.command == "recover":
             recover(args.config)
+        elif args.command == "run":
+            run_program(json.loads(args.config.read_text()), args.release, args.cache, args.overlay, args.prefix, args.program)
         elif args.command == "toolbox":
             toolbox(json.loads(args.config.read_text()), args.release, args.cache, args.prefix, args.source)
         else:

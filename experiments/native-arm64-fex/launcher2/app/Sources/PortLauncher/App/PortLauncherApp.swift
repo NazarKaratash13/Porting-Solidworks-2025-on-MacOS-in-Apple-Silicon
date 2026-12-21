@@ -39,14 +39,14 @@ struct PortLauncherApp: App {
     private var installationContent: some View {
         #if PORT_BACKEND
         if let native = model.engine as? NativeEngine {
-            if model.installerProduct == "ansys" {
+            if model.installerProduct == "ansys-student" {
                 native.backend.ansysInstaller()
                     .onDisappear { model.reloadPrograms() }
             } else {
                 native.backend.installer(trial: model.installerTrial, kit: model.installerKit) {
                     model.reloadPrograms()
                 }
-                .id(model.installerTrial)
+                .id("\(model.installerTrial)-\(model.installerRun)")
             }
         } else {
             InstallerWindow()
