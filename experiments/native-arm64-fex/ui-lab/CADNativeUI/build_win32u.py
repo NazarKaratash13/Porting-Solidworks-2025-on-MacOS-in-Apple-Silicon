@@ -7,6 +7,10 @@ loaders and bundle metadata copied and only win32u.so rebuilt
 
 - win32u-solidworks-compat.patch does nothing unless the process runs with
   CADNATIVEUI_SW_COMPAT=1.
+- win32u-live-submenu.patch recognizes a paired SP5 menu walk after destruction
+  with CADNATIVEUI_SAFE_SUBMENUS=1 in the configured CAD executable only.
+- win32u-pm-paint.patch supports late drawing of PropertyManager checkboxes
+  and radio buttons when CADNATIVEUI_PM_PAINT=1.
 - win32u-glyph-matrix-sign.patch always applies: GetGlyphOutline turned a
   negative MAT2 entry into +65535 on 64-bit hosts, so rotated glyphs came back
   65535 times too large (SOLIDWORKS drawing dimension values disappeared).
@@ -36,11 +40,12 @@ STOCK_WIN32U = "d28c7ff5223547bdfd4efc9852a01a168932975289b15b3b83bba701b3b58f40
 # win32u.so loads this library, so the rebuild must keep the same backend.
 DEFINES = ['-DSONAME_LIBVULKAN="libvulkan.1.dylib"']
 PATCHES = tuple(Path(__file__).with_name(name) for name in
-                ("win32u-solidworks-compat.patch", "win32u-glyph-matrix-sign.patch", "win32u-window-tree-cache.patch"))
+                ("win32u-solidworks-compat.patch", "win32u-glyph-matrix-sign.patch", "win32u-window-tree-cache.patch",
+                 "win32u-live-submenu.patch", "win32u-pm-paint.patch"))
 PROTOCOL_PATCH = Path(__file__).with_name("wineserver-window-tree-serial.patch")
 # The signed runtime's deployment target; without it the rebuild would ask for the build Mac's macOS.
 MIN_MACOS = "-mmacosx-version-min=15.0"
-VERSION = "cadnativeui-swcompat-v0.5"
+VERSION = "cadnativeui-swcompat-v0.11"
 
 
 def digest(path):
@@ -181,7 +186,7 @@ def main():
             "win32u_sha256": digest(result / "MetalSharp-Wine.app/Contents" / MODULES / "win32u.so"),
             "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, win32u.so rebuilt",
             "entry": "MetalSharp-Wine.app/Contents/MacOS/wine",
-            "opt_in": ["CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_WINDOW_TREE_CACHE=1"],
+            "opt_in": ["CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_WINDOW_TREE_CACHE=1", "CADNATIVEUI_SAFE_SUBMENUS=1"],
         }, indent=2) + "\n")
         version.mkdir(exist_ok=True)
         for item in result.iterdir():

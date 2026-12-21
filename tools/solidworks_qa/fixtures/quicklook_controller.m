@@ -30,14 +30,17 @@ int main(int argc, char **argv)
                 modelView.standardView = SWViewFront;
                 if (modelView.standardView != SWViewFront) return 8;
                 modelView.standardView = SWViewIsometric;
-                CGImageRef image = SWCopyModelImage(model, CGSizeMake(256, 256));
-                uint8_t pixels[256 * 256 * 4] = {0};
+                // Render a 256-point preview at native 2x. Keep the 1 MiB buffer off the stack.
+                enum { size = 256 * 2 };
+                CGImageRef image = SWCopyModelImage(model, CGSizeMake(size, size));
+                if (!image || CGImageGetWidth(image) != size || CGImageGetHeight(image) != size) return 7;
+                static uint8_t pixels[size * size * 4];
                 CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
-                CGContextRef ctx = CGBitmapContextCreate(pixels, 256, 256, 8, 256 * 4, colors,
+                CGContextRef ctx = CGBitmapContextCreate(pixels, size, size, 8, size * 4, colors,
                                                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
                 CGColorSpaceRelease(colors);
                 if (!ctx || !image) return 7;
-                CGContextDrawImage(ctx, CGRectMake(0, 0, 256, 256), image);
+                CGContextDrawImage(ctx, CGRectMake(0, 0, size, size), image);
                 CGContextRelease(ctx);
                 unsigned int different = 0;
                 for (unsigned int i = 4; i < sizeof(pixels); i += 4) {
@@ -47,7 +50,7 @@ int main(int argc, char **argv)
                        (unsigned long)model.triangles, model.complete, different, image ? CGImageGetWidth(image) : 0,
                        image ? CGImageGetHeight(image) : 0);
                 if (image) CGImageRelease(image);
-                return model.complete && model.triangles && different > 100 ? 0 : 5;
+                return model.complete && model.triangles && different > 400 ? 0 : 5;
             }
             if ([view isKindOfClass:[NSImageView class]]) { printf("image fallback\n"); return 0; }
         }

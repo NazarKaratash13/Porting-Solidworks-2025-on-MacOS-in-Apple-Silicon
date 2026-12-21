@@ -1,12 +1,14 @@
 // cnc-lift: x86-64 PE functions -> LLVM IR -> optimized AArch64 object + manifest.
 //
 //   cnc-lift <image.dll> -o <outdir> [--target macos|arm64ec] [--profile hardware-profile.json]
-//            [--functions name,name,...] [--no-tso] [--no-promote] [--no-fold] [--no-fp-strict] [--vector-tso]
-//            [--no-state-noalias] [--no-lazy-flags] [--no-sparse-exit] [--no-deopt] [-O0|-O1|-O2|-O3]
+//            [--functions name,... | --hot-blocks hexrva,... --module-sha256 hash]
+//            [--no-tso] [--no-promote] [--no-fold] [--no-fp-strict] [--vector-tso]
+//            [--no-state-noalias] [--no-lazy-flags] [--no-sparse-exit] [--no-deopt] [--compact] [-O0|-O1|-O2|-O3]
 //
 // Writes <outdir>/lifted.ll (as lifted), opt.ll (after the pipeline), code.s, code.o and manifest.json. The manifest
 // holds everything the loader checks before it may use the code: the module hash, the guest bytes each function was
 // made from, the read-only data folded into constants, deopt points and the stack reserve each entry needs.
+#include <charconv>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -231,11 +233,13 @@ static void writeEcRuntimeSources(const std::string& outdir, const PEImage& pe, 
 
 int main(int argc, char** argv) {
   std::string input, outdir = "out", target = "macos", profile, only;
+  std::string blocks, expectedHash;
+  bool profiled = false;
   LiftOptions opt;
   OptimizationLevel olevel = OptimizationLevel::O3;
   std::string olevelName = "O3";
   int inlineThreshold = 1000;
-  bool printKey = false;
+  bool printKey = false, compact = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -243,6 +247,8 @@ int main(int argc, char** argv) {
     else if (a == "--target") target = next();
     else if (a == "--profile") profile = next();
     else if (a == "--functions") only = next();
+    else if (a == "--hot-blocks") blocks = next(), profiled = true;
+    else if (a == "--module-sha256") expectedHash = next();
     else if (a == "--no-tso") opt.tso = false;
     else if (a == "--no-promote") opt.promoteFrame = false;
     else if (a == "--no-fold") opt.foldReadOnly = false;
@@ -252,6 +258,7 @@ int main(int argc, char** argv) {
     else if (a == "--no-lazy-flags") opt.lazyFlags = false;
     else if (a == "--no-sparse-exit") opt.sparseExit = false;
     else if (a == "--print-key") printKey = true;
+    else if (a == "--compact") compact = true;
     else if (a == "--inline-threshold") inlineThreshold = atoi(next().c_str());
     else if (a == "--no-deopt") opt.allowDeopt = false;
     else if (a == "--prefix") opt.prefix = next();
@@ -333,8 +340,57 @@ int main(int argc, char** argv) {
     std::string f;
     while (std::getline(ss, f, ',')) want.insert(f);
   }
-  for (auto& [name, rva] : pe.exportsByName)
-    if (pe.isExec(rva) && (want.empty() || want.count(name))) funcs[rva] = name;
+  if (profiled) {
+    // A perf-map PC is a block, not necessarily a function entry. Accept only
+    // PE-defined boundaries. Do not guess leaf functions from a preceding export.
+    if (!only.empty() || expectedHash != moduleHash || blocks.empty() || blocks.back() == ',') {
+      errs() << "hot blocks require a matching --module-sha256 and no --functions\n";
+      return 2;
+    }
+    uint32_t lastEnd = 0;
+    for (const auto& range : pe.pdata) {
+      if (range.begin < lastEnd || range.begin >= range.end || range.end > pe.sizeOfImage) {
+        errs() << "invalid or overlapping PE function boundaries\n";
+        return 2;
+      }
+      lastEnd = range.end;
+    }
+    std::stringstream list(blocks);
+    std::string block;
+    unsigned count = 0;
+    while (std::getline(list, block, ',')) {
+      uint32_t rva;
+      auto end = block.data() + block.size();
+      auto parsed = std::from_chars(block.data(), end, rva, 16);
+      if (parsed.ec != std::errc() || parsed.ptr != end || ++count > 256 || !pe.isExec(rva)) {
+        errs() << "invalid block RVA or more than 256 blocks\n";
+        return 2;
+      }
+      if (auto rf = pe.functionFor(rva)) {
+        // Only plain, direct x64 UNWIND_INFO v1. A failed PE read must
+        // never look like an entry that happens to have no handler flags.
+        uint8_t header[4];
+        if (!rf->unwind || (rf->unwind & 3) || !pe.read(rf->unwind, header, sizeof header) ||
+            header[0] != 1 || header[1] > rf->end - rf->begin ||
+            !pe.isReadOnlyData(rf->unwind, 4 + 2 * header[2]) ||
+            pe.sectionFor(rva) != pe.sectionFor(rf->begin) ||
+            pe.sectionFor(rva) != pe.sectionFor(rf->end - 1)) continue;
+        rva = rf->begin;
+      } else if (!pe.exportsByRVA.count(rva)) continue;
+      funcs[rva] = "hot_" + hex32(rva);
+    }
+    if (funcs.empty()) {
+      errs() << "no eligible function entries in profile\n";
+      return 2;
+    }
+  } else {
+    if (!expectedHash.empty() && expectedHash != moduleHash) {
+      errs() << "module hash mismatch\n";
+      return 2;
+    }
+    for (auto& [name, rva] : pe.exportsByName)
+      if (pe.isExec(rva) && (want.empty() || want.count(name))) funcs[rva] = name;
+  }
 
   // ---- cache key: everything the artifact depends on
   std::string optString = std::string("tso=") + (opt.tso ? "1" : "0") + ",promote=" + (opt.promoteFrame ? "1" : "0") +
@@ -343,6 +399,10 @@ int main(int argc, char** argv) {
                           ",deopt=" + (opt.allowDeopt ? "1" : "0") + ",opt=" + olevelName +
                           ",inline=" + std::to_string(inlineThreshold) + ",prefix=" + opt.prefix +
                           ",functions=" + (only.empty() ? std::string("*") : only);
+  if (profiled) {
+    optString += ",hot=";
+    for (const auto& entry : funcs) optString += hex32(entry.first) + ";";
+  }
   // The lifter's own binary is part of the key: a rebuilt lifter never reuses artifacts of an older one.
   std::string lifterHash = selfHash();
   std::string keySrc = std::string(kLifterVersion) + "|" + lifterHash + "|" + moduleHash + "|" + tripleStr + "|" +
@@ -387,8 +447,11 @@ int main(int argc, char** argv) {
     fprintf(stderr, "module verification failed after lifting\n");
     return 1;
   }
-  sys::fs::create_directories(outdir);
-  {
+  if (auto ec = sys::fs::create_directories(outdir)) {
+    errs() << "cannot create output directory: " << ec.message() << "\n";
+    return 1;
+  }
+  if (!compact) {
     std::error_code ec;
     raw_fd_ostream o(outdir + "/lifted.ll", ec);
     mod->print(o, nullptr);
@@ -416,15 +479,21 @@ int main(int argc, char** argv) {
     fprintf(stderr, "module verification failed after optimization\n");
     return 1;
   }
-  {
+  if (!compact) {
     std::error_code ec;
     raw_fd_ostream o(outdir + "/opt.ll", ec);
     mod->print(o, nullptr);
   }
   for (auto kind : {CodeGenFileType::AssemblyFile, CodeGenFileType::ObjectFile}) {
+    // Text dumps are diagnostics only. Emitting assembly runs LLVM codegen a second time.
+    if (compact && kind == CodeGenFileType::AssemblyFile) continue;
     std::error_code ec;
     std::string path = outdir + (kind == CodeGenFileType::ObjectFile ? "/code.o" : "/code.s");
     raw_fd_ostream o(path, ec, sys::fs::OF_None);
+    if (ec) {
+      errs() << "cannot write " << path << ": " << ec.message() << "\n";
+      return 1;
+    }
     legacy::PassManager pm;
     if (tm->addPassesToEmitFile(pm, o, nullptr, kind)) {
       fprintf(stderr, "cannot emit %s\n", path.c_str());

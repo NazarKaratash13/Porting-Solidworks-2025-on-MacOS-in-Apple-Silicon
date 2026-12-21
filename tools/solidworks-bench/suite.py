@@ -74,14 +74,25 @@ def stop(process):
             process.wait()
 
 
+def retina_capture(trace, frame):
+    metadata = json.loads(trace.with_suffix(trace.suffix + ".json").read_text())
+    pixels = metadata["capture_width"], metadata["capture_height"]
+    if (metadata["capture_scale"] != 2 or not trace.stat().st_size or
+            any(guest <= 0 or size <= 0 or abs(size / guest - 1) > .035 for size, guest in zip(pixels, frame))):
+        raise RuntimeError("Require Retina 2x and matching Win32 window dimensions.")
+    return {key: metadata[key] for key in ("capture_width", "capture_height", "capture_scale")}
+
+
 def compare(baseline, result):
     if baseline["frame"] != result["frame"]:
         raise RuntimeError("Window size differs from baseline.")
     before, after = (series["viewport"] for series in (baseline, result))
+    if any(v.get("capture_scale") != 2 or v.get("guest_dpi") != 192 or not v.get("capture_height") for v in (before, after)):
+        raise RuntimeError("Both runs need a verified Retina 2x capture.")
     if len(before["passes"]) != len(after["passes"]):
         raise RuntimeError("Pass count differs from baseline.")
     for key in ("components", "manifest", "steps", "pace_ms", "detail_settings", "display_effects",
-                "input", "display_style", "frame_source", "capture_width"):
+                "input", "display_style", "frame_source", "capture_width", "capture_height"):
         if before[key] != after[key]:
             raise RuntimeError(f"Viewport test differs from baseline: {key}")
     check_mass(baseline["engineering"], result["engineering"])
@@ -229,8 +240,11 @@ def main():
                 probe_command("prepare-detail", native_path)
                 scene = probe_command("scene", assembly, timeout=240)
                 result["assembly_open_ms"] = float(scene.split()[1])
-                expected_size = f"size {args.frame[0]} {args.frame[1]}"
-                if probe_command("frame-size", assembly) != expected_size:
+                expected_size = f"size {args.frame[0]} {args.frame[1]} dpi 192"
+                actual_size = probe_command("frame-size", assembly)
+                if not actual_size.endswith(" dpi 192"):
+                    raise RuntimeError(f"Retina benchmark requires 192 DPI. Reported {actual_size}.")
+                if actual_size != expected_size:
                     probe_command("frame-size", assembly, *map(str, args.frame))
                     time.sleep(1.5)
                 if probe_command("frame-size", assembly) != expected_size:
@@ -253,6 +267,7 @@ def main():
                 observer = subprocess.Popen(command, stdout=log, stderr=log)
                 wait_for(observer, lambda: args.display_trace.is_file() and args.display_trace.stat().st_size,
                          20, "ScreenCaptureKit capture")
+                capture_info = retina_capture(args.display_trace, args.frame)
                 if args.sample:
                     sample = output / "sample.txt"
                     delay = 3
@@ -271,7 +286,10 @@ def main():
                 if detail["large_assembly_preference"] != 0:
                     raise RuntimeError("Automatic Large Assembly Settings were re-enabled.")
                 view = json.loads((output / "viewport.json").read_text())
-                view["capture_width"] = 1280 if args.evidence else 640
+                if observer.poll() is not None:
+                    raise RuntimeError("ScreenCaptureKit exited during the benchmark.")
+                view.update(capture_info)
+                view["guest_dpi"] = 192
                 if not view["rebuild"]["completed"]:
                     raise RuntimeError("Assembly rebuild failed.")
                 fps_values = [sample["fps"] for sample in view["passes"]]

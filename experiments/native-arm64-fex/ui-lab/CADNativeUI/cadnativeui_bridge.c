@@ -49,6 +49,7 @@
  * Built with x86_64-w64-mingw32-gcc -municode (see build_bridge in build.py).
  */
 #define COBJMACROS
+#define _WIN32_WINNT 0x0a00
 #include <windows.h>
 #include <commctrl.h>
 #include <oleauto.h>
@@ -104,6 +105,8 @@ static int menu_ticks = 5, idle_ticks;
 static BOOL realview, design_tables;
 static HWND bridge_window;
 static LONG panel_serial;
+
+#include "retina_dialogs.h"
 
 /* The Finder panel being answered: one at a time. */
 static struct
@@ -1126,9 +1129,10 @@ static BOOL publish_menu(void)
         frame_hwnd = (HWND)(ULONG_PTR)(DWORD)hwnd;
         frame_thread = GetWindowThreadProcessId(frame_hwnd, &frame_process);
         SetPropW(bridge_window, frame_property, frame_hwnd);
+        dialog_hook = watch_dialogs();
     }
     if (!IsWindow(frame_hwnd)) return FALSE;
-    if (!IsWindowVisible(frame_hwnd) || !IsWindowEnabled(frame_hwnd)) return TRUE;
+    if (closing || !app || !frame || !IsWindowVisible(frame_hwnd) || !IsWindowEnabled(frame_hwnd)) return TRUE;
     title[0] = 0;
     GetWindowTextW(frame_hwnd, title, ARRAYSIZE(title));
     if (wcscmp(title, frame_title))
@@ -1142,7 +1146,11 @@ static BOOL publish_menu(void)
     else if (++idle_ticks < FALLBACK_TICKS)
         return TRUE;
     idle_ticks = 0;
-    if (get_long(frame, L"GetMenu", DISPATCH_METHOD, &menu) && menu != published_menu &&
+    /* A COM call can pump DestroyNotify. Don't re-enter the frame while
+     * disconnecting, or publish a stale menu after that notification.
+     * follow_window restores the connection if the user cancels closing. */
+    if (!closing && get_long(frame, L"GetMenu", DISPATCH_METHOD, &menu) &&
+        !closing && menu != published_menu && IsWindowVisible(frame_hwnd) && IsWindowEnabled(frame_hwnd) &&
         SetPropW(frame_hwnd, property_name, (HANDLE)(ULONG_PTR)(DWORD)menu))
     {
         published_menu = menu;
@@ -1323,6 +1331,11 @@ int wmain(int argc, WCHAR **argv)
     watch_events();
     while (GetMessageW(&msg, NULL, 0, 0) > 0)
     {
+        if (msg.message == WM_TIMER && msg.hwnd == window && msg.wParam == DIALOG_TIMER)
+        {
+            on_dialog_timer();
+            continue;
+        }
         if (msg.message == WM_TIMER && msg.hwnd == window && msg.wParam == CHOICE_TIMER)
         {
             watch_question();
@@ -1350,6 +1363,7 @@ int wmain(int argc, WCHAR **argv)
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (dialog_hook) UnhookWinEvent(dialog_hook);
     if (frame_hwnd && IsWindow(frame_hwnd)) RemovePropW(frame_hwnd, property_name);
     DestroyWindow(window);
     let_go();

@@ -1,5 +1,6 @@
 #include "decode.h"
 
+#include "llvm/Config/llvm-config.h"
 #include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCDisassembler/MCDisassembler.h"
@@ -25,7 +26,11 @@ X86Decoder::X86Decoder() {
   // Decode the whole ISA the disassembler knows; the lifter decides what it supports.
   sti_.reset(target_->createMCSubtargetInfo(tt, "x86-64", "+avx2,+fma,+bmi,+bmi2,+lzcnt,+popcnt,+sse4.2,+avx512f"));
   mii_.reset(target_->createMCInstrInfo());
+#if LLVM_VERSION_MAJOR >= 23
+  ctx_ = std::make_unique<llvm::MCContext>(tt, *mai_, *mri_, *sti_);
+#else
   ctx_ = std::make_unique<llvm::MCContext>(tt, mai_.get(), mri_.get(), sti_.get());
+#endif
   dis_.reset(target_->createMCDisassembler(*sti_, *ctx_));
   printer_.reset(target_->createMCInstPrinter(tt, 0 /*AT&T*/, *mai_, *mii_, *mri_));
 }

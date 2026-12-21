@@ -1,4 +1,5 @@
 /* Attach to a running SOLIDWORKS session to measure test-document operations. */
+#define _WIN32_WINNT 0x0a00
 #define wmain file_bridge_main
 #include "../solidworks-v3-file-bridge.c"
 #undef wmain
@@ -379,7 +380,7 @@ static int frame_size(IDispatch *app, const WCHAR *path, const WCHAR *width, con
     }
     RECT rect;
     if (!GetWindowRect(frame, &rect)) return 5;
-    printf("size %ld %ld\n", rect.right - rect.left, rect.bottom - rect.top);
+    printf("size %ld %ld dpi %u\n", rect.right - rect.left, rect.bottom - rect.top, GetDpiForWindow(frame));
     return 0;
 }
 

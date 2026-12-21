@@ -1,0 +1,102 @@
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -23,6 +23,7 @@
+ #pragma makedep unix
+ #endif
+ 
++#include <stdlib.h>
+ #define OEMRESOURCE
+ #include "ntgdi_private.h"
+ #include "ntuser_private.h"
+@@ -652,6 +653,61 @@
+     return create_menu( TRUE );
+ }
+ 
++/* SOLIDWORKS SP5 retains a popup after DestroyMenu. Its teardown walker
++ * queries live menus in pairs, then iterates UINT_MAX items on the dead one.
++ * Recognize only that sequence, on the thread that obtained and destroyed it.
++ * Never retain menu storage, suppress destruction, or touch a live menu. */
++static __thread struct sw_menu_walk
++{
++    HMENU fetched, destroyed, first, paired;
++    DWORD tick;
++    unsigned int pairs, reads;
++    int enabled;
++} sw_walk;
++
++static BOOL sw_menu_compat(void)
++{
++    if (!sw_walk.enabled)
++    {
++        const char *opt = getenv( "CADNATIVEUI_SAFE_SUBMENUS" );
++        const char *exe = getenv( "CADNATIVEUI_APP_EXE" );
++        const WCHAR *image = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer, *p;
++        unsigned int i;
++        sw_walk.enabled = -1;
++        if (!opt || strcmp( opt, "1" ) || !exe || !*exe || !image) return FALSE;
++        if ((p = wcsrchr( image, '/' ))) image = p + 1;
++        if ((p = wcsrchr( image, '\\' ))) image = p + 1;
++        for (i = 0; exe[i] && image[i] == (unsigned char)exe[i]; i++) {}
++        if (!exe[i] && !image[i]) sw_walk.enabled = 1;
++    }
++    return sw_walk.enabled > 0;
++}
++
++static BOOL sw_expired_menu( HMENU handle, BOOL live )
++{
++    if (!sw_walk.destroyed) return FALSE;
++    if (NtGetTickCount() - sw_walk.tick > 8000 || (live && handle == sw_walk.destroyed))
++        sw_walk.destroyed = 0;
++    else if (!live)
++    {
++        if (handle == sw_walk.destroyed && sw_walk.pairs >= 2)
++        {
++            WARN( "CADNativeUI skipped expired popup %p during paired menu walk\n", handle );
++            if (++sw_walk.reads == 2) sw_walk.destroyed = 0;
++            return TRUE;
++        }
++        sw_walk.destroyed = 0;
++    }
++    else if (handle == sw_walk.first)
++    {
++        if (handle != sw_walk.paired) sw_walk.pairs++;
++        sw_walk.paired = handle;
++        sw_walk.first = 0;
++    }
++    else sw_walk.first = handle;
++    return FALSE;
++}
++
+ /**********************************************************************
+  *         NtUserDestroyMenu   (win32u.@)
+  */
+@@ -663,6 +719,11 @@
+ 
+     if (!(menu = free_user_handle( handle, NTUSER_OBJ_MENU ))) return FALSE;
+     if (menu == OBJ_OTHER_PROCESS) return FALSE;
++
++    if (handle && handle == sw_walk.fetched)
++    {
++        sw_walk = (struct sw_menu_walk){ .destroyed = handle, .tick = NtGetTickCount(), .enabled = 1 };
++    }
+ 
+     /* DestroyMenu should not destroy system menu popup owner */
+     if ((menu->wFlags & (MF_POPUP | MF_SYSMENU)) == MF_POPUP && menu->hWnd)
+@@ -1257,6 +1318,7 @@
+         submenu = 0;
+ 
+     release_menu_ptr(menu);
++    if (sw_menu_compat()) sw_walk.fetched = submenu;
+     return submenu;
+ }
+ 
+@@ -1387,7 +1449,8 @@
+     struct menu *menu;
+     INT count;
+ 
+-    if (!(menu = grab_menu_ptr( handle ))) return -1;
++    if (!(menu = grab_menu_ptr( handle ))) return sw_expired_menu( handle, FALSE ) ? 0 : -1;
++    sw_expired_menu( handle, TRUE );
+     count = menu->nItems;
+     release_menu_ptr(menu);
+ 

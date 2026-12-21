@@ -33,7 +33,8 @@ func ownWindow(_ pid: pid_t, onScreenOnly: Bool, id wanted: CGWindowID? = nil) -
               let id = row[kCGWindowNumber as String] as? UInt32, wanted == nil || id == wanted,
               let bounds = row[kCGWindowBounds as String] as? [String: CGFloat],
               let x = bounds["X"], let y = bounds["Y"],
-              let w = bounds["Width"], let h = bounds["Height"], w > 200, h > 200 else { return nil }
+              let w = bounds["Width"], let h = bounds["Height"],
+              w > 0, h > 0, wanted != nil || (w > 200 && h > 200) else { return nil }
         return (id, CGRect(x: x, y: y, width: w, height: h))
     }.max { $0.1.width * $0.1.height < $1.1.width * $1.1.height }
 }
@@ -100,35 +101,42 @@ case "window":
 case "inspect":
     emit(["pid": pid, "windows": cocoaWindows(pid), "menu": menuRows(pid)])
 case "capture":
-    guard args.count == 4 else { exit(2) }
+    guard args.count == 4 || args.count == 5 else { exit(2) }
+    let target = args.count == 5 ? UInt32(args[4]) : nil
+    guard args.count == 4 || (target ?? 0) > 0 else { exit(2) }
     guard CGPreflightScreenCaptureAccess() else {
         FileHandle.standardError.write(Data("Screen Recording access is unavailable\n".utf8))
         exit(4)
     }
     guard !FileManager.default.fileExists(atPath: args[3]) else { exit(6) }
-    var selected = visible
+    var selected = ownWindow(pid, onScreenOnly: true, id: target)
     if selected == nil, let app = NSRunningApplication(processIdentifier: pid) {
         _ = app.activate()
         for _ in 0..<20 {
             usleep(250_000)
-            selected = ownWindow(pid, onScreenOnly: true)
+            selected = ownWindow(pid, onScreenOnly: true, id: target)
             if selected != nil { break }
         }
     }
-    guard let (id, bounds) = selected else {
+    guard let (id, _) = selected else {
         FileHandle.standardError.write(Data("The owned CAD window is absent from the onscreen window list\n".utf8))
         exit(5)
     }
+    // On a Space change the first onscreen bounds can still be animated.
+    // Never switch to a different window, even if it is now larger.
+    usleep(150_000)
+    guard let (_, bounds) = ownWindow(pid, onScreenOnly: true, id: id) else { exit(5) }
     let capture = Process()
     capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    capture.arguments = ["-x", "-o", "-l", String(id), args[3]]
+    // A sheet and its parent may otherwise appear in a single PNG.
+    capture.arguments = ["-x", "-o"] + (target == nil ? [] : ["-a"]) + ["-l", String(id), args[3]]
     try capture.run()
     capture.waitUntilExit()
     guard capture.terminationStatus == 0 else {
         FileHandle.standardError.write(Data("The macOS window capture failed\n".utf8))
         exit(7)
     }
-    guard let (_, afterBounds) = ownWindow(pid, onScreenOnly: false, id: id),
+    guard let (_, afterBounds) = ownWindow(pid, onScreenOnly: true, id: id),
           abs(afterBounds.minX - bounds.minX) <= 1, abs(afterBounds.minY - bounds.minY) <= 1,
           abs(afterBounds.width - bounds.width) <= 1, abs(afterBounds.height - bounds.height) <= 1 else {
         FileHandle.standardError.write(Data("The selected Cocoa window changed during capture\n".utf8))

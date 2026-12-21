@@ -32,12 +32,13 @@ std::string PEImage::sha256() const { return sha256Hex(file.data(), file.size())
 const Section* PEImage::sectionFor(uint32_t rva) const {
   for (auto& s : sections) {
     uint32_t size = std::max(s.vsize, s.rawsize);
-    if (rva >= s.va && rva < s.va + size) return &s;
+    if (rva >= s.va && rva - s.va < size) return &s;
   }
   return nullptr;
 }
 
 bool PEImage::read(uint32_t rva, void* out, size_t n) const {
+  if (rva >= sizeOfImage || n > sizeOfImage - rva) return false;
   uint8_t* o = static_cast<uint8_t*>(out);
   for (size_t i = 0; i < n; i++) {
     uint32_t r = rva + (uint32_t)i;
@@ -74,6 +75,12 @@ bool PEImage::load(const std::string& p, std::string& err) {
     err = "cannot open " + p;
     return false;
   }
+  in.seekg(0, std::ios::end);
+  if (in.tellg() < 0 || in.tellg() > UINT32_MAX) {
+    err = "unsupported PE file size";
+    return false;
+  }
+  in.seekg(0);
   file.assign(std::istreambuf_iterator<char>(in), {});
   uint32_t peoff = 0;
   if (file.size() < 0x40 || file[0] != 'M' || file[1] != 'Z' || !rd(file, 0x3c, peoff)) {
@@ -85,7 +92,7 @@ bool PEImage::load(const std::string& p, std::string& err) {
     err = "no PE signature";
     return false;
   }
-  size_t coff = peoff + 4;
+  size_t coff = size_t(peoff) + 4;
   uint16_t nsec = 0, optsize = 0;
   rd(file, coff, machine);
   rd(file, coff + 2, nsec);
@@ -102,6 +109,22 @@ bool PEImage::load(const std::string& p, std::string& err) {
   rd(file, opt + 56, sizeOfImage);
   uint32_t ndirs = 0;
   rd(file, opt + 108, ndirs);
+  if (!sizeOfImage || !nsec || nsec > 96 || optsize < 112 || ndirs > (optsize - 112u) / 8 ||
+      opt + optsize + size_t(nsec) * 40 > file.size()) {
+    err = "invalid PE section table or optional header";
+    return false;
+  }
+  for (uint32_t i : {0u, 1u, 3u, 5u}) {
+    uint32_t start = 0, length = 0;
+    if (i >= ndirs) continue;
+    rd(file, opt + 112 + i * 8, start);
+    rd(file, opt + 116 + i * 8, length);
+    if (start > sizeOfImage || length > sizeOfImage - start || length > file.size() ||
+        (i == 3 && length % 12 != 0)) {
+      err = "invalid PE directory extent";
+      return false;
+    }
+  }
   auto dir = [&](int i, uint32_t& rva, uint32_t& size) {
     rva = size = 0;
     if ((uint32_t)i < ndirs) {
@@ -120,6 +143,10 @@ bool PEImage::load(const std::string& p, std::string& err) {
     rd(file, sh + 40 * i + 16, s.rawsize);
     rd(file, sh + 40 * i + 20, s.rawoff);
     rd(file, sh + 40 * i + 36, s.chars);
+    if (s.va > sizeOfImage || s.vsize > sizeOfImage - s.va || uint64_t(s.rawoff) + s.rawsize > file.size()) {
+      err = "invalid PE section extent";
+      return false;
+    }
     sections.push_back(s);
   }
   auto rd32 = [&](uint32_t rva) {
@@ -138,6 +165,10 @@ bool PEImage::load(const std::string& p, std::string& err) {
   dir(0, erva, esize);
   if (erva) {
     uint32_t nfun = rd32(erva + 20), nnames = rd32(erva + 24);
+    if (esize < 40 || nnames > file.size() / 4 || nfun > file.size() / 4) {
+      err = "invalid PE export directory";
+      return false;
+    }
     uint32_t afun = rd32(erva + 28), anames = rd32(erva + 32), aord = rd32(erva + 36);
     for (uint32_t i = 0; i < nnames; i++) {
       uint16_t ord = 0;
@@ -153,7 +184,7 @@ bool PEImage::load(const std::string& p, std::string& err) {
   // imports
   uint32_t irva, isize;
   dir(1, irva, isize);
-  for (uint32_t d = irva; irva && d + 20 <= irva + isize; d += 20) {
+  for (uint32_t d = irva; irva && uint64_t(d) + 20 <= irva + isize; d += 20) {
     uint32_t ilt = rd32(d), name = rd32(d + 12), iatrva = rd32(d + 16);
     if (!name && !iatrva) break;
     std::string dll = rdstr(name);
@@ -171,10 +202,13 @@ bool PEImage::load(const std::string& p, std::string& err) {
   // base relocations
   uint32_t rrva, rsize;
   dir(5, rrva, rsize);
-  for (uint32_t b = rrva; rrva && b + 8 <= rrva + rsize;) {
+  for (uint32_t b = rrva; rrva && uint64_t(b) + 8 <= rrva + rsize;) {
     uint32_t page = rd32(b), bsize = rd32(b + 4);
-    if (bsize < 8) break;
-    for (uint32_t k = 8; k + 2 <= bsize; k += 2) {
+    if (bsize < 8 || bsize > rrva + rsize - b) {
+      err = "invalid PE relocation block";
+      return false;
+    }
+    for (uint32_t k = 8; uint64_t(k) + 2 <= bsize; k += 2) {
       uint16_t e = 0;
       read(b + k, &e, 2);
       if ((e >> 12) == 10) relocDir64.insert(page + (e & 0xfff));

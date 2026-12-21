@@ -21,8 +21,14 @@ x86-64 PE --cnc-lift--> LLVM IR (SSA, verified) --O3--> ARM64EC object + gateway
 
 Status and measurements (Russian): [docs/REPORT_RU.md](docs/REPORT_RU.md). Results are bit-identical to x86
 on the test kernels; under Wine + FEX the AOT code is 1.11x FEX on geometric mean (0.85x to 2.43x). Native speed
-is not reached; SOLIDWORKS itself is not yet profiled or integrated.
+is not reached. A CADPerf sample has since been used for static planning. SOLIDWORKS has no AOT integration.
 
-Requirements: Homebrew LLVM 22 (`llvm-config`), Xcode command line tools, llvm-mingw for the ARM64EC parts
+Requirements include Python 3.11+, Homebrew LLVM 22 or 23 (`llvm-config`), Xcode command line tools, llvm-mingw for the ARM64EC parts
 (`CNC_MINGW`). FEX sources (`third_party/fex`, read-only reference) are not part of this folder. No SOLIDWORKS
-binaries or derived executables are stored or produced here.
+binaries or derived executables belong in source control.
+
+The [measurement and build guide](../../docs/CAD_PERFORMANCE_RU.md) covers the compact build,
+the artifact budget, profile selection and its limits. Set `CNC_MINGW` to the llvm-mingw bin directory.
+Use `tools/measure_compact.py` for a byte-for-byte comparison of compiler outputs and
+`tools/test_profile.py` for profile, PE and cache boundary tests. Both use the local bench DLL.
+The profile planner `python3 -m tools.profile_aot` runs from the repository root.

@@ -4,12 +4,13 @@ import json
 from pathlib import Path
 import sys
 
-from . import command_coverage, controls, dashboard, visual
+from . import command_coverage, controls, dashboard, visual, wine_doctor
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    wine_doctor.configure(commands.add_parser("doctor", help="Diagnose Wine logs, UI observations and FEX phases"))
     inspect = commands.add_parser("inspect-ui", help="Compare paired compositor captures")
     for name in ("reference", "candidate", "out"):
         inspect.add_argument("--" + name, required=True, type=Path)
@@ -26,6 +27,8 @@ def main():
     coverage.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.action == "doctor":
+            return wine_doctor.run(args)
         if args.action == "inspect-ui":
             result = visual.inspect(args.reference, args.candidate, args.out)
             print(json.dumps({key: result[key] for key in ("status", "kind", "counts")}, ensure_ascii=False))

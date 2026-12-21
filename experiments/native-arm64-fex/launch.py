@@ -942,6 +942,13 @@ def main():
                     # "window_tree_cache": false in the config asks the server every time again.
                     if cfg.get("window_tree_cache", True):
                         process_env["CADNATIVEUI_WINDOW_TREE_CACHE"] = "1"
+                    # SP5 can traverse a submenu destroyed by its owner during ExitApp.
+                    if product.year == 2025 and cfg.get("safe_submenus", True):
+                        process_env["CADNATIVEUI_SAFE_SUBMENUS"] = "1"
+                    if product.year == 2025 and cfg.get("pm_paint", True):
+                        process_env["CADNATIVEUI_PM_PAINT"] = "1"
+                    if not cfg.get("retina_dialogs", True):
+                        process_env["CADNATIVEUI_STOCK_DIALOGS"] = "1"
                     # CADNATIVEUI_EXEC_TRACKING: the rebuilt ntdll.dll keeps FEX's list of executable
                     # memory with Wine's, so x64 code no longer dies "execute access" in executable pages
                     # (ui-lab/CADNativeUI/build_pe.py). "exec_tracking": false in the config does as the

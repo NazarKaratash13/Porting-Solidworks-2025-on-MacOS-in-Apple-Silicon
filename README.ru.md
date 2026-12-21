@@ -6,6 +6,8 @@ Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной
 
 ![MyCNC с RealView, тенями и ambient occlusion на Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
+Для локальной диагностики откройте [Wine Doctor.command](Wine%20Doctor.command) из исходников проекта. [Как проверить окна в Retina](docs/WINE_DOCTOR_RU.md) · [Результаты по Wine, AOT и установке](docs/CAD_PERFORMANCE_RU.md)
+
 ## Новое в v0.7.0
 
 - **Таблицы параметров в Excel для Mac.** Одна модель и много конфигураций: книга задаёт размеры, материалы, погашенные элементы и пользовательские свойства. Изменения из SOLIDWORKS возвращаются в книгу.

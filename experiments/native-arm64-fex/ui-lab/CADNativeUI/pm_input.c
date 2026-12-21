@@ -3,6 +3,8 @@
  *   PmInput.exe <pid> list               confirmation buttons and section headers
  *   PmInput.exe 0 windows                visible top-level windows of every process
  *   PmInput.exe <pid> click accept|cancel
+ *   PmInput.exe <pid> press <decimal-hwnd> <control-id>
+ *   PmInput.exe <pid> options <decimal-dialog-hwnd> down|cancel
  *
  * "click" drives the mouse through SendInput, i.e. Wine's hardware input path:
  * the pointer moves onto the button in steps (so its hover code runs), rests,
@@ -187,7 +189,7 @@ static int inspect_frame(const WCHAR *argument)
     return 0;
 }
 
-static void send_mouse(DWORD flags, LONG x, LONG y)
+static BOOL send_mouse(DWORD flags, LONG x, LONG y)
 {
     INPUT input = {.type = INPUT_MOUSE};
     LONG left = GetSystemMetrics(SM_XVIRTUALSCREEN), top = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -195,8 +197,67 @@ static void send_mouse(DWORD flags, LONG x, LONG y)
     input.mi.dx = (LONG)(((x - left) * 65535LL + width / 2) / (width - 1));
     input.mi.dy = (LONG)(((y - top) * 65535LL + height / 2) / (height - 1));
     input.mi.dwFlags = flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-    if (SendInput(1, &input, sizeof(input)) != 1)
-        fprintf(stderr, "SendInput failed: %lu\n", (unsigned long)GetLastError());
+    if (SendInput(1, &input, sizeof(input)) == 1) return TRUE;
+    fprintf(stderr, "SendInput failed: %lu\n", (unsigned long)GetLastError());
+    return FALSE;
+}
+
+/* Restrict hardware input to the observed, unobscured button of the QA page.
+ * A command change or recycled HWND must never click through to the document. */
+static BOOL page_target(HWND button, int id, POINT pt)
+{
+    DWORD process = 0;
+    WCHAR name[32];
+    HWND parent = GetParent(button), root = GetAncestor(button, GA_ROOT);
+    return GetWindowThreadProcessId(button, &process) && process == pid &&
+           root && GetDpiForWindow(root) == 192 && !IsIconic(root) && IsWindowEnabled(root) &&
+           GetClassNameW(button, name, ARRAYSIZE(name)) && !wcscmp(name, L"Button") &&
+           GetDlgCtrlID(button) == id && parent && parent_titled(GetParent(parent), L"dvePage ScrollView") &&
+           IsWindowVisible(button) && IsWindowEnabled(button) && WindowFromPoint(pt) == button;
+}
+
+static int press_control(const WCHAR *handle, const WCHAR *ident)
+{
+    WCHAR *end;
+    POINT pt, actual;
+    RECT rect;
+    HWND target = (HWND)(UINT_PTR)wcstoull(handle, &end, 10);
+    if (!target || *end || errno || !GetWindowRect(target, &rect)) return 8;
+    long id = wcstol(ident, &end, 10);
+    if (id <= 0 || *end || errno) return 8;
+    pt.x = (rect.left + rect.right) / 2;
+    pt.y = (rect.top + rect.bottom) / 2;
+    if (!page_target(target, id, pt) || !send_mouse(MOUSEEVENTF_MOVE, pt.x, pt.y)) return 9;
+    Sleep(90);
+    if (!GetCursorPos(&actual) || !page_target(target, id, actual)) return 10;
+    if (!send_mouse(MOUSEEVENTF_LEFTDOWN, actual.x, actual.y)) return 11;
+    Sleep(55);
+    if (!send_mouse(MOUSEEVENTF_LEFTUP, actual.x, actual.y)) return 12;
+    return 0;
+}
+
+/* Only the QA copy's system options sheet. Its modal COM call is outstanding,
+ * so a second request through the same COM bridge would deadlock. */
+static int options_action(const WCHAR *handle, const WCHAR *action)
+{
+    DWORD process = 0;
+    WCHAR name[48], *end;
+    HWND dialog = (HWND)(UINT_PTR)wcstoull(handle, &end, 10), tree, cancel;
+    if (!dialog || *end || errno || !GetWindowThreadProcessId(dialog, &process) ||
+        process != pid || !IsWindowVisible(dialog) || !IsWindowEnabled(dialog) ||
+        GetDpiForWindow(dialog) != 192 || !GetClassNameW(dialog, name, ARRAYSIZE(name)) ||
+        wcscmp(name, L"#32770") || !GetDlgItem(dialog, 1849) || !GetDlgItem(dialog, 1904)) return 8;
+    tree = GetDlgItem(dialog, 80);
+    if (!tree || !GetClassNameW(tree, name, ARRAYSIZE(name)) || wcscmp(name, L"SysTreeView32")) return 9;
+    if (!wcscmp(action, L"down") && IsWindowVisible(tree) && IsWindowEnabled(tree))
+        return !(PostMessageW(tree, WM_KEYDOWN, VK_DOWN, 0x1500001) &&
+                 PostMessageW(tree, WM_KEYUP, VK_DOWN, 0xc1500001));
+    cancel = GetDlgItem(dialog, IDCANCEL);
+    if (!wcscmp(action, L"cancel") && cancel && IsWindowVisible(cancel) && IsWindowEnabled(cancel) &&
+        GetClassNameW(cancel, name, ARRAYSIZE(name)) && !wcscmp(name, L"Button") &&
+        GetWindowTextW(cancel, name, ARRAYSIZE(name)) && wcsstr(name, L"Cancel"))
+        return !PostMessageW(cancel, BM_CLICK, 0, 0);
+    return 10;
 }
 
 static BOOL CALLBACK print_top(HWND hwnd, LPARAM unused)
@@ -232,6 +293,8 @@ int wmain(int argc, WCHAR **argv)
     if (!SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return 4;
     if (!wcscmp(argv[2], L"windows")) return !EnumWindows(print_top, 0);
     if (!pid) return 2;
+    if (argc == 5 && !wcscmp(argv[2], L"press")) return press_control(argv[3], argv[4]);
+    if (argc == 5 && !wcscmp(argv[2], L"options")) return options_action(argv[3], argv[4]);
     if (argc == 4 && !wcscmp(argv[2], L"inspect")) return inspect_frame(argv[3]);
     BOOL list = !wcscmp(argv[2], L"list");
     EnumWindows(visit_top, list);

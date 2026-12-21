@@ -1,0 +1,18 @@
+diff --git a/dlls/win32u/dib.c b/dlls/win32u/dib.c
+--- a/dlls/win32u/dib.c
++++ b/dlls/win32u/dib.c
+@@ -123,8 +123,12 @@
+ static BOOL is_valid_dib_format( const BITMAPINFOHEADER *info, BOOL allow_compression )
+ {
+-    if (info->biWidth <= 0) return FALSE;
+-    if (info->biHeight == 0) return FALSE;
++    if (info->biWidth <= 0 || info->biHeight == 0)
++    {
++        WARN( "cad-dib-invalid width=%d height=%d planes=%u bpp=%u compression=%u\n",
++              info->biWidth, info->biHeight, info->biPlanes, info->biBitCount, info->biCompression );
++        return FALSE;
++    }
+ 
+     if (allow_compression && (info->biCompression == BI_RLE4 || info->biCompression == BI_RLE8))
+     {
+         if (info->biHeight < 0) return FALSE;

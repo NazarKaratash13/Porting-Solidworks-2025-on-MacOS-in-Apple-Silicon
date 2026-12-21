@@ -241,16 +241,25 @@ def resource_monitor_result(report, log):
         result["status"] = "NOT TESTED"
 
 
-def close_owned_launcher(proc, bridge=None):
+def close_owned_launcher(proc, bridge=None, *, mark=None):
     if bridge:
+        if mark:
+            mark("exit-requested")
         try:
             bridge.application.call("ExitApp", timeout=10)
+            if mark:
+                mark("exit-returned")
         except bridge_error():
-            pass
+            if mark:
+                mark("exit-com-error")
         bridge.close()
+        if mark:
+            mark("bridge-closed")
     try:
         return proc.wait(timeout=45)
     except sp.TimeoutExpired:
+        if mark:
+            mark("launcher-timeout")
         proc.send_signal(signal.SIGTERM)
         try:
             return proc.wait(timeout=15)
@@ -360,11 +369,17 @@ def run(args, *, exercise=None, trace_options=None, keep=KEEP, report_name="prop
                     report["case"] = scenario(bridge, model, out, work, mark, args.action, input_guest, inspect)
                 if args.resource_monitor_stall:
                     report["resource_monitor"] = stall_owned_cad(session, proc, bridge, mark)
-                app.call("CloseDoc", model.call("GetTitle", timeout=10), timeout=12)
+                title = model.call("GetTitle", timeout=10)
+                # The command and its measurements are complete. Drop private COM references
+                # to views, documents and properties before asking the application to close.
+                bridge.release()
+                mark("objects-released")
+                app.call("CloseDoc", title, timeout=12)
                 mark("document-closed")
                 report["status"] = "FAILED" if "ui_error" in report else "PASSED"
             finally:
-                report["exit"] = close_owned_launcher(proc, bridge)
+                report["exit"] = close_owned_launcher(proc, bridge, mark=mark)
+                mark("launcher-ended")
                 observer.join(timeout=8)
                 report["log_lines"] = log.lines
                 report["discarded_matches"] = log.omitted

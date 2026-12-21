@@ -31,6 +31,9 @@ Rules:
    require negative and boundary tests. No 'success' stubs without semantics.
 10. Treat PE files as untrusted input; static inspection should never execute
     them. Do not bypass licensing/DRM or incorporate proprietary code into repo.
+11. Run macOS visual and interactive performance checks on Retina 2x, with
+    Wine at 192 DPI. Verify native pixels on both axes against Cocoa points.
+    Record missing evidence and reject scaled captures and mixed baselines.
 
 Before reporting a feature as complete, state: files changed, test command,
 actual result on the tested OS/architecture, known failures, next smallest step.

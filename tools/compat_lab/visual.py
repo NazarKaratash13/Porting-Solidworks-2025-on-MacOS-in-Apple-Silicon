@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-from .capture import sha
+from .capture import retina_frame, sha
 
 SIZE = 24
 MAX_PIXELS = 24_000_000
@@ -128,6 +128,12 @@ def inspect(reference, candidate, folder):
         raise ValueError("The reference must be a live capture from a passing functional session")
     if ref["origin"] not in {"wine-macos", "native-windows"} or current["origin"] != "wine-macos":
         raise ValueError("Unsupported compositor evidence origins")
+    for metadata, frames in ((ref, reference_frames), (current, candidate_frames)):
+        if metadata["origin"] == "wine-macos":
+            for entry, image in frames:
+                if not retina_frame(image.size, entry["window"]["bounds"], guest=entry["frame_rect"],
+                                    dpi=entry.get("dpi", 0)):
+                    raise ValueError("Mac comparisons require Retina 2x, 192 DPI and aligned guest pixels")
     if ref["origin"] == "wine-macos" and ref.get("build", {}).get("graphics") != current.get("build", {}).get("graphics"):
         raise ValueError("Mac comparisons need the same graphics preset")
     keys = sorted(reference_frames[0][0]["controls"])
@@ -164,6 +170,7 @@ def inspect(reference, candidate, folder):
     status = "FAILED" if failure else "PASSED" if counts["VISUAL_MATCH"] == len(targets) else "INCONCLUSIVE"
     report = {"schema": 1, **{key: ref[key] for key in identity}, "kind": current["kind"], "status": status,
               "reference_origin": ref["origin"], "candidate_origin": current["origin"], "build": current.get("build"),
+              "candidate_scale": 2, "candidate_dpi": 192,
               "inputs": {"reference": sha(reference), "candidate": sha(candidate)},
               "targets": targets, "counts": dict(counts), "evidence": "annotated.png"}
     (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

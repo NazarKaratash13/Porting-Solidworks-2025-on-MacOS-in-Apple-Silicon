@@ -12,28 +12,36 @@ final class Capture: NSObject, SCStreamOutput {
     private let file: FileHandle
     private let evidenceDirectory: URL?
     private let imageContext: CIContext?
+    private let expected: CGSize
+    private var evidenceCount = 0
+    private var evidenceBudget = 128 * 1024 * 1024
     private var previous: UInt64?
     private var lastEvidenceStamp: UInt64 = 0
     private var timebase = mach_timebase_info_data_t()
 
-    init(file: FileHandle, evidenceDirectory: URL?) {
+    init(file: FileHandle, evidenceDirectory: URL?, expected: CGSize) {
         self.file = file
+        self.expected = expected
         self.evidenceDirectory = evidenceDirectory
         imageContext = evidenceDirectory.map { _ in CIContext(options: [.useSoftwareRenderer: true]) }
         mach_timebase_info(&timebase)
     }
 
     private func saveEvidence(_ pixels: CVPixelBuffer, at stamp: UInt64) {
-        guard stamp > lastEvidenceStamp + 400_000_000,
+        guard evidenceCount < 24, evidenceBudget > 0, stamp > lastEvidenceStamp + 400_000_000,
               let evidenceDirectory, let imageContext else { return }
         lastEvidenceStamp = stamp
+        let data = NSMutableData()
         let source = CIImage(cvPixelBuffer: pixels)
         let file = evidenceDirectory.appendingPathComponent("\(stamp).png")
         guard let image = imageContext.createCGImage(source, from: source.extent),
-              let output = CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString,
+              let output = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString,
                                                            1, nil) else { return }
         CGImageDestinationAddImage(output, image, nil)
-        CGImageDestinationFinalize(output)
+        guard CGImageDestinationFinalize(output), data.length <= evidenceBudget,
+              data.write(to: file, atomically: true) else { evidenceBudget = 0; return }
+        evidenceCount += 1
+        evidenceBudget -= data.length
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer,
@@ -51,10 +59,18 @@ final class Capture: NSObject, SCStreamOutput {
         guard let raw = CVPixelBufferGetBaseAddress(pixels) else { return }
         let width = CVPixelBufferGetWidth(pixels)
         let height = CVPixelBufferGetHeight(pixels)
+        guard width == Int(expected.width), height == Int(expected.height),
+              (frame[.scaleFactor] as? NSNumber)?.doubleValue == 2,
+              let scale = frame[.contentScale] as? NSNumber, abs(scale.doubleValue - 1) < 0.001 else {
+            FileHandle.standardError.write(Data("Expected native, unscaled Retina 2x window frames.\n".utf8))
+            exit(6)
+        }
         let stride = CVPixelBufferGetBytesPerRow(pixels)
         var hash: UInt64 = 0xcbf29ce484222325
-        for y in Swift.stride(from: height / 5, to: height * 4 / 5, by: 5) {
-            for x in Swift.stride(from: width / 5, to: width * 4 / 5, by: 5) {
+        // Bound the cost of the change detector independently of capture resolution.
+        let step = max(5, width / 160)
+        for y in Swift.stride(from: height / 5, to: height * 4 / 5, by: step) {
+            for x in Swift.stride(from: width / 5, to: width * 4 / 5, by: step) {
                 let pixel = raw.load(fromByteOffset: y * stride + 4 * x, as: UInt32.self)
                 hash = (hash ^ UInt64(pixel & 0x00fcfcfc)) &* 0x100000001b3
             }
@@ -94,19 +110,28 @@ final class Capture: NSObject, SCStreamOutput {
         let area = { (window: SCWindow) in window.frame.width * window.frame.height }
         guard let window = content.windows.filter({ $0.owningApplication?.processID == pid && $0.windowLayer == 0 })
             .max(by: { area($0) < area($1) }) else { exit(3) }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        guard #available(macOS 14.0, *), filter.pointPixelScale == 2, area(window) > 0 else {
+            FileHandle.standardError.write(Data("Use a Retina 2x screen on macOS 14 or newer.\n".utf8))
+            exit(6)
+        }
         let fd = open(args[3], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { exit(4) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        let recorder = Capture(file: file, evidenceDirectory: evidenceDirectory)
         let config = SCStreamConfiguration()
-        config.width = evidenceDirectory == nil ? 640 : 1280
-        config.height = max(2, Int(Double(config.width) * window.frame.height / window.frame.width) / 2 * 2)
+        config.width = Int((2 * window.frame.width).rounded())
+        config.height = Int((2 * window.frame.height).rounded())
+        config.ignoreShadowsSingleWindow = true
+        let recorder = Capture(file: file, evidenceDirectory: evidenceDirectory,
+                               expected: CGSize(width: config.width, height: config.height))
+        let metadata = ["capture_scale": 2, "capture_width": config.width, "capture_height": config.height]
+        try JSONEncoder().encode(metadata).write(to: URL(fileURLWithPath: args[3] + ".json"),
+                                                 options: .withoutOverwriting)
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.showsCursor = false
         config.queueDepth = 3
-        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window),
-                              configuration: config, delegate: nil)
+        let stream = SCStream(filter: filter, configuration: config, delegate: nil)
         try stream.addStreamOutput(recorder, type: .screen,
                                    sampleHandlerQueue: DispatchQueue(label: "org.swv3.display-trace"))
         try await stream.startCapture()

@@ -1,7 +1,9 @@
 """Translate the SOLIDWORKS Win32 and macOS probes into a laboratory observation."""
 from hashlib import file_digest
 import json
+import math
 from pathlib import Path
+import struct
 import subprocess as sp
 import time
 
@@ -9,6 +11,31 @@ import time
 def sha(path):
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
+
+
+def retina_frame(pixels, bounds, *, guest=None, dpi=None):
+    """Bounds are macOS points. Permit only edge rounding, never upscale the bitmap."""
+    pw, ph = pixels
+    left, top, right, bottom = bounds
+    w, h = right - left, bottom - top
+    if not all(math.isfinite(v) and v > 0 for v in (w, h, pw, ph)) or abs(pw - 2*w) > 1 or abs(ph - 2*h) > 1:
+        return False
+    if dpi is not None and dpi != 192:
+        return False
+    if guest is not None:
+        x, y, r, b = guest
+        # Non-client borders differ between the HWND and Cocoa.
+        if not (abs((r-x)/pw - 1) <= .035 and abs((b-y)/ph - 1) <= .035):
+            return False
+    return True
+
+
+def png_pixels(path):
+    with path.open("rb") as stream:
+        header = stream.read(24)
+    if len(header) != 24 or header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+        raise ValueError("Invalid compositor PNG")
+    return struct.unpack(">II", header[16:])
 
 
 def read_probe(process, output):
@@ -58,6 +85,8 @@ def propertymanager(out, host_tool, host_pid, guest, guest_pid, frame, revision,
                 window = json.loads(result.stdout)
                 if window["pid"] != host_pid:
                     raise RuntimeError("The compositor selected a different process")
+                if not retina_frame(png_pixels(path), window["bounds"], guest=before["frame_rect"], dpi=before["dpi"]):
+                    raise RuntimeError("Retina 2x and a matching 192 DPI Win32 frame are required")
                 after = read_probe(guest(guest_pid, "inspect", str(frame)), out / f"{prefix}-after.log")
                 if before == after or attempt == 3:
                     break

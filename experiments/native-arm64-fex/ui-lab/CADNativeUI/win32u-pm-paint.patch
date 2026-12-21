@@ -1,0 +1,139 @@
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -24,6 +24,7 @@
+ #endif
+ 
+ #include <assert.h>
++#include <stdlib.h>
+ #include <pthread.h>
+ #include "ntstatus.h"
+ #include "ntgdi_private.h"
+@@ -38,6 +39,7 @@
+ {
+     struct list entry;         /* entry in global DCE list */
+     HDC         hdc;
++    BOOL        sw_late; /* defer reset until reuse or detach */
+     HWND        hwnd;
+     HRGN        clip_rgn;
+     UINT        flags;
+@@ -1116,6 +1118,12 @@
+ static void release_dce( struct dce *dce )
+ {
+     if (!dce->hwnd) return;  /* already released */
++    if (dce->sw_late)
++    {
++        set_dce_flags( dce->hdc, DCHF_RESETDC );
++        set_dce_flags( dce->hdc, DCHF_DISABLEDC );
++        dce->sw_late = FALSE;
++    }
+ 
+     set_visible_region( dce->hdc, 0, &dummy_surface.rect, &dummy_surface.rect, &dummy_surface );
+     user_driver->pReleaseDC( dce->hwnd, dce->hdc );
+@@ -1179,7 +1187,9 @@
+     dc->dirty = 0;
+     if (dc->dce)
+     {
+-        if (dc->dce->count) update_visible_region( dc->dce );
++        /* EndPaint dropped the update clip. A late themed draw must see
++         * the current client region, including rows exposed by a fold. */
++        if (dc->dce->count || dc->dce->sw_late) update_visible_region( dc->dce );
+         else /* non-fatal but shouldn't happen */
+             WARN("DC is not in use!\n");
+     }
+@@ -1200,6 +1210,7 @@
+         free( dce );
+         return 0;
+     }
++    dce->sw_late   = FALSE;
+     dce->hwnd      = 0;
+     dce->clip_rgn  = 0;
+     dce->flags     = 0;
+@@ -1451,6 +1462,55 @@
+     set_thread_dpi_awareness_context( context );
+ }
+ 
++/* SP5 draws the checkbox and its caption through the cached DC after
++ * releasing it (Wine #27403). Only allow this for the specific button
++ * styles in a PropertyManager page. Do not retain a DC, change clipping,
++ * call across processes, or send messages under the user lock. */
++static BOOL sw_pm_late_paint( HWND hwnd )
++{
++    static const WCHAR button[] = {'B','u','t','t','o','n',0};
++    static const WCHAR scroll[] = {'d','v','e','P','a','g','e',' ','S','c','r','o','l','l','V','i','e','w',0};
++    static __thread int enabled;
++    WCHAR name[24];
++    UNICODE_STRING str = {.MaximumLength = sizeof(name), .Buffer = name};
++    WND *win;
++    HWND control = hwnd;
++    DWORD style;
++    BOOL match;
++
++    if (!enabled)
++    {
++        const char *opt = getenv( "CADNATIVEUI_PM_PAINT" );
++        enabled = opt && !strcmp( opt, "1" ) ? 1 : -1;
++    }
++    if (enabled < 0) return FALSE;
++    win = get_win_ptr( hwnd );
++    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
++    style = win->dwStyle;
++    hwnd = win->parent;
++    release_win_ptr( win );
++    if (!(style & WS_CHILD)) return FALSE;
++    switch (style & BS_TYPEMASK)
++    {
++    case BS_CHECKBOX:
++    case BS_AUTOCHECKBOX:
++    case BS_RADIOBUTTON:
++    case BS_AUTORADIOBUTTON:
++        break;
++    default:
++        return FALSE;
++    }
++    win = get_win_ptr( hwnd );
++    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
++    hwnd = win->parent;
++    release_win_ptr( win );
++    win = get_win_ptr( hwnd );
++    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
++    match = win->text && !wcscmp( win->text, scroll );
++    release_win_ptr( win );
++    return match && NtUserGetClassName( control, FALSE, &str ) && !wcscmp( name, button );
++}
++
+ /***********************************************************************
+  *           release_dc
+  */
+@@ -1466,13 +1526,18 @@
+     dce = get_dc_dce( hdc );
+     if (dce && dce->count && dce->hwnd)
+     {
+-        if (!(dce->flags & DCX_NORESETATTRS)) set_dce_flags( dce->hdc, DCHF_RESETDC );
++        /* Preserve the control font for its final themed draw. Clear this
++         * state before a cached HDC can be handed to any other window. */
++        dce->sw_late = (dce->flags & (DCX_CACHE | DCX_WINDOW | DCX_NORESETATTRS)) == DCX_CACHE &&
++                       sw_pm_late_paint( dce->hwnd );
++        if (!dce->sw_late && !(dce->flags & DCX_NORESETATTRS)) set_dce_flags( dce->hdc, DCHF_RESETDC );
+         if (end_paint || (dce->flags & DCX_CACHE)) delete_clip_rgn( dce );
+         if (dce->flags & DCX_CACHE)
+         {
+             dce->count = 0;
+             set_dc_pixel_format_internal( hdc, 0, &drawables );
+-            set_dce_flags( dce->hdc, DCHF_DISABLEDC );
++            if (!dce->sw_late)
++                set_dce_flags( dce->hdc, DCHF_DISABLEDC );
+         }
+         ret = TRUE;
+     }
+@@ -1573,6 +1638,11 @@
+         if (dce)
+         {
+             dce->count = 1;
++            if (dce->sw_late)
++            {
++                set_dce_flags( dce->hdc, DCHF_RESETDC );
++                dce->sw_late = FALSE;
++            }
+             set_dce_flags( dce->hdc, DCHF_ENABLEDC );
+         }
+         user_unlock();

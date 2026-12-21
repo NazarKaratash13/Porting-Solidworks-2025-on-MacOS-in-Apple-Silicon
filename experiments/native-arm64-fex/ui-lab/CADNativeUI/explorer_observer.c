@@ -8,6 +8,10 @@
 
 static DWORD pid;
 static unsigned windows, menus, events, dropped;
+/* A SOLIDWORKS part alone can have 645 HWNDs. Dialogs must fit as well.
+ * Report overflow only after seeing another item, including in child walks. */
+enum { MAX_WINDOWS = 4096, MAX_MENUS = 800 };
+static BOOL truncated;
 
 static void json_text(const WCHAR *text)
 {
@@ -36,10 +40,12 @@ static unsigned long long number(const void *p)
 
 static void menu_tree(HWND hwnd, HMENU menu, int depth)
 {
-    if (!menu || depth == 8) return;
+    if (!menu) return;
+    if (depth == 8) { truncated = TRUE; return; }
     int count = GetMenuItemCount(menu);
-    for (int i = 0; i < count && menus < 800; i++)
+    for (int i = 0; i < count; i++)
     {
+        if (menus >= MAX_MENUS) { truncated = TRUE; return; }
         WCHAR label[256] = {0};
         MENUITEMINFOW info = {.cbSize = sizeof(info), .fMask = MIIM_ID|MIIM_FTYPE|MIIM_STATE|MIIM_SUBMENU|MIIM_STRING,
                               .dwTypeData = label, .cch = ARRAYSIZE(label)};
@@ -66,7 +72,7 @@ static BOOL CALLBACK window_row(HWND hwnd, LPARAM parent)
     DWORD owner = 0;
     DWORD thread = GetWindowThreadProcessId(hwnd, &owner);
     if (owner != pid) return TRUE;
-    if (windows == 650) return FALSE;
+    if (windows >= MAX_WINDOWS) { truncated = TRUE; return FALSE; }
     RECT rect, clip;
     WCHAR kind[128] = {0}, label[256] = {0};
     if (!GetWindowRect(hwnd, &rect)) return TRUE;
@@ -92,6 +98,25 @@ static BOOL CALLBACK window_row(HWND hwnd, LPARAM parent)
            (unsigned long)GetWindowLongW(hwnd,GWL_STYLE),(unsigned long)GetWindowLongW(hwnd,GWL_EXSTYLE),
            IsWindowVisible(hwnd), IsWindowEnabled(hwnd), number(WindowFromPoint(center)));
     json_text(kind);
+    if (!parent)
+    {
+        MONITORINFO info = {.cbSize = sizeof(info)};
+        printf(",\"dpi\":%u,\"maximized\":%d", GetDpiForWindow(hwnd), IsZoomed(hwnd));
+        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL), &info))
+        {
+            printf(",\"work\":");
+            rectangle(&info.rcWork);
+        }
+    }
+    if (IsWindowVisible(hwnd) && !wcscmp(kind, L"Button"))
+    {
+        DWORD_PTR check = 0;
+        DWORD type = GetWindowLongW(hwnd, GWL_STYLE) & BS_TYPEMASK;
+        if ((type == BS_CHECKBOX || type == BS_AUTOCHECKBOX || type == BS_RADIOBUTTON ||
+             type == BS_AUTORADIOBUTTON) && SendMessageTimeoutW(hwnd, BM_GETCHECK, 0, 0,
+                 SMTO_ABORTIFHUNG | SMTO_BLOCK, 100, &check))
+            printf(",\"checked\":%llu", (unsigned long long)check);
+    }
     printf(",\"label\":");
     json_text(label);
     printf(",\"rect\":");
@@ -143,9 +168,9 @@ int wmain(int argc, WCHAR **argv)
     if (!SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)) return 3;
     if (argc == 3 && !wcscmp(argv[2], L"snapshot"))
     {
-        EnumWindows(window_row, 0);
+        if (!EnumWindows(window_row, 0)) truncated = TRUE;
         printf("{\"kind\":\"complete\",\"windows\":%u,\"menus\":%u,\"truncated\":%d}\n",
-               windows, menus, windows == 650 || menus == 800);
+               windows, menus, truncated);
         return 0;
     }
     if (argc == 4 && !wcscmp(argv[2], L"ping"))

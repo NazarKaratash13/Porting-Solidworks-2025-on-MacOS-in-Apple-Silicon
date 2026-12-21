@@ -13,7 +13,7 @@ import subprocess as sp
 import time
 
 from ..api_compat import trace
-from .capture import sha
+from .capture import png_pixels, retina_frame, sha
 
 ROOT = Path(__file__).resolve().parents[2]
 LAB = ROOT / "experiments/native-arm64-fex/ui-lab/CADNativeUI"
@@ -134,7 +134,9 @@ def snapshot(wine, env, pid, path):
     result = sp.run(observer(wine, pid, "snapshot"), env=env, capture_output=True, check=True, timeout=10)
     path.write_bytes(result.stdout)
     rows = [json.loads(row) for row in result.stdout.splitlines()]
-    if not rows or rows[-1]["kind"] != "complete":
+    if (not rows or rows[-1].get("kind") != "complete" or rows[-1].get("truncated") != 0
+            or rows[-1].get("windows") != sum(row["kind"] == "window" for row in rows)
+            or rows[-1].get("menus") != sum(row["kind"] == "menu" for row in rows)):
         raise RuntimeError("The Win32 observation is incomplete")
     return rows
 
@@ -179,20 +181,57 @@ def finish_watch(proc, ready, path):
     path.write_bytes(ready + remaining)
 
 
-def record_frame(tool, pid, out):
+def panel_target(before, after, native):
+    """Only capture a new dialog if both the HWND and its projection are unique."""
+    from .explorer_evidence import projected_windows
+    new = visible_owned(after) - visible_owned(before)
+    dialogs = [r["hwnd"] for r in after if r.get("kind") == "window"
+               and r["hwnd"] in new and r["class"] == "#32770"]
+    if len(dialogs) != 1:
+        return None
+    mappings = projected_windows(after, native)
+    ids = [row["cocoa_ids"][0] for row in mappings
+           if row["hwnd"] == dialogs[0] and row["status"] == "MATCHING_BOUNDS"]
+    if len(ids) == 1 and sum(ids[0] in row["cocoa_ids"] for row in mappings) == 1:
+        return ids[0]
+    return None
+
+
+def record_frame(tool, pid, out, target=None, *, rows, native):
+    from .explorer_evidence import projected_windows
     if tool is None:
         return {"status": "NOT TESTED"}
-    capture = sp.run([tool.resolve(strict=True), "capture", str(pid), out],
+    if not native or native.get("pid") != pid:
+        return {"status": "UNAVAILABLE", "reason": "Missing Cocoa inventory for Retina validation"}
+    command = [tool.resolve(strict=True), "capture", str(pid), out]
+    if target is not None:
+        command.append(str(target))
+    capture = sp.run(command,
                      capture_output=True, text=True, timeout=14)
     if capture.returncode or not out.is_file():
         return {"status": "UNAVAILABLE", "reason": capture.stderr.strip()[:400], "exit": capture.returncode}
-    return {"status": "OBSERVED", "file": out.name, "sha256": sha(out), "window": json.loads(capture.stdout)}
+    window = json.loads(capture.stdout)
+    if window.get("pid") != pid or (target is not None and window.get("id") != target):
+        return {"status": "UNAVAILABLE", "reason": "Unexpected capture owner or window"}
+    matching = [m for m in projected_windows(rows, native) if window["id"] in m["cocoa_ids"]]
+    if len(matching) != 1 or matching[0]["status"] != "MATCHING_BOUNDS":
+        return {"status": "UNAVAILABLE", "reason": "Ambiguous Win32 frame for Retina validation"}
+    root = next(r for r in rows if r.get("kind") == "window" and r["hwnd"] == matching[0]["hwnd"])
+    pixels = png_pixels(out)
+    if root.get("dpi") != 192 or not retina_frame(pixels, window["bounds"], guest=root["rect"]):
+        return {"status": "UNAVAILABLE", "reason": "Retina 2x and 192 DPI required",
+                "pixels": pixels, "guest_dpi": root.get("dpi")}
+    return {"status": "OBSERVED", "file": out.name, "sha256": sha(out), "window": window,
+            "pixels": pixels, "scale": 2, "guest_dpi": root["dpi"], "guest_hwnd": root["hwnd"]}
 
 
 def command_effect(app, model, ident, family, expected, before, after):
     old = document_metrics(model)
-    if not app.call("RunCommand", ident, "", timeout=6):
-        return "UNAVAILABLE", {"accepted": False}
+    started = time.monotonic_ns()
+    accepted = app.call("RunCommand", ident, "", timeout=6)
+    call_ms = (time.monotonic_ns() - started) / 1e6
+    if not accepted:
+        return "UNAVAILABLE", {"accepted": False, "run_command_ms": call_ms}
     if family == "panel":
         time.sleep(.35)
         extra = sorted(visible_owned(after()) - visible_owned(before))
@@ -213,7 +252,7 @@ def command_effect(app, model, ident, family, expected, before, after):
     new = document_metrics(model)
     if old["bodies"] != new["bodies"] or not math.isclose(old["volume"], new["volume"], rel_tol=1e-8, abs_tol=1e-12):
         return "ANOMALY_GEOMETRY", {"before": old, "after": new, "accepted": True, "actual": actual}
-    return state, {"accepted": True, "actual": actual, "expected": expected}
+    return state, {"accepted": True, "actual": actual, "expected": expected, "run_command_ms": call_ms}
 
 
 
@@ -383,10 +422,13 @@ def exercise(args, helper, trace_active):
                     status = "ANOMALY_PRESENTATION"
             if family == "panel" or status.startswith("ANOMALY") or not edges:
                 try:
-                    native = cocoa_observation(args.host_inventory, host_pid, folder / "cocoa.json")
+                    native = cocoa_observation(args.host_inventory or args.host_capture, host_pid, folder / "cocoa.json")
                     if native and (folder / "cocoa.json").is_file():
                         result["cocoa"] = {"file": "cocoa.json", "sha256": sha(folder / "cocoa.json")}
-                    result["frame"] = record_frame(args.host_capture, host_pid, folder / "compositor.png")
+                    target_id = panel_target(before, after_rows, native) if family == "panel" and native else None
+                    result["frame"] = record_frame(args.host_capture, host_pid, folder / "compositor.png", target_id,
+                                                   rows=after_rows, native=native)
+                    result["frame"]["scope"] = "dialog-by-bounds" if target_id is not None else "main-window"
                 except sp.SubprocessError as error:
                     result["frame"] = {"status": "UNAVAILABLE", "reason": str(error)}
             stop = status in {"ANOMALY_UNRESPONSIVE", "INCONCLUSIVE"}
@@ -426,6 +468,8 @@ def main():
     parser.add_argument("--host-inventory", type=Path)
     parser.add_argument("--window-debug", action="store_true", help="Collect Wine window messages for one focused replay")
     parser.add_argument("--gdi-debug", action="store_true", help="Include Wine bitmap and blitter diagnostics during command phases")
+    parser.add_argument("--dib-debug", action="store_true", help="Only bitmap/blitter warnings for a focused DIB probe")
+    parser.add_argument("--menu-debug", action="store_true", help="Keep only the SP5 expired popup diagnostic from Wine menu warnings")
     parser.add_argument("--app", type=Path, default=Path("/Applications/SOLIDWORKS 2025.app"))
     parser.add_argument("--contexts", nargs="+", choices=("part", "sketch"), default=["part", "sketch"])
     parser.add_argument("--limit", type=int, default=14)
@@ -445,6 +489,8 @@ def main():
         parser.error("Use a bounded budget of 1–30 transitions. A replay requires one context.")
     if args.window_debug and not args.focus:
         parser.error("--window-debug needs a single focused command")
+    if args.dib_debug and (not args.focus or args.gdi_debug):
+        parser.error("--dib-debug needs one focused command without --gdi-debug")
     helper = runpy.run_path(str(LAB / "run_pm_api_trace.py"))
     runtime_args = argparse.Namespace(**vars(args))
     for name, value in {"qa_checkout": ROOT, "pe_compiler": None, "trace": True, "graphics": "maximum",
@@ -454,11 +500,15 @@ def main():
     options["RelayFromInclude"] = ";".join(CALLERS)
     pattern = b"|".join(re.escape(api.replace("!", ".").encode()) for api in APIS)
     operation = re.compile(rb"(?:Call|Ret)\s+(?:" + pattern + rb")\(", re.I)
-    always = re.compile(rb"loaddll:build_module Loaded|err:|SOLIDWORKS ARM64|closed its window but did not quit", re.I)
+    always = re.compile(rb"loaddll:build_module Loaded|err:|SOLIDWORKS ARM64|closed its window but did not quit|CADNativeUI skipped expired popup", re.I)
+    if args.menu_debug:
+        options["wine_debug"] += ",warn+menu"
     if args.window_debug:
         options["wine_debug"] += ",+msg,+macdrv"
     if args.gdi_debug:
         options["wine_debug"] += ",+bitmap,+bitblt"
+    if args.dib_debug:
+        options["wine_debug"] += ",warn+bitmap,warn+bitblt"
     layers = re.compile(rb":trace:(?:msg|macdrv):.*(?:WM_(?:PAINT|NCPAINT|SIZE|SHOWWINDOW)|Cocoa win|remote layer|whole_rect)")
     graphics = re.compile(rb":(?:trace|warn|fixme|err):(?:bitmap|bitblt):")
     active = [False]
@@ -467,7 +517,7 @@ def main():
         def search(self, line):
             return always.search(line) or active[0] and (
                 operation.search(line) or args.window_debug and layers.search(line)
-                or args.gdi_debug and graphics.search(line))
+                or (args.gdi_debug or args.dib_debug) and graphics.search(line))
 
     status = helper["run"](runtime_args, exercise=exercise(args, helper, active), trace_options=options,
                            keep=Scope(), report_name="session.json")

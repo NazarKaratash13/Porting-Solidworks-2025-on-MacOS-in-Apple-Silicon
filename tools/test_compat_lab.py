@@ -36,7 +36,7 @@ class InspectorTests(unittest.TestCase):
             rect = [20, 45, 70, 87]
             frames.append({
                 "file": path.name, "sha256": sha(path), "frame_rect": [0, 0, 240, 160],
-                "window": {"bounds": [2, 10, 242, 170], "id": 1 if name == "reference" else 2},
+                "window": {"bounds": [2, 10, 122, 90], "id": 1 if name == "reference" else 2}, "dpi": 192,
                 "stable": stable, "controls": {"command": {
                     "logic": "logically-hidden" if hidden else "expected-visible", "hwnd": 374,
                     "enabled": True, "hit": not blocked, "rect": [20, 45, 20, 87] if empty else rect,
@@ -53,6 +53,25 @@ class InspectorTests(unittest.TestCase):
         return result
 
     def test_compositor_positive(self):
+        self.assertEqual(self.state(self.capture("candidate"), "VISUAL_MATCH")["status"], "PASSED")
+
+    def test_retina_required_on_both_mac_samples(self):
+        for i, patch in enumerate(({"dpi": 96}, {"frame_rect": [0, 0, 120, 80]},
+                                   {"window": {"bounds": [2, 10, 242, 170]}},
+                                   {"window": {"bounds": [2, 10, 122, 170]}})):
+            path = self.capture(f"candidate-{i}")
+            data = json.loads(path.read_text())
+            data["frames"][1].update(patch)
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "Retina"):
+                visual.inspect(self.reference, path, self.root / f"result-{i}")
+
+    def test_native_windows_reference_has_no_mac_scale(self):
+        data = json.loads(self.reference.read_text())
+        data["origin"] = "native-windows"
+        for frame in data["frames"]:
+            frame["window"]["bounds"] = [0, 0, 240, 160]
+        self.reference.write_text(json.dumps(data))
         self.assertEqual(self.state(self.capture("candidate"), "VISUAL_MATCH")["status"], "PASSED")
 
     def test_deterministic_missing_glyph_leaves_live_window(self):

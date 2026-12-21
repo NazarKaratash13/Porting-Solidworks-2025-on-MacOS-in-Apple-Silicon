@@ -1,7 +1,7 @@
 LLVM_CONFIG ?= /opt/homebrew/opt/llvm/bin/llvm-config
 CXX := xcrun clang++
 CXXFLAGS := -std=c++17 -O1 -g $(shell $(LLVM_CONFIG) --cxxflags | sed 's/-fno-exceptions//; s/-std=c++[0-9]*//')
-LDFLAGS := $(shell $(LLVM_CONFIG) --ldflags) -lLLVM-22 -Wl,-rpath,$(shell $(LLVM_CONFIG) --libdir)
+LDFLAGS := $(shell $(LLVM_CONFIG) --ldflags --link-shared --libs) -Wl,-rpath,$(shell $(LLVM_CONFIG) --libdir)
 B := ../build
 
 all: $(B)/cnc-lift $(B)/cnc-dump
