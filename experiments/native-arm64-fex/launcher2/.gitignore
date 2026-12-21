@@ -1,0 +1,14 @@
+# Build outputs
+/build/
+/core/target/
+/app/.build/
+/app/.swiftpm/
+*.xcodeproj/xcuserdata/
+
+# Local release configuration and keys never go into git
+/release.local.json
+*.key
+*.keychain-db
+
+.DS_Store
+/dist/

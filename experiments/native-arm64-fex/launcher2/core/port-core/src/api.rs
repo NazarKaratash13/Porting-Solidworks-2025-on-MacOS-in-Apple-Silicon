@@ -1,0 +1,184 @@
+//! Every method the app can call. To add one: write the function in its module, add a line to
+//! [`dispatch`], add a Swift wrapper in `PortKit/CoreAPI.swift`. Arguments and results are JSON.
+
+use crate::state::{self, Roots};
+use crate::{activity, catalog, fsx, i18n, kit, launchlog, legacy, recents, redact, settings, updates};
+use crate::{CoreError, CoreResult, CORE_VERSION};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+fn arg<T: DeserializeOwned>(args: &Value, key: &str) -> CoreResult<T> {
+    serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null))
+        .map_err(|e| CoreError::bad_args(format!("{key}: {e}")))
+}
+
+fn opt<T: DeserializeOwned>(args: &Value, key: &str) -> Option<T> {
+    args.get(key).cloned().and_then(|v| serde_json::from_value(v).ok())
+}
+
+fn to<T: serde::Serialize>(v: T) -> CoreResult<Value> {
+    Ok(serde_json::to_value(v)?)
+}
+
+pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
+    match method {
+        "core.info" => to(json!({
+            "version": CORE_VERSION,
+            "languages": i18n::languages().len(),
+            "products": catalog::catalog().products.iter().map(|p| p.id.clone()).collect::<Vec<_>>(),
+        })),
+        "core.configure" => {
+            let roots: Roots = serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?;
+            state::configure(roots)?;
+            to(true)
+        }
+
+        "catalog.products" => to(catalog::catalog()),
+
+        "i18n.languages" => to(i18n::languages()),
+        "i18n.match" => to(i18n::best_match(&arg::<Vec<String>>(args, "preferred")?)),
+        "i18n.table" => to(i18n::table(&arg::<String>(args, "lang")?)),
+        "i18n.format" => {
+            let lang: String = arg(args, "lang")?;
+            let key: String = arg(args, "key")?;
+            let a: Map<String, Value> = opt(args, "args").unwrap_or_default();
+            to(i18n::format(&lang, &key, &a))
+        }
+        "i18n.check" => to(i18n::check()),
+        "i18n.keys" => to(i18n::keys()),
+
+        "settings.load" => to(settings::load(&state::roots()?)?),
+        "settings.save" => {
+            let s: settings::Settings = arg(args, "settings")?;
+            settings::save(&state::roots()?, &s)?;
+            to(s)
+        }
+        "settings.update" => {
+            let roots = state::roots()?;
+            let current = settings::load(&roots)?;
+            let s = settings::merge(&current, arg::<Value>(args, "patch")?)?;
+            settings::save(&roots, &s)?;
+            to(s)
+        }
+        "settings.set_program" => {
+            let roots = state::roots()?;
+            let mut s = settings::load(&roots)?;
+            settings::set_program_value(&mut s, &arg::<String>(args, "program")?, &arg::<String>(args, "product")?, &arg::<String>(args, "key")?, arg(args, "value")?)?;
+            settings::save(&roots, &s)?;
+            to(s)
+        }
+        "settings.engine_args" => {
+            let s = settings::load(&state::roots()?)?;
+            to(settings::engine_args(&s, &arg::<String>(args, "program")?, &arg::<String>(args, "product")?))
+        }
+
+        "programs.list" => {
+            let roots = state::roots()?;
+            to(legacy::programs(&roots, &settings::load(&roots)?))
+        }
+        "programs.languages" => {
+            let roots = state::roots()?;
+            let list = legacy::programs(&roots, &settings::load(&roots)?);
+            to(legacy::installed_languages(legacy::require(&list, &arg::<String>(args, "program")?)?))
+        }
+        "programs.record_launch" => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+            legacy::record_launch(&state::roots()?, &arg::<String>(args, "program")?, arg(args, "ok")?, opt(args, "code"), now)?;
+            to(true)
+        }
+
+        "migration.plan" => {
+            let roots = state::roots()?;
+            let defaults: Map<String, Value> = opt(args, "defaults").unwrap_or_default();
+            to(legacy::plan(&roots, &defaults, &settings::load(&roots)?))
+        }
+        "migration.apply" => {
+            let roots = state::roots()?;
+            let defaults: Map<String, Value> = opt(args, "defaults").unwrap_or_default();
+            let mut plan = legacy::plan(&roots, &defaults, &settings::load(&roots)?);
+            plan.settings.launcher.migrated_from = Some(opt::<String>(args, "from").unwrap_or_else(|| "0.7".into()));
+            settings::save(&roots, &plan.settings)?;
+            to(plan)
+        }
+
+        "recents.list" => {
+            let roots = state::roots()?;
+            let list = legacy::programs(&roots, &settings::load(&roots)?);
+            let mut drives: BTreeMap<String, PathBuf> = BTreeMap::new();
+            if let Some(home) = &roots.home {
+                drives.insert(list.home_drive.to_ascii_uppercase(), home.clone());
+            }
+            if let Some(w) = &list.workspace {
+                drives.insert("W".into(), PathBuf::from(w));
+            }
+            drives.insert("Z".into(), PathBuf::from("/"));
+            let limit = opt::<usize>(args, "limit").unwrap_or(recents::LIMIT);
+            to(recents::list(&roots, &list.programs, &drives, limit))
+        }
+        "recents.record" => {
+            recents::record(&state::roots()?, &arg::<Vec<String>>(args, "paths")?)?;
+            to(true)
+        }
+        "recents.hide" => {
+            recents::hide(&state::roots()?, &arg::<String>(args, "path")?)?;
+            to(true)
+        }
+
+        "activity.grid" => {
+            let mut req: activity::GridRequest = serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?;
+            if req.path.is_none() && req.days.is_none() {
+                let roots = state::roots()?;
+                let product = opt::<String>(args, "product").unwrap_or_else(|| "solidworks".into());
+                req.path = Some(usage_file(&roots, &product).to_string_lossy().to_string());
+            }
+            to(activity::grid(&req)?)
+        }
+
+        "updates.check" => {
+            let req: updates::CheckRequest = serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?;
+            to(updates::check(&req)?)
+        }
+        "updates.verify_file" => {
+            updates::verify_file(&arg::<String>(args, "path")?, &arg::<String>(args, "sha256")?, arg(args, "size")?)?;
+            to(true)
+        }
+        "updates.previous" => to(legacy::previous_versions(&state::roots()?)),
+
+        "kit.inspect" => to(kit::inspect(&arg::<String>(args, "path")?)?),
+        "fs.disk_usage" => to(fsx::disk_usage(Path::new(&arg::<String>(args, "path")?))),
+        "report.redact" => to(redact::redact(&arg::<String>(args, "text")?, &opt::<Vec<String>>(args, "names").unwrap_or_default())),
+        "launchlog.summarize" => {
+            let text = match opt::<String>(args, "path") {
+                Some(p) => std::fs::read_to_string(p).map_err(|e| CoreError::io("log", e))?,
+                None => arg::<String>(args, "text")?,
+            };
+            to(launchlog::summarize(&text))
+        }
+        _ => Err(CoreError::new("unknown_method", method.to_string())),
+    }
+}
+
+/// usage.json of a product: SOLIDWORKS keeps the 0.7.x file the engine writes, others their own.
+pub fn usage_file(roots: &Roots, product: &str) -> PathBuf {
+    if product == "solidworks" {
+        if let Some(l) = &roots.legacy {
+            return l.join("usage.json");
+        }
+        return roots.data.join("usage.json");
+    }
+    roots.data.join(format!("usage-{product}.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_method() {
+        assert_eq!(dispatch("nope", &Value::Null).unwrap_err().code, "unknown_method");
+        assert!(dispatch("core.info", &Value::Null).is_ok());
+        assert_eq!(dispatch("i18n.match", &json!({"preferred": ["ru-RU"]})).unwrap(), json!("ru"));
+    }
+}
