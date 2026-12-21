@@ -1,0 +1,16 @@
+{
+  "en": "A new launcher in 14 languages, a five-step installer with a trial mode, ⌘P printing of drawings, labels on PropertyManager check boxes again, and dashed hidden edges and sketch construction lines.",
+  "ru": "Новый лаунчер на 14 языках, установщик в пять шагов с пробным режимом, печать чертежей по ⌘P, подписи у флажков PropertyManager и пунктир для невидимых рёбер и вспомогательных линий эскиза.",
+  "uk": "Новий лаунчер 14 мовами, встановлювач у п'ять кроків із пробним режимом, друк креслень через ⌘P, підписи прапорців PropertyManager і пунктир для невидимих ребер та допоміжних ліній ескізу.",
+  "de": "Ein neuer Launcher in 14 Sprachen, ein Installer in fünf Schritten mit Probemodus, Drucken von Zeichnungen mit ⌘P, wieder beschriftete Kontrollkästchen im PropertyManager sowie gestrichelte verdeckte Kanten und Konstruktionslinien.",
+  "fr": "Un nouveau lanceur en 14 langues, un installateur en cinq étapes avec mode d’essai, l’impression des mises en plan avec ⌘P, des cases du PropertyManager de nouveau légendées et des arêtes cachées et lignes de construction en pointillés.",
+  "es": "Un nuevo lanzador en 14 idiomas, un instalador de cinco pasos con modo de prueba, impresión de dibujos con ⌘P, casillas del PropertyManager otra vez con texto y aristas ocultas y líneas constructivas discontinuas.",
+  "it": "Un nuovo launcher in 14 lingue, un programma di installazione in cinque passi con modalità di prova, stampa dei disegni con ⌘P, caselle del PropertyManager di nuovo con il testo e spigoli nascosti e linee di costruzione tratteggiati.",
+  "pt-BR": "Um novo inicializador em 14 idiomas, um instalador em cinco etapas com modo de teste, impressão de desenhos com ⌘P, caixas do PropertyManager novamente com texto e arestas ocultas e linhas de construção tracejadas.",
+  "pl": "Nowy launcher w 14 językach, instalator w pięciu krokach z trybem próbnym, drukowanie rysunków przez ⌘P, ponownie podpisane pola wyboru PropertyManagera oraz przerywane krawędzie ukryte i linie konstrukcyjne szkicu.",
+  "fi": "Uusi käynnistin 14 kielellä, viisivaiheinen asennusohjelma kokeilutilalla, piirustusten tulostus ⌘P:llä, PropertyManagerin valintaruutujen tekstit takaisin sekä katkoviivaiset piilosärmät ja luonnoksen rakenneviivat.",
+  "ja": "14 言語対応の新しいランチャー、試験モード付きの 5 ステップのインストーラー、⌘P による図面の印刷、PropertyManager のチェックボックスのラベル表示、隠線とスケッチ作図線の破線表示。",
+  "ko": "14개 언어를 지원하는 새 런처, 시험 모드가 있는 5단계 설치 프로그램, ⌘P 도면 인쇄, PropertyManager 확인란 레이블 복원, 숨은 모서리와 스케치 구성선의 점선 표시.",
+  "zh-Hans": "全新启动器支持 14 种语言，五步安装程序带试运行模式，可用 ⌘P 打印工程图，PropertyManager 复选框重新显示文字，隐藏边线和草图构造线以虚线显示。",
+  "zh-Hant": "全新啟動器支援 14 種語言，五步安裝程式附試執行模式，可用 ⌘P 列印工程圖，PropertyManager 核取方塊重新顯示文字，隱藏邊線與草圖構造線以虛線顯示。"
+}
