@@ -1,0 +1,976 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ee8b1fc..5aadfb2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -168,7 +168,7 @@ install(TARGETS winemetalgl_core LIBRARY DESTINATION lib)
+ 
+ # Host tests (no GPU, no Wine).
+ add_executable(wmgl_host_tests tests/host/main.cpp tests/host/shader_tests.cpp tests/host/format_tests.cpp
+-    tests/host/fp64_tests.cpp tests/host/metalfx_tests.cpp tests/host/arb_program_tests.cpp tests/host/log_tests.cpp tests/host/settings_tests.cpp tests/host/version_tests.cpp)
++    tests/host/fp64_tests.cpp tests/host/metalfx_tests.cpp tests/host/arb_program_tests.cpp tests/host/line_stipple_tests.cpp tests/host/log_tests.cpp tests/host/settings_tests.cpp tests/host/version_tests.cpp)
+ target_link_libraries(wmgl_host_tests PRIVATE wmgl_portable)
+ 
+ # GPU tests: drive the core on pbuffers and headless layers (Metal, no Wine).
+diff --git a/src/core/draw.h b/src/core/draw.h
+index e4ca3f8..a880697 100644
+--- a/src/core/draw.h
++++ b/src/core/draw.h
+@@ -16,6 +16,7 @@
+ #include "core/metal/pipeline_cache.h"
+ #include "core/metal/transient.h"
+ #include "core/shader/compiler.h"
++#include "core/shader/line_stipple.h"
+ #include "core/stats.h"
+ #include "core/texture_storage.h"
+ #include "core/tess/tessellator.h"
+@@ -377,6 +378,13 @@ private:
+     // The clamp-to-border emulation variant the textures and samplers bound
+     // for stage `stage`'s samplers need (shader::borderVariantId; 0: none).
+     uint16_t borderVariant(LinkedProgram& program, int stage);
++    // GL_LINE_STIPPLE for a draw of `mode` (prepare's) with `program`: the
++    // shader::LineStippleMode of its pipeline variants, 0 when the draw is
++    // not of lines, the pattern is all ones or the variants cannot be built.
++    uint8_t lineStippleMode(GLenum mode, LinkedProgram& program);
++    // The fragment driver words 2..8 (shader/line_stipple.h) of the draw
++    // prepare() last made, zero without line stipple.
++    uint32_t stippleWords_[shader::kFragmentDriverWords] = {};
+     std::vector<shader::BorderSlot> borderSlots_;
+     shader::RecentBorderVariants recentBorderVariants_;
+     std::pair<Program*, size_t> imageSource(LinkedProgram& program, size_t index);
+@@ -596,7 +604,7 @@ private:
+         // Driver uniforms and each stage's (vertex, fragment) default uniforms
+         // set by bindUniforms: the owner program, its link, uniformVersion and size.
+         uint8_t driver[16];
+-        uint32_t fragmentDriver[2];
++        uint32_t fragmentDriver[shader::kFragmentDriverWords];
+         bool driverSet = false, fragmentDriverSet = false;
+         struct Uniforms {
+             const Program* owner = nullptr;
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index 7eae772..caf93ea 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -1,6 +1,7 @@
+ #include "core/draw.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -1387,9 +1388,13 @@ void DrawState::bindUniforms(id<MTLRenderCommandEncoder> encoder, LinkedProgram&
+         const shader::StageOutput& stage = program.link.stages[s];
+         if (!stage.present) continue;
+         const bool vertex = s == static_cast<int>(Stage::Vertex);
+-        if (!vertex && (stage.usesPointCoord || sampleMask_ != ~0u)) {
+-            // Fragment driver uniforms: the gl_PointCoord flip and the sample mask (compiler.cpp).
+-            const uint32_t fragmentDriver[2] = {ctx_.state.pointSpriteCoordOrigin == GL_UPPER_LEFT ? 1u : 0u, sampleMask_};
++        if (!vertex && (stage.usesPointCoord || sampleMask_ != ~0u || stippleWords_[shader::kStipplePatternWord])) {
++            // Fragment driver uniforms: the gl_PointCoord flip, the sample mask
++            // (compiler.cpp) and the line stipple state (shader/line_stipple.h).
++            uint32_t fragmentDriver[shader::kFragmentDriverWords];
++            std::memcpy(fragmentDriver, stippleWords_, sizeof(fragmentDriver));
++            fragmentDriver[0] = ctx_.state.pointSpriteCoordOrigin == GL_UPPER_LEFT ? 1u : 0u;
++            fragmentDriver[1] = sampleMask_;
+             if (!e.fragmentDriverSet || std::memcmp(e.fragmentDriver, fragmentDriver, sizeof(fragmentDriver)) != 0) {
+                 [encoder setFragmentBytes:fragmentDriver length:sizeof(fragmentDriver) atIndex:shader::kSlotDriverUniforms];
+                 std::memcpy(e.fragmentDriver, fragmentDriver, sizeof(fragmentDriver));
+@@ -1907,6 +1912,41 @@ void DrawState::applyDynamicState(id<MTLRenderCommandEncoder> encoder, const Ren
+ 
+ // --------------------------------------------------------------- prepare
+ 
++namespace {
++
++// WINEMETALGL_LOG=draw:2: how an application draws its lines, once per
++// path: by which program, with GL_LINE_STIPPLE or not, and with a 1D texture
++// in fixed-function units (the pattern SOLIDWORKS's GL4 render system
++// draws itself with: an alpha texture whose coordinate runs along the line).
++void noteLinePath(const ContextState& st, GLenum lines, const std::string& program, uint64_t programId) {
++    if (lines != GL_LINES && lines != GL_LINE_STRIP && lines != GL_LINE_LOOP && lines != GL_LINES_ADJACENCY &&
++        lines != GL_LINE_STRIP_ADJACENCY)
++        return;
++    const FixedState& f = st.fixed;
++    std::string textures;
++    if (!st.program && !st.programPipeline)
++        for (int u = 0; u < FixedState::kTextureUnits; ++u) {
++            if (!(f.textureEnables[static_cast<size_t>(u)] & FixedState::kTex1D)) continue;
++            const FixedState::TexGen& g = f.texGen[static_cast<size_t>(u)];
++            char text[160];
++            std::snprintf(text, sizeof(text), " unit %d: 1D texture, env 0x%x, texgen S %s 0x%x;", u,
++                          f.texEnv[static_cast<size_t>(u)].mode, (g.enabled & 1) ? "on" : "off", g.mode[0]);
++            textures += text;
++        }
++    char line[512];
++    std::snprintf(line, sizeof(line), "lines (mode 0x%x) by %s, GL_LINE_STIPPLE %s (pattern 0x%04x x%d), blend %s,%s", lines,
++                  program.c_str(), f.lineStipple ? "on" : "off", f.lineStipplePattern, f.lineStippleFactor,
++                  (st.blendEnable & 1) ? "on" : "off", textures.empty() ? " no 1D texture" : textures.c_str());
++    static std::mutex mutex;
++    static std::unordered_map<std::string, int> seen;
++    std::lock_guard<std::mutex> lock(mutex);
++    if (seen.size() >= 64) return;
++    const std::string key = std::to_string(programId) + line;
++    if (seen.emplace(key, 0).second) WMGL_INFO(Draw, "%s", line);
++}
++
++}  // namespace
++
+ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& primitive) {
+     stats::Timer phase(&stats::Frame::prepareQueriesNanos);
+     queriesPrepareVisibility(ctx_);
+@@ -1997,6 +2037,24 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
+     // FRAGMENT_SHADER_INVOCATIONS: a fragment function variant counts them.
+     key.countFragments = key.rasterization && queriesCounting(ctx_, kStatFragmentShaderInvocations);
+     key.mirrorColor = formats.mirrorColor;
++    // GL_LINE_STIPPLE: the fragment function discards the fragments whose
++    // pattern bit is clear (shader/line_stipple.h).
++    key.lineStipple = key.rasterization ? lineStippleMode(mode, *program) : 0;
++    if (key.rasterization && ctx_.isCompat() && logEnabled(LogLevel::Info, LogCategory::Draw))
++        noteLinePath(st, ffWideLines_ ? drawMode_ : mode,
++                     program->link.geometry.active ? profileName() + " with a geometry shader" : profileName(), program->uid);
++    std::memset(stippleWords_, 0, sizeof(stippleWords_));
++    if (key.lineStipple) {
++        static const float scale = [] {
++            const char* v = std::getenv("WINEMETALGL_LINE_STIPPLE_SCALE");
++            const float f = v ? std::strtof(v, nullptr) : 1.0f;
++            return f >= 0.25f && f <= 16.0f ? f : 1.0f;
++        }();
++        const float viewport[4] = {st.viewports[0][0], st.viewports[0][1], std::max(0.0f, st.viewports[0][2]),
++                                   std::max(0.0f, st.viewports[0][3])};
++        shader::lineStippleDriverWords(stippleWords_, static_cast<shader::LineStippleMode>(key.lineStipple),
++                                       st.fixed.lineStipplePattern, st.fixed.lineStippleFactor, viewport, scale);
++    }
+     for (int i = 0; i < 8; ++i) key.colorFormats[i] = static_cast<uint16_t>(formats.color[i]);
+     // GL_COLOR_LOGIC_OP replaces blending on unsigned normalized and integer
+     // attachments; the fragment function applies the operation (framebuffer
+@@ -2050,6 +2108,58 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
+     return encoder;
+ }
+ 
++uint8_t DrawState::lineStippleMode(GLenum mode, LinkedProgram& program) {
++    const ContextState& st = ctx_.state;
++    if (!ctx_.isCompat() || !st.fixed.lineStipple || st.fixed.lineStipplePattern == 0xffff) return 0;
++    static const bool enabled = [] {
++        const char* v = std::getenv("WINEMETALGL_LINE_STIPPLE");
++        return !v || v[0] != '0';
++    }();
++    if (!enabled) return 0;
++    // Why a draw made while GL_LINE_STIPPLE is on keeps solid lines, once per
++    // reason: WINEMETALGL_LOG=draw:2 shows which path an application's lines take.
++    auto solid = [](int reason, const char* why) -> uint8_t {
++        static std::atomic<uint32_t> told{0};
++        if (!(told.fetch_or(1u << reason) & (1u << reason))) WMGL_INFO(Draw, "GL_LINE_STIPPLE is on, lines stay solid: %s", why);
++        return 0;
++    };
++    const bool geometry = program.link.geometry.active;
++    // Wide lines are drawn as triangles (drawWideLines): the draw's own mode
++    // says they are lines. GL_LINE_LOOP and the adjacency modes are drawn as
++    // lists of segments (nativePrimitive), but GL counts on along them, as
++    // along the strips a geometry shader emits (prepare gets its output type).
++    const GLenum lines = ffWideLines_ ? drawMode_ : mode;
++    shader::LineStippleMode m = shader::kLineStippleOff;
++    switch (lines) {
++    case GL_LINES: case GL_LINES_ADJACENCY:
++        m = ffWideLines_ || geometry ? shader::kLineStippleContinuous : shader::kLineStippleSegments;
++        break;
++    case GL_LINE_STRIP: case GL_LINE_LOOP: case GL_LINE_STRIP_ADJACENCY: m = shader::kLineStippleContinuous; break;
++    default:
++        if (geometry && mode != GL_POINTS) return solid(0, "a geometry shader emits triangles (lines drawn as quads)");
++        if (mode != GL_POINTS && st.polygonMode == GL_LINE) return solid(1, "GL_LINE polygon mode");
++        // Stipple applies to lines only; filled triangles drawn while it is
++        // on may be lines an application draws as quads.
++        return mode == GL_POINTS ? 0 : solid(6, "triangles drawn while it is on (lines drawn as quads?)");
++    }
++    if (program.link.tess.active || tessInputs_.active) return solid(2, "a tessellation shader");
++    if (program.writesLayerOrViewport()) return solid(3, "gl_Layer or gl_ViewportIndex");
++    // Transform feedback draws with its capture's own vertex functions.
++    if (st.transformFeedback && st.transformFeedback->active) return solid(4, "transform feedback");
++    // The variants must build (a vertex function at the varying limit cannot
++    // take one more); a geometry shader's vertex function is checked as its
++    // pipeline is made (PipelineCache::describe falls back to solid lines).
++    if ((!geometry && !program.vertexWithLineStipple(true, 0)) ||
++        !program.fragmentVariant(false, 0, nullptr, false, false, 0, 0, false, false, true))
++        return solid(5, "the program cannot take the line stipple variant");
++    static std::once_flag noted, notedGeometry;
++    std::call_once(geometry ? notedGeometry : noted, [geometry] {
++        WMGL_INFO(Draw, "GL_LINE_STIPPLE drawn by shader variants%s (WINEMETALGL_LINE_STIPPLE=0 turns it off)",
++                  geometry ? " for geometry shader lines" : "");
++    });
++    return m;
++}
++
+ // ------------------------------------------------------------------ draws
+ 
+ namespace {
+diff --git a/src/core/metal/pipeline_cache.h b/src/core/metal/pipeline_cache.h
+index d2e4896..e7d6cb4 100644
+--- a/src/core/metal/pipeline_cache.h
++++ b/src/core/metal/pipeline_cache.h
+@@ -63,7 +63,10 @@ struct PipelineKey {
+     // Drawn by the commands of an indirect command buffer (DrawState::drawIndirectCount):
+     // MTLRenderPipelineDescriptor.supportIndirectCommandBuffers.
+     uint8_t indirectCommands;
+-    uint8_t keyPad0;  // keeps borders 16-bit aligned with no implicit padding
++    // GL_LINE_STIPPLE (shader::LineStippleMode, 0: off): the vertex and
++    // fragment functions of LinkedProgram::vertexWithLineStipple and
++    // fragmentVariant(lineStipple). Also keeps borders 16-bit aligned.
++    uint8_t lineStipple;
+     uint16_t borders[2];    // clamp-to-border emulation variants: vertex, fragment (shader::borderVariantId)
+     uint16_t colorFormats[8];  // MTLPixelFormat
+     uint16_t depthFormat, stencilFormat;
+diff --git a/src/core/metal/pipeline_cache.mm b/src/core/metal/pipeline_cache.mm
+index c72d7ea..5edbcdb 100644
+--- a/src/core/metal/pipeline_cache.mm
++++ b/src/core/metal/pipeline_cache.mm
+@@ -430,7 +430,20 @@ MTLRenderPipelineDescriptor* PipelineCache::describe(const PipelineKey& key, Lin
+     static id<MTLFunction> expandVertex = [Device::get().utilityLibrary() newFunctionWithName:@"wmgl_gs_expand_vertex"];
+     static id<MTLFunction> rotateVertex =
+         [Device::get().utilityLibrary() newFunctionWithName:@"wmgl_strips_provoking_last_vertex"];
+-    id<MTLFunction> vertex = key.geometryPass == 5 ? program.geometryInlineVertex()
++    // GL_LINE_STIPPLE: a vertex function that passes its position on and a
++    // fragment function that tests it (DrawState::prepare sets it only for
++    // lines drawn by a program without geometry or tessellation emulation).
++    // Without its vertex function (a geometry shader's, or one at the
++    // varying limit) the lines stay solid.
++    bool stipple = key.lineStipple && key.rasterization && !key.tessellation &&
++                   (key.geometryPass == 0 || key.geometryPass == 1 || key.geometryPass == 5);
++    id<MTLFunction> stippleVertex =
++        !stipple ? nil
++        : key.geometryPass ? program.geometryVertexWithLineStipple(key.geometryPass == 5, pointSizeAllowed)
++                           : program.vertexWithLineStipple(pointSizeAllowed, key.borders[0]);
++    stipple = stippleVertex != nil;
++    id<MTLFunction> vertex = stipple ? stippleVertex
++                             : key.geometryPass == 5 ? program.geometryInlineVertex()
+                              : key.geometryPass == 2 ? program.geometryKernelVertex(key.borders[0])
+                              : key.geometryPass == 3 ? expandVertex
+                              : key.geometryPass == 4 ? rotateVertex
+@@ -443,15 +456,15 @@ MTLRenderPipelineDescriptor* PipelineCache::describe(const PipelineKey& key, Lin
+                                                   : program.function(shader::Stage::Vertex);
+     id<MTLFunction> fragment =
+         key.sampleMask || key.logicOp || key.sampleShading || key.ignoreSampleMask || key.cull || key.borders[1] ||
+-                key.countFragments || key.mirrorColor
++                key.countFragments || key.mirrorColor || stipple
+             ? program.fragmentVariant(key.sampleMask, key.logicOp, key.colorFormats, key.sampleShading, key.ignoreSampleMask,
+-                                      key.cull, key.borders[1], key.countFragments, key.mirrorColor)
++                                      key.cull, key.borders[1], key.countFragments, key.mirrorColor, stipple)
+             : program.function(shader::Stage::Fragment);
+     if (!vertex) return nil;
+     MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
+     desc.vertexFunction = vertex;
+     desc.fragmentFunction = key.rasterization ? fragment : nil;
+-    if (fragment && key.rasterization && !key.alphaToCoverage && !key.countFragments && !key.sampleMask &&
++    if (fragment && key.rasterization && !key.alphaToCoverage && !key.countFragments && !key.sampleMask && !stipple &&
+         std::all_of(std::begin(key.colorFormats), std::end(key.colorFormats), [](uint16_t f) { return f == 0; })) {
+         // Depth-only pass (Foundation's shadow maps, issue #12): no fragment
+         // shading for a fragment stage that can change nothing there
+diff --git a/src/core/program.h b/src/core/program.h
+index c357f73..1e122ad 100644
+--- a/src/core/program.h
++++ b/src/core/program.h
+@@ -47,12 +47,24 @@ struct LinkedProgram {
+     // (shader::fragmentWithCullDistances).
+     // `borders`: the clamp-to-border emulation variant (shader::borderVariantId; 0: none).
+     // `countInvocations`: FRAGMENT_SHADER_INVOCATIONS (shader::fragmentCountingInvocations).
++    // `lineStipple`: GL_LINE_STIPPLE's test (shader::fragmentWithLineStipple), with
++    // the vertex function of vertexWithLineStipple.
+     id<MTLFunction> fragmentVariant(bool sampleMask, unsigned logicOp, const uint16_t colorFormats[8],
+                                     bool sampleRate = false, bool ignoreSampleMask = false, unsigned cull = 0,
+-                                    uint16_t borders = 0, bool countInvocations = false, bool mirrorColor = false);
++                                    uint16_t borders = 0, bool countInvocations = false, bool mirrorColor = false,
++                                    bool lineStipple = false);
+     // The vertex function (with rasterization, with or without [[point_size]],
+     // or without rasterization) with clamp-to-border emulation variant `borders`.
+     id<MTLFunction> vertexWithBorders(bool rasterization, bool pointSize, uint16_t borders);
++    // The drawing vertex function (no geometry or tessellation emulation),
++    // with or without [[point_size]] and with clamp-to-border variant
++    // `borders`, that also passes its position on for GL_LINE_STIPPLE
++    // (shader::vertexWithLineStipple). Nil if it cannot have it.
++    id<MTLFunction> vertexWithLineStipple(bool pointSize, uint16_t borders);
++    // The same for a geometry shader's drawing vertex function: the stage
++    // that runs it inline (link.geometry.inlineVertex) or the pass-through
++    // of the kernel's emitted vertices.
++    id<MTLFunction> geometryVertexWithLineStipple(bool inlineStage, bool pointSize);
+     // A kernel (the compute stage, or the geometry or tessellation control
+     // emulation's: `output`) with clamp-to-border emulation variant `borders`.
+     id<MTLComputePipelineState> kernelWithBorders(const shader::StageOutput& output, int stage, uint16_t borders);
+@@ -150,6 +162,7 @@ private:
+     bool vertexNoRasterFailed_ = false;
+     std::unordered_map<std::string, id<MTLFunction>> fragmentVariants_;  // nil entries: failed
+     std::unordered_map<std::string, id<MTLFunction>> borderVertex_;
++    std::unordered_map<std::string, id<MTLFunction>> stippleVertex_;  // nil entries: failed
+     std::unordered_map<std::string, id<MTLFunction>> postTessellation_;  // nil entries: failed
+     std::unordered_map<uint16_t, id<MTLFunction>> geometryVertex_;  // nil entries: failed
+     std::unordered_map<std::string, id<MTLComputePipelineState>> borderKernels_;
+diff --git a/src/core/program.mm b/src/core/program.mm
+index a128454..6f31670 100644
+--- a/src/core/program.mm
++++ b/src/core/program.mm
+@@ -321,16 +321,16 @@ bool LinkedProgram::writesSampleMask() { return (outputFlags() & kWritesSampleMa
+ 
+ id<MTLFunction> LinkedProgram::fragmentVariant(bool sampleMask, unsigned logicOp, const uint16_t colorFormats[8],
+                                                bool sampleRate, bool ignoreSampleMask, unsigned cull, uint16_t borders,
+-                                               bool countInvocations, bool mirrorColor) {
++                                               bool countInvocations, bool mirrorColor, bool lineStipple) {
+     if (pipeline) {
+         const auto& fs = stageExecutable[static_cast<int>(shader::Stage::Fragment)];
+         return fs ? fs->fragmentVariant(sampleMask, logicOp, colorFormats, sampleRate, ignoreSampleMask, cull, borders,
+-                                        countInvocations, mirrorColor)
++                                        countInvocations, mirrorColor, lineStipple)
+                   : nil;
+     }
+     std::string key = std::string(sampleMask ? "m" : "-") + (sampleRate ? "s" : "-") + (ignoreSampleMask ? "i" : "-") +
+                       (countInvocations ? "n" : "-") + std::to_string(logicOp) + "c" + std::to_string(cull) + "b" +
+-                      std::to_string(borders) + (mirrorColor ? "f" : "-");
++                      std::to_string(borders) + (mirrorColor ? "f" : "-") + (lineStipple ? "l" : "-");
+     if (logicOp)
+         for (int i = 0; i < 8; ++i) key += "/" + std::to_string(colorFormats[i]);
+     std::lock_guard<std::mutex> lock(mutex_);
+@@ -340,6 +340,9 @@ id<MTLFunction> LinkedProgram::fragmentVariant(bool sampleMask, unsigned logicOp
+     if (!msl.empty() && borders) msl = shader::mslWithBorders(msl, shader::borderVariantDefinitions(borders));
+     // Counted before the cull test is added, which then runs first: culled primitives have no fragments.
+     if (!msl.empty() && countInvocations) msl = shader::fragmentCountingInvocations(msl);
++    // Before the cull test, which then runs first; the driver buffer
++    // parameter it adds serves the sample mask variant too.
++    if (!msl.empty() && lineStipple) msl = shader::fragmentWithLineStipple(msl);
+     if (!msl.empty() && cull) msl = shader::fragmentWithCullDistances(msl, static_cast<int>(cull));
+     // Both destinations receive the original output before logic ops read
+     // each attachment's destination value.
+@@ -428,6 +431,42 @@ id<MTLFunction> LinkedProgram::vertexWithBorders(bool rasterization, bool pointS
+     return function;
+ }
+ 
++id<MTLFunction> LinkedProgram::vertexWithLineStipple(bool pointSize, uint16_t borders) {
++    const int vs = static_cast<int>(shader::Stage::Vertex);
++    if (pipeline) return stageExecutable[vs] ? stageExecutable[vs]->vertexWithLineStipple(pointSize, borders) : nil;
++    if (link.geometry.active || link.tess.active) return nil;
++    const std::string key = std::string(pointSize ? "p" : "-") + std::to_string(borders);
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (auto it = stippleVertex_.find(key); it != stippleVertex_.end()) return it->second;
++    const shader::StageOutput& output = link.stages[vs];
++    std::string msl = output.present ? output.msl : std::string();
++    if (!msl.empty() && !pointSize) msl = withoutPointSize(msl);
++    if (!msl.empty() && borders) msl = shader::mslWithBorders(msl, shader::borderVariantDefinitions(borders));
++    if (!msl.empty()) msl = shader::vertexWithLineStipple(msl);
++    id<MTLFunction> function = msl.empty() ? nil : compileFunction(msl, output.entryPoint, vs);
++    stippleVertex_[key] = function;
++    return function;
++}
++
++id<MTLFunction> LinkedProgram::geometryVertexWithLineStipple(bool inlineStage, bool pointSize) {
++    if (pipeline) {
++        // As geometryInlineVertex and geometryPassthrough.
++        const auto& vs = stageExecutable[static_cast<int>(shader::Stage::Vertex)];
++        return inlineStage || !vs ? nil : vs->geometryVertexWithLineStipple(false, pointSize);
++    }
++    const std::string key = std::string("g") + (inlineStage ? "i" : "p") + (pointSize ? "p" : "-");
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (auto it = stippleVertex_.find(key); it != stippleVertex_.end()) return it->second;
++    const shader::StageOutput& output = inlineStage ? link.geometry.inlineVertex : link.geometry.passthrough;
++    std::string msl = link.geometry.active && (!inlineStage || output.present) ? output.msl : std::string();
++    if (!msl.empty() && !pointSize) msl = withoutPointSize(msl);
++    if (!msl.empty()) msl = shader::vertexWithLineStipple(msl);
++    id<MTLFunction> function =
++        msl.empty() ? nil : compileFunction(msl, output.entryPoint, static_cast<int>(shader::Stage::Geometry));
++    stippleVertex_[key] = function;
++    return function;
++}
++
+ namespace {
+ 
+ // `threads`: the work group size a compute program dispatches (0: any); the
+diff --git a/src/core/shader/compiler.cpp b/src/core/shader/compiler.cpp
+index 0795e1f..d61f8e8 100644
+--- a/src/core/shader/compiler.cpp
++++ b/src/core/shader/compiler.cpp
+@@ -1,4 +1,5 @@
+ #include "core/shader/compiler.h"
++#include "core/shader/line_stipple.h"
+ #include "core/shader/link_file_cache.h"
+ 
+ #include <glslang/Public/ResourceLimits.h>
+@@ -562,6 +563,91 @@ std::string fragmentWithCullDistances(const std::string& msl, int count) {
+     return out;
+ }
+ 
++std::string vertexWithLineStipple(const std::string& msl) {
++    const std::string member = "struct main0_out\n{\n";
++    const size_t fn = msl.find("vertex main0_out main0(");
++    const size_t structAt = msl.find(member);
++    if (fn == std::string::npos || structAt == std::string::npos || structAt > fn) return std::string();
++    const size_t structEnd = msl.find("};", structAt);
++    const size_t position = msl.find(" [[position", structAt);
++    if (position == std::string::npos || position > structEnd) return std::string();
++    const size_t nameStart = msl.rfind(' ', position - 1) + 1;
++    const std::string name = msl.substr(nameStart, position - nameStart);
++    // After everything the function does to the position (the Y flip and
++    // depth remap come before its return), so it is what Metal rasterizes.
++    const std::string assign = "out.wmgl_stipple = out." + name + "; ";
++    std::string main = msl.substr(fn);
++    size_t returns = 0;
++    for (size_t at = main.find("return out;"); at != std::string::npos; at = main.find("return out;", at + assign.size() + 11)) {
++        main.insert(at, assign);
++        ++returns;
++    }
++    if (!returns) return std::string();
++    std::string head = msl.substr(0, fn);
++    head.insert(structAt + member.size(), "    float4 wmgl_stipple [[user(wmgl_stipple)]];\n");
++    return head + main;
++}
++
++// The words fragmentWithLineStipple's code reads.
++static_assert(kStipplePatternWord == 2 && kStippleFactorWord == 3 && kStippleViewportWord == 4 && kStippleScaleWord == 8);
++
++std::string fragmentWithLineStipple(const std::string& msl) {
++    std::string out = msl;
++    size_t fn = out.find("fragment main0_out main0(");
++    if (fn == std::string::npos) fn = out.find("fragment void main0(");
++    if (fn == std::string::npos) return std::string();
++    const std::string inStruct = "struct main0_in\n{\n";
++    size_t structAt = out.find(inStruct);
++    if (structAt == std::string::npos || structAt > fn) {
++        const size_t open = out.find('(', fn);
++        const bool noParameters = out[open + 1] == ')';
++        out.insert(open + 1, std::string("main0_in in [[stage_in]]") + (noParameters ? "" : ", "));
++        // Before the function's line, which may start with [[early_fragment_tests]].
++        const size_t line = out.rfind('\n', fn) + 1;
++        out.insert(line, inStruct + "};\n\n");
++        structAt = line;
++    }
++    out.insert(out.find("};", structAt), "    float4 wmgl_stipple [[user(wmgl_stipple), flat]];\n");
++    fn = out.find("fragment ", structAt);
++    // The parameter list's closing parenthesis ([[buffer(N)]] has its own).
++    const size_t open = out.find('(', fn);
++    size_t close = open + 1;
++    for (int depth = 1; close < out.size() && depth; ++close) depth += out[close] == '(' ? 1 : out[close] == ')' ? -1 : 0;
++    std::string parameters = out.substr(open + 1, close - open - 2);
++    std::string added;
++    if (parameters.find("wmgl_fs_driver [[buffer(") == std::string::npos)
++        added += "constant uint* wmgl_fs_driver [[buffer(" + std::to_string(kSlotDriverUniforms) + ")]]";
++    // The fragment's window position: the shader's own [[position]] input
++    // (gl_FragCoord) if it has one, as Metal takes one only.
++    std::string frag = "wmgl_stipple_frag";
++    if (const size_t at = parameters.find(" [[position]]"); at != std::string::npos) {
++        const size_t begin = parameters.rfind(' ', at - 1) + 1;
++        frag = parameters.substr(begin, at - begin);
++    } else {
++        added += std::string(added.empty() ? "" : ", ") + "float4 wmgl_stipple_frag [[position]]";
++    }
++    if (!added.empty()) out.insert(open + 1, added + (parameters.find_first_not_of(' ') == std::string::npos ? "" : ", "));
++    const std::string d = "wmgl_fs_driver[";
++    const std::string test =
++        "\n    {\n"
++        "        float4 wmgl_sa = in.wmgl_stipple;\n"
++        "        float wmgl_sw = abs(wmgl_sa.w) > 1e-30 ? wmgl_sa.w : 1e-30;\n"
++        "        float2 wmgl_sh = float2(as_type<float>(" + d + "4]), as_type<float>(" + d + "5]));\n"
++        "        float2 wmgl_so = float2(as_type<float>(" + d + "6]), as_type<float>(" + d + "7]));\n"
++        "        float2 wmgl_sp = float2(wmgl_sa.x / wmgl_sw + 1.0, 1.0 - wmgl_sa.y / wmgl_sw) * wmgl_sh + wmgl_so;\n"
++        "        float2 wmgl_sd = " + frag + ".xy - wmgl_sp;\n"
++        "        bool wmgl_sx = abs(wmgl_sd.x) >= abs(wmgl_sd.y);\n"
++        "        float wmgl_sc = (" + d + "2] >> 16) == 1u ? (wmgl_sx ? abs(wmgl_sd.x) : abs(wmgl_sd.y))\n"
++        "                                               : (wmgl_sx ? " + frag + ".x : " + frag + ".y);\n"
++        "        uint wmgl_sn = uint(max(floor(wmgl_sc * as_type<float>(" + d + "8])), 0.0)) / max(" + d + "3], 1u);\n"
++        "        if (((" + d + "2] >> (wmgl_sn & 15u)) & 1u) == 0u)\n"
++        "            discard_fragment();\n"
++        "    }";
++    // The body's brace: the parameters have none.
++    out.insert(out.find('{', out.find("fragment ", structAt)) + 1, test);
++    return out;
++}
++
+ std::string fragmentCountingInvocations(const std::string& msl) {
+     std::string out = msl;
+     size_t fn = out.find("fragment main0_out main0(");
+diff --git a/src/core/shader/compiler.h b/src/core/shader/compiler.h
+index e48858a..7d1b4e9 100644
+--- a/src/core/shader/compiler.h
++++ b/src/core/shader/compiler.h
+@@ -514,6 +514,15 @@ std::string fragmentIgnoringSampleMask(const std::string& msl);
+ // addCullDistances). Empty if the stage has no entry point.
+ std::string fragmentWithCullDistances(const std::string& msl, int count);
+ 
++// GL_LINE_STIPPLE (line_stipple.h): the vertex function also writes its
++// final clip position to the [[user(wmgl_stipple)]] varying, and the
++// fragment function takes it flat (the provoking vertex's) and discards the
++// fragments whose pattern bit is clear, from words 2..8 of buffer
++// kSlotDriverUniforms. Empty if the stage has no entry point or output
++// position.
++std::string vertexWithLineStipple(const std::string& msl);
++std::string fragmentWithLineStipple(const std::string& msl);
++
+ // GL 4.6 FRAGMENT_SHADER_INVOCATIONS: the fragment function counts its
+ // invocations into the uint at buffer kSlotFragmentInvocations. Empty if the
+ // stage has no entry point.
+diff --git a/src/core/shader/line_stipple.h b/src/core/shader/line_stipple.h
+new file mode 100644
+index 0000000..a04de75
+--- /dev/null
++++ b/src/core/shader/line_stipple.h
+@@ -0,0 +1,85 @@
++// GL_LINE_STIPPLE (compatibility profile, GL 4.6 compatibility section
++// 14.5.2.1): a line fragment is drawn when bit ((s / factor) mod 16) of the
++// pattern is set, where s counts the fragments since the start of the line.
++//
++// Metal has no line stipple, so the counter is rebuilt in the fragment
++// function from the window position of the fragment and of the line's
++// provoking vertex (a flat varying the vertex function adds,
++// shader::vertexWithLineStipple / fragmentWithLineStipple):
++//
++// - kLineStippleSegments (GL_LINES): s is the distance from that vertex
++//   along the major axis, the number of fragments GL's rasterization makes
++//   (one per pixel of the major axis). The counter starts again at every
++//   segment, as GL resets it for independent lines.
++// - kLineStippleContinuous (GL_LINE_STRIP, GL_LINE_LOOP, wide lines): GL
++//   carries the counter on from one segment to the next. That needs the
++//   window length of every earlier segment, which a vertex does not know,
++//   so s is the fragment's own window coordinate on the major axis: the
++//   dashes run on across the joints of a strip on that axis (a curve
++//   tessellated into many short segments stays dashed), only shifting
++//   their phase where the major axis changes.
++//
++// Words 2 to 8 of the fragment driver uniforms (buffer kSlotDriverUniforms,
++// words 0 and 1 are the point coordinate flip and the sample mask) carry the
++// state; this header is the layout and a C++ copy of the fragment test,
++// which the host tests check against GL's counter.
++#pragma once
++
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++
++namespace wmgl::shader {
++
++enum LineStippleMode : uint8_t { kLineStippleOff = 0, kLineStippleSegments = 1, kLineStippleContinuous = 2 };
++
++// Fragment driver uniform words.
++constexpr int kFragmentDriverWords = 9;
++constexpr int kStipplePatternWord = 2;  // pattern | mode << 16
++constexpr int kStippleFactorWord = 3;   // repeat factor, 1..256
++constexpr int kStippleViewportWord = 4; // 4, 5: half the viewport size; 6, 7: its origin (floats)
++constexpr int kStippleScaleWord = 8;    // fragments per window pixel (float, 1 or 1 / WINEMETALGL_LINE_STIPPLE_SCALE)
++
++inline uint32_t floatBits(float f) {
++    uint32_t u;
++    std::memcpy(&u, &f, sizeof(u));
++    return u;
++}
++
++inline float bitsFloat(uint32_t u) {
++    float f;
++    std::memcpy(&f, &u, sizeof(f));
++    return f;
++}
++
++// Fills words 2..8 of `words`.
++inline void lineStippleDriverWords(uint32_t* words, LineStippleMode mode, uint16_t pattern, int factor,
++                                   const float viewport[4], float scale) {
++    words[kStipplePatternWord] = pattern | static_cast<uint32_t>(mode) << 16;
++    words[kStippleFactorWord] = static_cast<uint32_t>(factor < 1 ? 1 : factor > 256 ? 256 : factor);
++    words[kStippleViewportWord + 0] = floatBits(viewport[2] * 0.5f);
++    words[kStippleViewportWord + 1] = floatBits(viewport[3] * 0.5f);
++    words[kStippleViewportWord + 2] = floatBits(viewport[0]);
++    words[kStippleViewportWord + 3] = floatBits(viewport[1]);
++    words[kStippleScaleWord] = floatBits(scale > 0 ? 1.0f / scale : 1.0f);
++}
++
++// The fragment test of fragmentWithLineStipple, in C++: `anchor` is the
++// provoking vertex's clip position as the vertex function wrote it (Y
++// already flipped for Metal), `position` the fragment's [[position]].
++inline bool lineStippleKeeps(const uint32_t* words, const float anchor[4], float px, float py) {
++    const float w = std::fabs(anchor[3]) > 1e-30f ? anchor[3] : 1e-30f;
++    const float hx = bitsFloat(words[kStippleViewportWord]), hy = bitsFloat(words[kStippleViewportWord + 1]);
++    const float ox = bitsFloat(words[kStippleViewportWord + 2]), oy = bitsFloat(words[kStippleViewportWord + 3]);
++    const float ax = (anchor[0] / w + 1.0f) * hx + ox, ay = (1.0f - anchor[1] / w) * hy + oy;
++    const float dx = px - ax, dy = py - ay;
++    const bool xMajor = std::fabs(dx) >= std::fabs(dy);
++    const uint32_t mode = words[kStipplePatternWord] >> 16;
++    const float s = mode == kLineStippleSegments ? (xMajor ? std::fabs(dx) : std::fabs(dy)) : (xMajor ? px : py);
++    const float scaled = std::floor(s * bitsFloat(words[kStippleScaleWord]));
++    const uint32_t n = static_cast<uint32_t>(scaled > 0 ? scaled : 0.0f) /
++                       (words[kStippleFactorWord] ? words[kStippleFactorWord] : 1u);
++    return ((words[kStipplePatternWord] >> (n & 15u)) & 1u) != 0;
++}
++
++}  // namespace wmgl::shader
+diff --git a/tests/gpu/compat_tests.cpp b/tests/gpu/compat_tests.cpp
+index 921b0fe..a77bd23 100644
+--- a/tests/gpu/compat_tests.cpp
++++ b/tests/gpu/compat_tests.cpp
+@@ -28,7 +28,8 @@
+     X(glPushAttrib) X(glPopAttrib) X(glRasterPos2f) X(glWindowPos2i) X(glBitmap) X(glDrawPixels)                \
+     X(glPixelZoom) X(glIsEnabled) X(glColorMaterial) X(glInterleavedArrays) X(glArrayElement)                  \
+     X(glFrustum) X(glMultMatrixf) X(glLoadMatrixf) X(glLineWidth) X(glPolygonStipple) X(glGetPolygonStipple) X(glRenderMode) X(glInitNames) X(glPushName) X(glLightf) X(glMaterialf) X(glTexGenf) \
+-    X(glGetMaterialfv) X(glGetMaterialiv) X(glGetLightiv) X(glTexEnvf) X(glNormalPointer) X(glTexParameteriv)
++    X(glGetMaterialfv) X(glGetMaterialiv) X(glGetLightiv) X(glTexEnvf) X(glNormalPointer) X(glTexParameteriv) \
++    X(glLineStipple)
+ 
+ #define WMGL_COMPAT_DECLARE(name) static PFN_##name name;
+ WMGL_COMPAT_FUNCS(WMGL_COMPAT_DECLARE)
+@@ -1539,6 +1540,156 @@ COMPAT_TEST(compat_wide_lines) {
+     CHECK_GL();
+ }
+ 
++// The lit pixels of row `y` (x-major) or column `x` (y-major) from `from` to
++// `to`, as runs: their lengths, alternating lit and dark, starting lit.
++static std::vector<int> lineRuns(bool row, int at, int from, int to) {
++    std::vector<int> runs;
++    const std::vector<uint8_t> px = row ? gpu::readRGBA8(from, at, to - from, 1) : gpu::readRGBA8(at, from, 1, to - from);
++    bool lit = true;
++    int length = 0;
++    for (int i = 0; i < to - from; ++i) {
++        const bool on = px[static_cast<size_t>(i) * 4] > 128 || px[static_cast<size_t>(i) * 4 + 1] > 128;
++        if (on == lit) {
++            ++length;
++            continue;
++        }
++        if (length || !runs.empty()) runs.push_back(length);
++        lit = on;
++        length = 1;
++    }
++    runs.push_back(length);
++    return runs;
++}
++
++// Whole dashes and gaps (the runs between the first and the last) are `n` long.
++static bool dashesOf(const std::vector<int>& runs, int n) {
++    if (runs.size() < 4) {
++        std::printf("  only %zu runs\n", runs.size());
++        return false;
++    }
++    for (size_t i = 1; i + 1 < runs.size(); ++i)
++        if (runs[i] != n) {
++            std::printf("  run %zu is %d pixels, want %d\n", i, runs[i], n);
++            return false;
++        }
++    return true;
++}
++
++COMPAT_TEST(compat_line_stipple) {
++    pixelProjection();
++    glColor3f(1, 0, 0);
++    glLineStipple(1, 0x00ff);
++    glEnable(GL_LINE_STIPPLE);
++    GLint pattern = 0, factor = 0;
++    glGetIntegerv(GL_LINE_STIPPLE_PATTERN, &pattern);
++    glGetIntegerv(GL_LINE_STIPPLE_REPEAT, &factor);
++    CHECK(pattern == 0x00ff && factor == 1);
++    // Immediate mode, independent lines, x-major and y-major: 8 lit, 8 dark.
++    clear();
++    glBegin(GL_LINES);
++    glVertex2f(0, 32.5f);
++    glVertex2f(64, 32.5f);
++    glVertex2f(20.5f, 0);
++    glVertex2f(20.5f, 64);
++    glEnd();
++    CHECK(dashesOf(lineRuns(true, 32, 24, 64), 8));
++    CHECK(dashesOf(lineRuns(false, 20, 0, 30), 8));
++    // A strip of short segments (a tessellated curve) stays dashed across
++    // its joints, here with a repeat factor of 2: 16 lit, 16 dark.
++    clear();
++    glLineStipple(2, 0x00ff);
++    glBegin(GL_LINE_STRIP);
++    for (int x = 0; x <= 64; x += 3) glVertex2f(static_cast<float>(x), 40.5f);
++    glEnd();
++    CHECK(dashesOf(lineRuns(true, 40, 0, 64), 16));
++    // Vertex arrays and a display list draw the same dashes.
++    glLineStipple(1, 0x0f0f);
++    clear();
++    const GLfloat verts[] = {0, 10.5f, 64, 10.5f};
++    glEnableClientState(GL_VERTEX_ARRAY);
++    glVertexPointer(2, GL_FLOAT, 0, verts);
++    glDrawArrays(GL_LINES, 0, 2);
++    glDisableClientState(GL_VERTEX_ARRAY);
++    CHECK(dashesOf(lineRuns(true, 10, 0, 64), 4));
++    clear();
++    const GLuint list = glGenLists(1);
++    glNewList(list, GL_COMPILE);
++    glBegin(GL_LINE_STRIP);
++    glVertex2f(0, 50.5f);
++    glVertex2f(30, 50.5f);
++    glVertex2f(64, 50.5f);
++    glEnd();
++    glEndList();
++    glCallList(list);
++    glDeleteLists(list, 1);
++    CHECK(dashesOf(lineRuns(true, 50, 0, 64), 4));
++    // A GLSL program draws its lines stippled too.
++    GLuint p = gpu::program("#version 120\nvoid main() { gl_Position = ftransform(); }\n",
++                            "#version 120\nvoid main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n");
++    CHECK(p != 0);
++    glLineStipple(1, 0x00ff);
++    clear();
++    glUseProgram(p);
++    glBegin(GL_LINES);
++    glVertex2f(0, 20.5f);
++    glVertex2f(64, 20.5f);
++    glEnd();
++    glUseProgram(0);
++    glDeleteProgram(p);
++    CHECK(dashesOf(lineRuns(true, 20, 0, 64), 8));
++    // Lines a geometry shader emits (SOLIDWORKS's GL4 edge shaders).
++    {
++        const char* sources[3] = {
++            "#version 150 compatibility\nvoid main() { gl_Position = ftransform(); }\n",
++            "#version 150 compatibility\nlayout(lines) in;\nlayout(line_strip, max_vertices = 2) out;\n"
++            "void main() { gl_Position = gl_in[0].gl_Position; EmitVertex();\n"
++            "  gl_Position = gl_in[1].gl_Position; EmitVertex(); EndPrimitive(); }\n",
++            "#version 150 compatibility\nvoid main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }\n"};
++        const GLenum types[3] = {GL_VERTEX_SHADER, GL_GEOMETRY_SHADER, GL_FRAGMENT_SHADER};
++        GLuint gp = glCreateProgram();
++        for (int i = 0; i < 3; ++i) {
++            GLuint sh = glCreateShader(types[i]);
++            glShaderSource(sh, 1, &sources[i], nullptr);
++            glCompileShader(sh);
++            glAttachShader(gp, sh);
++            glDeleteShader(sh);
++        }
++        glLinkProgram(gp);
++        GLint linked = 0;
++        glGetProgramiv(gp, GL_LINK_STATUS, &linked);
++        CHECK(linked == GL_TRUE);
++        clear();
++        glUseProgram(gp);
++        glBegin(GL_LINES);
++        glVertex2f(0, 44.5f);
++        glVertex2f(64, 44.5f);
++        glEnd();
++        glUseProgram(0);
++        glDeleteProgram(gp);
++        CHECK(dashesOf(lineRuns(true, 44, 0, 64), 8));
++    }
++    // Wide lines: every row of the line has the dashes.
++    clear();
++    glLineWidth(3);
++    glBegin(GL_LINES);
++    glVertex2f(0, 30);
++    glVertex2f(64, 30);
++    glEnd();
++    glLineWidth(1);
++    CHECK(dashesOf(lineRuns(true, 30, 0, 64), 8));
++    CHECK(dashesOf(lineRuns(true, 29, 0, 64), 8));
++    // Disabled, and an all-ones pattern: solid.
++    glDisable(GL_LINE_STIPPLE);
++    clear();
++    glBegin(GL_LINES);
++    glVertex2f(0, 32.5f);
++    glVertex2f(64, 32.5f);
++    glEnd();
++    CHECK(lineRuns(true, 32, 0, 64).size() == 1);
++    glLineStipple(1, 0xffff);
++    CHECK_GL();
++}
++
+ COMPAT_TEST(compat_polygon_stipple) {
+     // Rows alternate between all set and all clear.
+     GLubyte mask[128];
+diff --git a/tests/host/line_stipple_tests.cpp b/tests/host/line_stipple_tests.cpp
+new file mode 100644
+index 0000000..cd28ca7
+--- /dev/null
++++ b/tests/host/line_stipple_tests.cpp
+@@ -0,0 +1,207 @@
++// GL_LINE_STIPPLE: the shader variants (compiler.cpp) and the fragment test
++// (line_stipple.h) against GL's stipple counter.
++#include <cmath>
++#include <cstdio>
++#include <string>
++
++#include "core/shader/compiler.h"
++#include "core/shader/line_stipple.h"
++#include "test.h"
++
++using namespace wmgl::shader;
++
++namespace {
++
++LinkResult linkCompat(const char* fragment) {
++    LinkInput in;
++    in.shaders.push_back({Stage::Vertex, "#version 130\nout vec4 c;\n"
++                                         "void main() { gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex; c = gl_Color; }\n"});
++    in.shaders.push_back({Stage::Fragment, fragment});
++    LinkResult r = link(in);
++    if (!r.ok) std::fprintf(stderr, "%s\n", r.log.c_str());
++    return r;
++}
++
++size_t count(const std::string& text, const std::string& what) {
++    size_t n = 0;
++    for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) ++n;
++    return n;
++}
++
++// The clip position the vertex function writes for window position (x, y)
++// (w = 1), and the driver words, for viewport (ox, oy, width, height).
++struct Window {
++    float viewport[4];
++    void anchor(float x, float y, float out[4]) const {
++        out[0] = (x - viewport[0]) / (viewport[2] * 0.5f) - 1.0f;
++        out[1] = 1.0f - (y - viewport[1]) / (viewport[3] * 0.5f);
++        out[2] = 0.0f;
++        out[3] = 1.0f;
++    }
++};
++
++bool glBit(uint16_t pattern, int factor, int s) { return (pattern >> ((s / factor) & 15)) & 1; }
++
++// The fragments GL rasterizes for a line from (x0, y0) to (x1, y1) (window
++// coordinates at pixel centres, one fragment per pixel of the major axis),
++// checked against GL's counter s = 0, 1, ... from (x0, y0).
++int mismatches(const uint32_t* words, const Window& win, float x0, float y0, float x1, float y1, uint16_t pattern,
++               int factor) {
++    float anchor[4];
++    win.anchor(x0, y0, anchor);
++    const float dx = x1 - x0, dy = y1 - y0;
++    const bool xMajor = std::fabs(dx) >= std::fabs(dy);
++    const int n = static_cast<int>(std::fabs(xMajor ? dx : dy));
++    int bad = 0;
++    for (int s = 0; s < n; ++s) {
++        const float t = (s + 0.5f) / static_cast<float>(n);
++        const float major = (xMajor ? x0 : y0) + (xMajor ? dx : dy) * t;
++        const float minor = (xMajor ? y0 : x0) + (xMajor ? dy : dx) * t;
++        const float px = xMajor ? major : std::floor(minor) + 0.5f, py = xMajor ? std::floor(minor) + 0.5f : major;
++        if (lineStippleKeeps(words, anchor, px, py) != glBit(pattern, factor, s)) ++bad;
++    }
++    return bad;
++}
++
++}  // namespace
++
++TEST(line_stipple_vertex_variant) {
++    LinkResult r = linkCompat("#version 130\nin vec4 c; void main() { gl_FragColor = c; }\n");
++    CHECK(r.ok);
++    if (!r.ok) return;
++    const std::string& vs = r.stages[static_cast<int>(Stage::Vertex)].msl;
++    const std::string msl = vertexWithLineStipple(vs);
++    CHECK(!msl.empty());
++    CHECK(count(msl, "float4 wmgl_stipple [[user(wmgl_stipple)]];") == 1);
++    // Written after the Y flip, right before the return.
++    const size_t flip = msl.find("out.gl_Position.y = -(out.gl_Position.y)");
++    const size_t assign = msl.find("out.wmgl_stipple = out.gl_Position; return out;");
++    CHECK(flip != std::string::npos && assign != std::string::npos && flip < assign);
++    // Without an output struct there is nothing to add to.
++    CHECK(vertexWithLineStipple("fragment main0_out main0() {}").empty());
++}
++
++TEST(line_stipple_fragment_variant) {
++    // Inputs and no gl_FragCoord; gl_FragCoord; no inputs at all.
++    const char* sources[] = {"#version 130\nin vec4 c; void main() { gl_FragColor = c; }\n",
++                             "#version 130\nin vec4 c; void main() { gl_FragColor = c * gl_FragCoord.x; }\n",
++                             "#version 130\nvoid main() { gl_FragColor = vec4(1.0); }\n"};
++    for (const char* source : sources) {
++        LinkResult r = linkCompat(source);
++        CHECK(r.ok);
++        if (!r.ok) continue;
++        const std::string& fs = r.stages[static_cast<int>(Stage::Fragment)].msl;
++        const std::string msl = fragmentWithLineStipple(fs);
++        CHECK(!msl.empty());
++        CHECK(count(msl, "[[user(wmgl_stipple), flat]]") == 1);
++        CHECK(count(msl, "[[position]]") == 1);
++        CHECK(count(msl, "[[stage_in]]") == 1);
++        CHECK(count(msl, "wmgl_fs_driver [[buffer(1)]]") == 1);
++        CHECK(count(msl, "discard_fragment();") == count(fs, "discard_fragment();") + 1);
++        // The test comes first in the body.
++        const size_t body = msl.find('{', msl.find("fragment main0_out main0("));
++        const std::string first = "\n    {\n        float4 wmgl_sa = in.wmgl_stipple;";
++        CHECK(msl.compare(body + 1, first.size(), first) == 0);
++        // The sample mask variant reuses the driver buffer parameter.
++        const std::string both = fragmentWithSampleMask(msl);
++        CHECK(count(both, "wmgl_fs_driver [[buffer(1)]]") == 1);
++    }
++    const std::string withCoord = fragmentWithLineStipple(
++        linkCompat("#version 130\nin vec4 c; void main() { gl_FragColor = c * gl_FragCoord.x; }\n")
++            .stages[static_cast<int>(Stage::Fragment)]
++            .msl);
++    CHECK(withCoord.find("gl_FragCoord.xy - wmgl_sp") != std::string::npos);
++    CHECK(fragmentWithLineStipple("vertex main0_out main0() {}").empty());
++}
++
++TEST(line_stipple_matches_gl_counter) {
++    const Window win = {{0, 0, 800, 600}};
++    const uint16_t patterns[] = {0x00ff, 0xf0f0, 0x1c47, 0xaaaa, 0x0001};
++    for (uint16_t pattern : patterns)
++        for (int factor : {1, 2, 3, 7}) {
++            uint32_t words[kFragmentDriverWords] = {};
++            lineStippleDriverWords(words, kLineStippleSegments, pattern, factor, win.viewport, 1.0f);
++            // x-major, y-major, both directions, shallow and steep slopes.
++            CHECK_EQ(mismatches(words, win, 10, 20.5f, 300, 20.5f, pattern, factor), 0);
++            CHECK_EQ(mismatches(words, win, 300, 40.5f, 10, 140.5f, pattern, factor), 0);
++            CHECK_EQ(mismatches(words, win, 50.5f, 10, 60.5f, 400, pattern, factor), 0);
++            CHECK_EQ(mismatches(words, win, 400.5f, 500, 380.5f, 100, pattern, factor), 0);
++            CHECK_EQ(mismatches(words, win, 100, 100, 357, 356, pattern, factor), 0);  // the diagonal
++        }
++    // A viewport not at the origin.
++    const Window offset = {{37, 51, 640, 480}};
++    uint32_t words[kFragmentDriverWords] = {};
++    lineStippleDriverWords(words, kLineStippleSegments, 0x0f0f, 1, offset.viewport, 1.0f);
++    CHECK_EQ(mismatches(words, offset, 100, 200.5f, 500, 260.5f, 0x0f0f, 1), 0);
++}
++
++TEST(line_stipple_continues_along_strips) {
++    // A strip of 3-pixel x-major segments (a tessellated curve): GL counts on
++    // across the joints, so the dashes are as long as along one line.
++    const Window win = {{0, 0, 256, 256}};
++    uint32_t words[kFragmentDriverWords] = {};
++    lineStippleDriverWords(words, kLineStippleContinuous, 0x00ff, 2, win.viewport, 1.0f);
++    int lit = 0, runs = 0, run = 0;
++    bool previous = true;
++    for (int x = 0; x < 192; ++x) {
++        float anchor[4];
++        win.anchor(static_cast<float>(x / 3 * 3), 100.5f + static_cast<float>(x / 3 % 2), anchor);
++        const bool on = lineStippleKeeps(words, anchor, x + 0.5f, 100.5f + static_cast<float>(x / 3 % 2));
++        lit += on;
++        if (on != previous) {
++            CHECK_EQ(run, 16);
++            ++runs;
++            run = 0;
++            previous = on;
++        }
++        ++run;
++    }
++    CHECK_EQ(lit, 96);
++    CHECK(runs >= 10);
++    // y-major counts rows.
++    for (int y = 0; y < 64; ++y) {
++        float anchor[4];
++        win.anchor(10.5f, static_cast<float>(y / 3 * 3), anchor);
++        CHECK_EQ(lineStippleKeeps(words, anchor, 10.5f, y + 0.5f), glBit(0x00ff, 2, y));
++    }
++}
++
++TEST(line_stipple_scale) {
++    // WINEMETALGL_LINE_STIPPLE_SCALE = 2: a pattern bit covers two pixels.
++    const Window win = {{0, 0, 256, 256}};
++    uint32_t words[kFragmentDriverWords] = {};
++    lineStippleDriverWords(words, kLineStippleSegments, 0x00ff, 1, win.viewport, 2.0f);
++    float anchor[4];
++    win.anchor(0, 10.5f, anchor);
++    for (int x = 0; x < 64; ++x) CHECK_EQ(lineStippleKeeps(words, anchor, x + 0.5f, 10.5f), glBit(0x00ff, 1, x / 2));
++    // The factor is clamped to 1..256 as glLineStipple does.
++    lineStippleDriverWords(words, kLineStippleSegments, 0x00ff, 0, win.viewport, 1.0f);
++    CHECK_EQ(words[kStippleFactorWord], 1u);
++    lineStippleDriverWords(words, kLineStippleSegments, 0x00ff, 1000, win.viewport, 1.0f);
++    CHECK_EQ(words[kStippleFactorWord], 256u);
++}
++
++// Lines a geometry shader emits (SOLIDWORKS's edge shaders): its drawing
++// vertex functions, inline and pass-through, take the variant too.
++TEST(line_stipple_geometry_vertex_functions) {
++    LinkInput in;
++    in.shaders.push_back({Stage::Vertex, "#version 150\nin vec4 p; void main() { gl_Position = p; }\n"});
++    in.shaders.push_back({Stage::Geometry, "#version 150\nlayout(lines) in;\nlayout(line_strip, max_vertices = 2) out;\n"
++                                           "void main() { gl_Position = gl_in[0].gl_Position; EmitVertex();\n"
++                                           "  gl_Position = gl_in[1].gl_Position; EmitVertex(); EndPrimitive(); }\n"});
++    in.shaders.push_back({Stage::Fragment, "#version 150\nout vec4 o; void main() { o = vec4(1.0); }\n"});
++    LinkResult r = link(in);
++    CHECK(r.ok);
++    if (!r.ok) {
++        std::fprintf(stderr, "%s\n", r.log.c_str());
++        return;
++    }
++    CHECK(r.geometry.active);
++    CHECK(r.geometry.inlineVertex.present);
++    for (const StageOutput* output : {&r.geometry.inlineVertex, &r.geometry.passthrough}) {
++        const std::string msl = vertexWithLineStipple(output->msl);
++        CHECK(!msl.empty());
++        CHECK(count(msl, "[[user(wmgl_stipple)]]") == 1);
++        CHECK(count(msl, "out.wmgl_stipple = out.gl_Position; return out;") == count(output->msl, "return out;"));
++    }
++}
