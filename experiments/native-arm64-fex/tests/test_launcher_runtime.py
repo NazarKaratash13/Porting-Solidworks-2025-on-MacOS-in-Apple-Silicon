@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call, patch
 
-from launch import (NEW_UNITS, RELEASE_MODULES, SESSION_OVER, VENDOR, WINE_MODULES, WINE_SERVER, Registry, digest, lock, module_path,
+from launch import (FONT_REPLACEMENTS, NEW_UNITS, mapped_drive, RELEASE_MODULES, SESSION_OVER, VENDOR, WINE_MODULES, WINE_SERVER, Registry, digest, lock, module_path,
                     realview_profile, release_tree, select_language, wait_for_exit)
 from launcher_runtime import (SESSION_FILE, daily_usage, publish_session, save_usage,
                               session_bridge, temporary_registry_value)
@@ -267,3 +267,22 @@ class LauncherRuntimeTests(unittest.TestCase):
             (stock / WINE_MODULES / "ntdll.so").write_text("another MetalSharp build")
             with self.assertRaisesRegex(RuntimeError, "ntdll.so differs"):
                 release_tree(package, manifest, stock, root / "cache")
+
+class RootDriveAndFontsTests(unittest.TestCase):
+    def test_the_whole_mac_is_a_drive_while_the_session_runs_and_goes_afterwards(self):
+        with tempfile.TemporaryDirectory() as folder:
+            prefix = Path(folder).resolve()
+            (prefix / "dosdevices").mkdir()
+            with mapped_drive(prefix, "Z", Path("/")):
+                self.assertEqual((prefix / "dosdevices/z:").resolve(), Path("/"))
+            self.assertFalse((prefix / "dosdevices/z:").is_symlink())
+            (prefix / "dosdevices/z:").symlink_to("/")  # Wine's own default: kept
+            with mapped_drive(prefix, "Z", Path("/")):
+                pass
+            self.assertTrue((prefix / "dosdevices/z:").is_symlink())
+
+    def test_windows_fonts_missing_on_the_mac_map_to_arial(self):
+        self.assertEqual(FONT_REPLACEMENTS[0], r"[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]")
+        self.assertIn('"Segoe UI"="Arial"', FONT_REPLACEMENTS)
+        self.assertEqual(FONT_REPLACEMENTS[-1], "")
+
