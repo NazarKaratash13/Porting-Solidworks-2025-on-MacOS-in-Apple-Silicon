@@ -20,7 +20,30 @@ struct AppCommands: Commands {
             Button(t("action.launch_without_file")) { model.modal = .launchWithoutFile }.shortcut(.launchWithoutFile)
             Divider()
             Button(t("programs.install")) { model.openInstaller() }
+            #if PORT_BACKEND
+            if model.engine is NativeEngine {
+                Button(t("installer.trial")) { model.openInstaller(trial: true) }
+            }
+            #endif
         }
+        #if PORT_BACKEND
+        CommandGroup(replacing: .printItem) {
+            if let native = model.engine as? NativeEngine,
+               model.settings.integration("pdf_print", "enabled", default: true) {
+                Button(t("drawing.print")) {
+                    Task {
+                        if let error = await native.backend.printDrawing(savePDF: false) { model.show(notice: error) }
+                    }
+                }
+                .keyboardShortcut("p")
+                Button(t("drawing.export_pdf")) {
+                    Task {
+                        if let error = await native.backend.printDrawing(savePDF: true) { model.show(notice: error) }
+                    }
+                }
+            }
+        }
+        #endif
         CommandMenu(t("menu.view")) {
             ForEach(Page.tabs, id: \.self) { page in
                 Button(t(page.titleKey)) { model.go(page) }.shortcut(Shortcut.tab(page))

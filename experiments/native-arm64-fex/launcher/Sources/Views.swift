@@ -638,13 +638,14 @@ struct SetupView: View {
     @ObservedObject var engine: Engine
     @Binding var isPresented: Bool
     var didStart: () -> Void = {}
+    var importOnly = false
     @State private var importing = false
     @State private var runtime: URL?
     @State private var prefix: URL?
     @State private var error: String?
 
     var body: some View {
-        if engine.state == .setup && !importing {
+        if engine.state == .setup && !importing && !importOnly {
             InstallWizard(engine: engine, manager: engine.manager, chooseExisting: { importing = true }, didStart: didStart)
         } else {
             importView

@@ -1,4 +1,7 @@
 {
+  "drawing.print": "Напечатать чертёж…",
+  "drawing.export_pdf": "Экспортировать чертёж в PDF…",
+  "installer.trial": "Пробная установка…",
  "_meta": {"name": "Русский", "english": "Russian", "dir": "ltr", "fallback": "en"},
 
  "app.name.port": "Порт",
@@ -9,7 +12,7 @@
 
  "page.files": "Файлы",
  "page.programs": "Программы",
- "page.integrations": "Интеграции",
+ "page.integrations": "Программы совмещения",
  "page.settings": "Настройки",
  "page.log": "Журнал",
  "page.shortcuts": "Сочетания клавиш",

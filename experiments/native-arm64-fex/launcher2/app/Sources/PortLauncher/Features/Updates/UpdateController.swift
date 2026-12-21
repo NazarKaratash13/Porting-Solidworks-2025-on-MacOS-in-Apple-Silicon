@@ -116,18 +116,32 @@ final class UpdateController {
                 state = .ready(release)
                 return
             }
-            do {
-                let file = try await Downloader.download(release.archive.url) { progress in
-                    Task { @MainActor in self.state = .downloading(progress) }
+            #if PORT_BACKEND
+            if let native = model.engine as? NativeEngine, let url = URL(string: release.archive.url) {
+                if let error = await native.backend.installUpdate(
+                    url: url, version: release.version, size: release.archive.size, digest: release.archive.sha256,
+                    notes: release.notes, language: model.t.language, page: release.page.flatMap(URL.init(string:))
+                ) {
+                    state = .failed("download_failed")
+                    model.show(notice: error)
                 }
-                let archive = release.archive
-                try await Task.detached { try CoreAPI.verifyDownload(path: file.path, sha256: archive.sha256, size: archive.size) }.value
-                state = .ready(release)
-                // Production: BundleSwap.install(zip: file, release:) — ported from 0.7.x Updates.swift (docs/UPDATES.md).
-            } catch {
-                state = .failed((error as? CoreFailure)?.code ?? "download_failed")
+                return
             }
+            #endif
+            state = .failed("download_failed")
         }
+    }
+
+    func rollback() async {
+        guard let model else { return }
+        #if PORT_BACKEND
+        if let native = model.engine as? NativeEngine {
+            model.modal = nil
+            if let error = await native.backend.rollbackUpdate() { model.show(notice: error) }
+            return
+        }
+        #endif
+        model.unavailable("rollback")
     }
 
     /// For the developer menu: show the update dialog with a sample release.
@@ -138,33 +152,5 @@ final class UpdateController {
                               notes: model.t("whatsnew.sample_notes"))
         state = .available(release)
         model.modal = .update(release)
-    }
-}
-
-/// A download with progress, into a temporary file.
-enum Downloader {
-    static func download(_ address: String, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-        guard let url = URL(string: address) else { throw CoreFailure(code: "feed_invalid", message: address) }
-        let (bytes, response) = try await URLSession.shared.bytes(from: url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CoreFailure(code: "download_failed", message: address) }
-        let expected = max(response.expectedContentLength, 1)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("port-update-\(UUID().uuidString).zip")
-        FileManager.default.createFile(atPath: file.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: file)
-        defer { try? handle.close() }
-        var buffer = Data()
-        var received: Int64 = 0
-        for try await byte in bytes {
-            buffer.append(byte)
-            if buffer.count >= 1 << 20 {
-                try handle.write(contentsOf: buffer)
-                received += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                progress(Double(received) / Double(expected))
-            }
-        }
-        try handle.write(contentsOf: buffer)
-        progress(1)
-        return file
     }
 }

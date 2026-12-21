@@ -37,12 +37,21 @@ struct AppEnvironment: Sendable {
         let library = fm.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         let legacy = support.appendingPathComponent("SOLIDWORKS ARM64", isDirectory: true)
 
+        let testBuild = info["SWTestBuild"] as? Bool ?? false
+        let testRoot = (info["SWLauncherReviewRoot"] as? String ?? env["SOLIDWORKS_LAUNCHER_TEST"])
+            .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
         var data: URL
         var logs: URL
         if let test = env["PORT_LAUNCHER_HOME"], !test.isEmpty {
             // Tests: everything in one folder.
             data = URL(fileURLWithPath: test).appendingPathComponent("data", isDirectory: true)
             logs = URL(fileURLWithPath: test).appendingPathComponent("logs", isDirectory: true)
+        } else if let root = testRoot, testBuild {
+            data = root.appendingPathComponent("support", isDirectory: true)
+            logs = root.appendingPathComponent("logs", isDirectory: true)
+        } else if testBuild {
+            data = support.appendingPathComponent("SOLIDWORKS ARM64 Test", isDirectory: true)
+            logs = library.appendingPathComponent("Logs/SOLIDWORKS-ARM64-Test", isDirectory: true)
         } else if preview {
             data = support.appendingPathComponent("Port Launcher Preview", isDirectory: true)
             logs = library.appendingPathComponent("Logs/Port Launcher Preview", isDirectory: true)
@@ -61,11 +70,14 @@ struct AppEnvironment: Sendable {
             build: info["CFBundleVersion"] as? String ?? "dev",
             coreVersion: Core.version,
             dataFolder: data,
-            legacyFolder: fm.fileExists(atPath: legacy.path) ? legacy : nil,
+            legacyFolder: {
+                let source = testBuild ? data : legacy
+                return fm.fileExists(atPath: source.path) ? source : nil
+            }(),
             logsFolder: logs,
             home: home,
-            updateFeeds: info["PortUpdateFeeds"] as? [String] ?? [],
-            updateKeys: info["PortUpdateKeys"] as? [String] ?? [],
+            updateFeeds: testBuild ? [] : (info["SWUpdateFeeds"] as? [String] ?? info["PortUpdateFeeds"] as? [String] ?? []),
+            updateKeys: testBuild ? [] : (info["SWUpdateKeys"] as? [String] ?? info["PortUpdateKeys"] as? [String] ?? []),
             updateProduct: info["PortUpdateProduct"] as? String ?? legacyDefaultsDomain,
             repository: info["PortRepository"] as? String,
             legacyApp: legacyApp,

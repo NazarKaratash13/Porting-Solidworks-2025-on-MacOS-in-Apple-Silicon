@@ -22,6 +22,8 @@ import uuid
 import zlib
 from pathlib import Path, PureWindowsPath
 
+from solidworks_com import ComError
+
 DRAWING = 3  # swDocDRAWING
 EXPORT_PDF = 1  # swExportPdfData
 ALL_SHEETS, CURRENT_SHEET = 1, 2  # swExportDataSheetsToExport_e
@@ -29,7 +31,7 @@ SILENT_COPY = 1 | 2  # swSaveAsOptions_Silent | swSaveAsOptions_Copy: the drawin
 CURRENT_VERSION = 0
 POINT_MM = 25.4 / 72
 TOLERANCE_MM = 0.5
-KINDS = ("print", "export-pdf")  # request kinds the native menu leaves (cadnativeui_bridge.c, leave_request)
+KINDS = ("print", "export-pdf")
 
 # ISO A and ANSI sizes in mm, portrait. A sheet of another size is "custom".
 PAPERS = {"A0": (841, 1189), "A1": (594, 841), "A2": (420, 594), "A3": (297, 420), "A4": (210, 297),
@@ -313,13 +315,20 @@ class Printing:
         self.prefix, self.scratch, self.jobs, self.ask, self.which = prefix, scratch, Path(jobs), ask, which
         clean(self.jobs)
 
-    def __call__(self, application, kind):
-        destination = self.jobs / f"cad-print-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.pdf"
+    def __call__(self, application, kind, token=None):
+        if token is not None:
+            token = str(uuid.UUID(token))
+        name = token or uuid.uuid4().hex
+        destination = self.jobs / f"cad-print-{name}.pdf"
         try:
-            job = export(application, self.prefix, self.scratch, destination, self.which())
-        except PdfError as error:
-            self.ask(str(error))
-            return None
+            job = export(application, self.prefix, self.scratch, destination,
+                         "current" if kind == "print" else self.which())
+        except (PdfError, ComError, OSError) as error:
+            if token is None:
+                self.ask(str(error))
+                return None
+            self.jobs.mkdir(parents=True, exist_ok=True)
+            return write_job({"pdf": str(destination), "error": str(error)})
         job["action"] = "print" if kind == "print" else "save"
         return write_job(job)
 

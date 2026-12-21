@@ -1,4 +1,7 @@
 import AppKit
+#if canImport(SWQuickLook)
+import SWQuickLook
+#endif
 import CryptoKit
 import SwiftUI
 

@@ -739,7 +739,8 @@ class DesignTables:
 
     def step(self):
         starting = time.monotonic() < self.documents_due and self.open_documents is None
-        if not (self.requested() or self.unsaved or self.links and not starting):
+        tables_enabled = self.options().get("enabled", True) is not False
+        if not (self.requested() or tables_enabled and (self.unsaved or self.links and not starting)):
             return
         if self.bridge is None:
             self.bridge = self.start_bridge()
@@ -747,19 +748,26 @@ class DesignTables:
             return
         wanted = self.take_requests()
         try:
-            for kind in wanted:
+            tables = []
+            for request in wanted:
+                kind, _, token = request.partition(" ")
                 if kind in self.handlers:
-                    self.handlers[kind](self.application, kind)
-            tables = [kind for kind in wanted if kind not in self.handlers]
-            if tables:
-                self.open_active(tables)
-            if self.unsaved:
-                self.wait_for_save()
-            if self.links:
-                self.find_documents()
-                for link in list(self.links.values()):
-                    if link.active:
-                        self.follow(link)
+                    arguments = (self.application, kind)
+                    if re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", token):
+                        arguments += (token,)
+                    self.handlers[kind](*arguments)
+                else:
+                    tables.append(kind)
+            if tables_enabled:
+                if tables:
+                    self.open_active(tables)
+                if self.unsaved:
+                    self.wait_for_save()
+                if self.links:
+                    self.find_documents()
+                    for link in list(self.links.values()):
+                        if link.active:
+                            self.follow(link)
         finally:
             self.bridge.release()
 
@@ -770,10 +778,11 @@ class DesignTables:
         found = []
         for path in self.requested():
             try:
-                kind = path.read_text().split()[:1]
+                kind = path.read_text().strip()
             finally:
                 path.unlink(missing_ok=True)
-            found += kind
+            if kind:
+                found.append(kind)
         return found
 
     def save(self):

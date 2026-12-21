@@ -1,4 +1,7 @@
 {
+  "drawing.print": "Print drawing…",
+  "drawing.export_pdf": "Export drawing to PDF…",
+  "installer.trial": "Trial installation…",
  "_meta": {"name": "English", "english": "English", "dir": "ltr"},
 
  "app.name.port": "Port",

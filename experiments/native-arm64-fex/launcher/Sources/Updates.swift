@@ -497,9 +497,14 @@ final class LauncherUpdates: ObservableObject {
         }
     }
 
+    func install(_ verifiedRelease: UpdateRelease, engine: Engine) async {
+        release = verifiedRelease
+        await install(engine: engine)
+    }
+
     /// Puts the kept earlier version back; the current one is kept in its place, and not offered again.
     func goBack(engine: Engine) async {
-        guard let previous else { return }
+        guard let previous = PreviousVersion.find(engine.support) else { return }
         let product = source.product
         await apply(engine: engine, record: { _ in nil }, downloading: false) { installed, current, _ in
             try PreparedUpdate.unpack(previous.archive, installed: installed, current: current, product: product,

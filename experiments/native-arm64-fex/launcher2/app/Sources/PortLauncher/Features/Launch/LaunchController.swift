@@ -72,7 +72,8 @@ final class LaunchController {
             sessions[i].state = .failed(code: code, detail: detail)
             CoreAPI.recordLaunch(program: sessions[i].program.id, ok: false, code: code)
         case .exited:
-            if sessions[i].state == .launching { sessions[i].state = .stopped }
+            if case .failed = sessions[i].state { break }
+            sessions[i].state = .stopped
         }
     }
 
@@ -81,7 +82,7 @@ final class LaunchController {
         tasks[session.id]?.cancel()
         tasks[session.id] = nil
         if let i = sessions.firstIndex(where: { $0.id == session.id }) { sessions[i].state = .stopped }
-        Task { await model.engine.stop(session.id) }
+        if session.program.product == "solidworks" { Task { await model.engine.stop(session.id) } }
     }
 
     func retry(_ session: Session) {

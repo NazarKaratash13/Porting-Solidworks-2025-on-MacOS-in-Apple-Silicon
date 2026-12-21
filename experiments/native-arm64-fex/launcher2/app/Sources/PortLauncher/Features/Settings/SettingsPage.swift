@@ -242,7 +242,15 @@ struct UpdatesColumn: View {
                 }
             }
         }
-        .task { previous = CoreAPI.previousVersions() }
+        .task {
+            #if PORT_BACKEND
+            if let native = model.engine as? NativeEngine {
+                previous = native.backend.previousVersion.map { [$0] } ?? []
+                return
+            }
+            #endif
+            previous = CoreAPI.previousVersions()
+        }
     }
 
     private func statusLine(_ f: Formats) -> String {
