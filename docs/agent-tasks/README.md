@@ -18,6 +18,12 @@ Claude Code на Mac в корне репозитория:
 && python3 -B -m unittest discover -s tests` (на Mac должны проходить и 5 тестов `test_programs`,
 которые на Linux падают из-за `hdiutil`).
 
+## Ночной обходчик (19.12, ветка `lab/display-sweep`)
+
+`tools/display-sweep` сам обходит команды и окна SOLIDWORKS, сверяет картинку SaveBMP с экраном
+и импорты DLL с заглушками Wine, а Claude читает только `SUMMARY.md`. На Mac его нужно один раз
+собрать и проверить: задание [10](10-display-sweep.md).
+
 ## Правила для каждой сессии
 
 1. Отдельная ветка от последнего релизного тега: `git switch -c <ветка> v0.7.5.30`
