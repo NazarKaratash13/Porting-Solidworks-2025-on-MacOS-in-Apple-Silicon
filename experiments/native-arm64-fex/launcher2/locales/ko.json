@@ -158,6 +158,11 @@
 
  "programs.subtitle": "문서를 열 버전을 선택하세요.",
  "programs.install": "설치…",
+ "programs.menu.install": "프로그램 설치…",
+ "programs.menu.manage": "설치 관리…",
+ "drawing.print": "도면 인쇄…",
+ "drawing.export_pdf": "도면을 PDF로 내보내기…",
+ "installer.trial": "시험 설치…",
  "programs.configure": "설정",
  "programs.to_documents": "문서로",
  "programs.default": "기본",

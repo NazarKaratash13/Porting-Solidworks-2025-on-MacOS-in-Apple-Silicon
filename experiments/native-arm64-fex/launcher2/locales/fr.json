@@ -158,6 +158,11 @@
 
  "programs.subtitle": "Choisissez la version qui ouvre les documents.",
  "programs.install": "Installer…",
+ "programs.menu.install": "Installer un programme…",
+ "programs.menu.manage": "Gérer les installations…",
+ "drawing.print": "Imprimer la mise en plan…",
+ "drawing.export_pdf": "Exporter la mise en plan en PDF…",
+ "installer.trial": "Installation d’essai…",
  "programs.configure": "Configurer",
  "programs.to_documents": "Vers les documents",
  "programs.default": "Par défaut",

@@ -161,6 +161,8 @@
 
  "programs.subtitle": "Choose the version that opens documents.",
  "programs.install": "Install…",
+ "programs.menu.install": "Install a Program…",
+ "programs.menu.manage": "Manage Installations…",
  "programs.configure": "Configure",
  "programs.to_documents": "To documents",
  "programs.default": "Default",

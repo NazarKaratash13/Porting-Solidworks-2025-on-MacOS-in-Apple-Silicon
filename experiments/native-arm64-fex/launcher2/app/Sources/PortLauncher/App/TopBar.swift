@@ -33,23 +33,25 @@ struct TopBar: View {
         let label = HStack(spacing: Space.s + 2) {
             ProductGlyph(product: product, size: 24)
             Text(product?.name ?? "Port").font(.system(size: 15, weight: .bold)).foregroundStyle(Palette.ink)
-            if installedProducts.count > 1 {
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.sub)
-            }
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.sub)
             if model.env.isPreview {
                 Chip(text: t("app.preview")).help(t("app.preview_help"))
             }
         }
-        if installedProducts.count > 1 {
-            Menu {
+        // The program menu: switch programs, open the install wizard, or manage installations
+        // (the Programs page, which also holds the trial installation).
+        Menu {
+            if installedProducts.count > 1 {
                 ForEach(installedProducts) { p in
                     Button(p.name) { model.update(["launcher": ["focus_product": p.id]]) }
                 }
-            } label: { label }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        } else {
-            label
-        }
+                Divider()
+            }
+            Button(t("programs.menu.install")) { model.openInstaller() }
+                .disabled(!model.engine.capabilities.installs && !model.env.isPreview)
+            Button(t("programs.menu.manage")) { model.go(.programs) }
+        } label: { label }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
     }
 
     private var tabs: some View {

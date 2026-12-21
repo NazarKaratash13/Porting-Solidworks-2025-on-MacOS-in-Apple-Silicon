@@ -158,6 +158,11 @@
 
  "programs.subtitle": "选择用于打开文稿的版本。",
  "programs.install": "安装…",
+ "programs.menu.install": "安装程序…",
+ "programs.menu.manage": "管理安装…",
+ "drawing.print": "打印工程图…",
+ "drawing.export_pdf": "将工程图导出为 PDF…",
+ "installer.trial": "试安装…",
  "programs.configure": "配置",
  "programs.to_documents": "前往文稿",
  "programs.default": "默认",

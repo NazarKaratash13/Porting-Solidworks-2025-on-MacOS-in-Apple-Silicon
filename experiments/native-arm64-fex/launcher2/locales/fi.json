@@ -158,6 +158,11 @@
 
  "programs.subtitle": "Valitse versio, joka avaa dokumentit.",
  "programs.install": "Asenna…",
+ "programs.menu.install": "Asenna ohjelma…",
+ "programs.menu.manage": "Hallitse asennuksia…",
+ "drawing.print": "Tulosta piirustus…",
+ "drawing.export_pdf": "Vie piirustus PDF-tiedostoksi…",
+ "installer.trial": "Kokeiluasennus…",
  "programs.configure": "Määritä",
  "programs.to_documents": "Dokumentteihin",
  "programs.default": "Oletus",

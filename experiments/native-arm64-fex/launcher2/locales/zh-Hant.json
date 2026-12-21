@@ -158,6 +158,11 @@
 
  "programs.subtitle": "選擇用來打開文件的版本。",
  "programs.install": "安裝…",
+ "programs.menu.install": "安裝程式…",
+ "programs.menu.manage": "管理安裝…",
+ "drawing.print": "列印工程圖…",
+ "drawing.export_pdf": "將工程圖匯出為 PDF…",
+ "installer.trial": "試安裝…",
  "programs.configure": "設定",
  "programs.to_documents": "前往文件",
  "programs.default": "預設",

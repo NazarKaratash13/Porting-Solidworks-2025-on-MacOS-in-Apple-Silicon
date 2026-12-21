@@ -161,6 +161,8 @@
 
  "programs.subtitle": "Выберите версию для открытия документов.",
  "programs.install": "Установить…",
+ "programs.menu.install": "Установить программу…",
+ "programs.menu.manage": "Управлять установками…",
  "programs.configure": "Настроить",
  "programs.to_documents": "К документам",
  "programs.default": "По умолчанию",

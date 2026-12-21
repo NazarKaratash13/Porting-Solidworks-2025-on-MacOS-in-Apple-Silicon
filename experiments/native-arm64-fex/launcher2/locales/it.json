@@ -158,6 +158,11 @@
 
  "programs.subtitle": "Scegli la versione che apre i documenti.",
  "programs.install": "Installa…",
+ "programs.menu.install": "Installa un programma…",
+ "programs.menu.manage": "Gestisci installazioni…",
+ "drawing.print": "Stampa disegno…",
+ "drawing.export_pdf": "Esporta disegno in PDF…",
+ "installer.trial": "Installazione di prova…",
  "programs.configure": "Configura",
  "programs.to_documents": "Ai documenti",
  "programs.default": "Predefinita",

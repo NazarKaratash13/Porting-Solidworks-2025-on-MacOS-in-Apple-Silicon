@@ -19,12 +19,8 @@ struct AppCommands: Commands {
             Button(t("files.choose")) { model.chooseFile() }.shortcut(.chooseFile)
             Button(t("action.launch_without_file")) { model.modal = .launchWithoutFile }.shortcut(.launchWithoutFile)
             Divider()
-            Button(t("programs.install")) { model.openInstaller() }
-            #if PORT_BACKEND
-            if model.engine is NativeEngine {
-                Button(t("installer.trial")) { model.openInstaller(trial: true) }
-            }
-            #endif
+            Button(t("programs.menu.install")) { model.openInstaller() }
+            Button(t("programs.menu.manage")) { model.go(.programs) }
         }
         #if PORT_BACKEND
         CommandGroup(replacing: .printItem) {
