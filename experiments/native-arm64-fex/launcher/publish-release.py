@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import subprocess as sp
+import sys
 import time
 import urllib.request
 
@@ -68,6 +69,8 @@ def main():
     parser.add_argument("--title", required=True)
     parser.add_argument("--notes", type=Path, required=True)
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--qa-report", type=Path, help="Release QA report and its local evidence directory")
+    parser.add_argument("--qa-baseline", type=Path, help="Accepted stable QA report and its local evidence directory")
     args = parser.parse_args()
     version = args.tag.removeprefix("v")
     if not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag):
@@ -82,8 +85,18 @@ def main():
     if offered != version or not archive["url"].endswith("/" + zip_file.name) or archive["size"] != zip_file.stat().st_size:
         raise SystemExit("update.json does not describe this release's zip")
 
-    repo = repository()
     head = sp.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    if args.publish:
+        if not (args.qa_report and args.qa_baseline):
+            parser.error("--publish requires --qa-report and --qa-baseline")
+        root = Path(__file__).resolve().parents[3]
+        archives = [str(file.resolve()) for file in files if file.suffix in {".dmg", ".zip"}]
+        gate = sp.run([sys.executable, "-m", "tools.solidworks_qa", "gate",
+                       "--report", str(args.qa_report.resolve()), "--baseline", str(args.qa_baseline.resolve()),
+                       "--commit", head, *archives], cwd=root)
+        if gate.returncode:
+            raise SystemExit("Release rejected by QA")
+    repo = repository()
     sp.run(["git", "fetch", "--quiet", "origin"], check=True)
     if sp.run(["git", "branch", "-r", "--contains", head], capture_output=True, text=True).stdout.strip() == "":
         raise SystemExit(f"Push {head[:7]} to origin first")

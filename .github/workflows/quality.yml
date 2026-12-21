@@ -3,6 +3,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '25 2 * * 2,5'
 
 permissions:
   contents: read
@@ -17,6 +19,13 @@ jobs:
           python-version: '3.12'
       - name: Syntax, PE inventory and unit tests (no Wine)
         run: python3 tools/dev.py check
+      - name: Deterministic CAD geometry controls
+        run: python3 -m tools.solidworks_qa run --profile quick --only oracle --out qa-portable
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('qa-portable/report.json') != ''
+        with:
+          name: qa-portable
+          path: qa-portable/
       - name: Static inventory for bundled test programs
         if: hashFiles('work/corpus/*.exe') != ''
         run: python3 tools/pe_inventory.py work/corpus --output work/reports/corpus-imports.json
