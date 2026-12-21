@@ -64,8 +64,8 @@ jobs:
           brew list mingw-w64 >/dev/null 2>&1 || brew install mingw-w64
       - name: Verify the pinned compatible graphics and Wine modules
         env:
-          INPUT_RELEASE: v0.7.3
-          INPUT_SHA256: f660b2afca06c20ca16c59e8a1321bb9662e9c928f4bedba3b0e0a9a4d6bef89
+          INPUT_RELEASE: v0.8.0
+          INPUT_SHA256: 372b1f0cbf5d1e7f7fecc4db08a81f3d3b0600157e7f0776671277751d992d21
           REPOSITORY: ${{ github.repository }}
         run: |
           fex=experiments/native-arm64-fex
@@ -93,6 +93,30 @@ jobs:
             --overlay "$inputs/overlay" --compat "$inputs/compat" --cadnativeui "$inputs/cadnativeui" "${version[@]}"
           bash "$launcher/package-app.sh" "dist-fex/SOLIDWORKS 2025.app" dist-fex
           (cd dist-fex && shasum -a 256 -c SHA256SUMS.txt)
+      - name: Build the side-by-side test app
+        run: |
+          launcher=experiments/native-arm64-fex/launcher
+          inputs="$RUNNER_TEMP/fex-input/SOLIDWORKS 2025.app/Contents/Resources/engine"
+          mkdir -p dist-test
+          version=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=(--version "${GITHUB_REF_NAME#v}")
+          fi
+          app="dist-test/SOLIDWORKS 2025 Test.app"
+          python3 "$launcher/build-app.py" "$app" --test-build \
+            --overlay "$inputs/overlay" --compat "$inputs/compat" --cadnativeui "$inputs/cadnativeui" "${version[@]}"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = org.swv3.arm64-fex.test
+          test "$(plutil -extract SWTestBuild raw "$app/Contents/Info.plist")" = true
+          "$app/Contents/Helpers/sw-setup" --version
+          (cd dist-test && ditto -c -k --keepParent "SOLIDWORKS 2025 Test.app" "SOLIDWORKS-2025-Test-${GITHUB_SHA::7}.zip" \
+            && rm -rf "SOLIDWORKS 2025 Test.app" && shasum -a 256 *.zip > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SOLIDWORKS-2025-Test
+          path: |
+            dist-test/*.zip
+            dist-test/SHA256SUMS.txt
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: SOLIDWORKS-ARM64-FEX

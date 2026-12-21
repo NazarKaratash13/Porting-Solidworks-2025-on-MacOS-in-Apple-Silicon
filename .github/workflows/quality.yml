@@ -26,6 +26,20 @@ jobs:
           name: corpus-imports
           path: work/reports/corpus-imports.json
 
+  install-helper:
+    # sw-setup: the install wizard's kit check, space check, journal and trial mode, on a fake kit.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: experiments/native-arm64-fex/sw-setup
+    steps:
+      - uses: actions/checkout@v4
+      - name: Format, lint and test
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
   native-partitions:
     runs-on: macos-15
     steps:

@@ -72,10 +72,15 @@ final class Engine: ObservableObject {
     var onRunning: (() -> Void)?
     var onEnded: ((Bool) -> Void)?
 
-    let support = Engine.folder("Library/Application Support/SOLIDWORKS ARM64", test: "support")
-    let logs = Engine.folder("Library/Logs/SOLIDWORKS-ARM64", test: "logs")
+    let support = Engine.folder("Library/Application Support/SOLIDWORKS ARM64" + (Engine.testBuild ? " Test" : ""), test: "support")
+    let logs = Engine.folder("Library/Logs/SOLIDWORKS-ARM64" + (Engine.testBuild ? "-Test" : ""), test: "logs")
 
     static var reviewBuild: Bool { reviewRoot != nil }
+    /// "SOLIDWORKS 2025 Test" (build-app.py --test-build): it sits beside the installed launcher with its own
+    /// settings, programs and logs, and leaves Finder alone.
+    static let testBuild = Bundle.main.object(forInfoDictionaryKey: "SWTestBuild") as? Bool ?? false
+    /// Finder's default app and Quick Look stay with the installed launcher in review and test builds.
+    static var changesFinder: Bool { !reviewBuild && !testBuild }
     private static let reviewRoot = (Bundle.main.object(forInfoDictionaryKey: "SWLauncherReviewRoot") as? String)
         .flatMap { $0.hasPrefix("/") ? $0 : nil }
 
@@ -225,6 +230,7 @@ final class Engine: ObservableObject {
         config["cadnativeui_release"] = engineDir.appendingPathComponent("cadnativeui").path
         config["runtime_cache"] = runtimeCache.path
         config["usage_file"] = usageFile.path
+        config["print_jobs"] = support.appendingPathComponent("print-jobs", isDirectory: true).path
         if config["home_drive"] == nil { config["home_drive"] = "H" }
         try files.createDirectory(at: support, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
@@ -555,7 +561,7 @@ final class Engine: ObservableObject {
 
     /// Registers the app and its Quick Look extensions and makes it the default for SOLIDWORKS documents.
     func repairFinder() async {
-        guard !Engine.reviewBuild else { return }
+        guard Engine.changesFinder else { return }
         let app = Bundle.main.bundleURL
         _ = Engine.run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
                        ["-f", app.path])
@@ -574,7 +580,7 @@ final class Engine: ObservableObject {
     }
 
     func configureFinderOnFirstRun() {
-        guard !Engine.reviewBuild else { return }
+        guard Engine.changesFinder else { return }
         Task {
             if defaults.string(forKey: "finderConfiguredVersion") != Engine.version {
                 await repairFinder()

@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["port-core", "port-cli"]
+
+[workspace.package]
+version = "0.8.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+debug = false
+strip = "debuginfo"

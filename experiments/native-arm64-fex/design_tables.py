@@ -687,8 +687,10 @@ class DesignTables:
     a Mac one. `state` is a private folder with the known tables, `requests` the folders where the guest
     bridge and the launcher leave what the user asked for, `options` returns the user's settings."""
 
-    def __init__(self, start_bridge, mac_path, words, state, requests, options, excel=Excel, session=lambda: True):
+    def __init__(self, start_bridge, mac_path, words, state, requests, options, excel=Excel, session=lambda: True,
+                 handlers=None):
         self.start_bridge, self.mac_path, self.words = start_bridge, mac_path, words
+        self.handlers = handlers or {}  # other request kinds, such as "print" (drawing_pdf.Printing)
         self.state, self.requests, self.options, self.excel = state, requests, options, excel
         self.session = session
         self.bridge, self.links, self.open_documents = None, {}, None
@@ -737,7 +739,8 @@ class DesignTables:
 
     def step(self):
         starting = time.monotonic() < self.documents_due and self.open_documents is None
-        if not (self.requested() or self.unsaved or self.links and not starting):
+        tables_enabled = self.options().get("enabled", True) is not False
+        if not (self.requested() or tables_enabled and (self.unsaved or self.links and not starting)):
             return
         if self.bridge is None:
             self.bridge = self.start_bridge()
@@ -745,15 +748,26 @@ class DesignTables:
             return
         wanted = self.take_requests()
         try:
-            if wanted:
-                self.open_active(wanted)
-            if self.unsaved:
-                self.wait_for_save()
-            if self.links:
-                self.find_documents()
-                for link in list(self.links.values()):
-                    if link.active:
-                        self.follow(link)
+            tables = []
+            for request in wanted:
+                kind, _, token = request.partition(" ")
+                if kind in self.handlers:
+                    arguments = (self.application, kind)
+                    if re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", token):
+                        arguments += (token,)
+                    self.handlers[kind](*arguments)
+                else:
+                    tables.append(kind)
+            if tables_enabled:
+                if tables:
+                    self.open_active(tables)
+                if self.unsaved:
+                    self.wait_for_save()
+                if self.links:
+                    self.find_documents()
+                    for link in list(self.links.values()):
+                        if link.active:
+                            self.follow(link)
         finally:
             self.bridge.release()
 
@@ -764,10 +778,11 @@ class DesignTables:
         found = []
         for path in self.requested():
             try:
-                kind = path.read_text().split()[:1]
+                kind = path.read_text().strip()
             finally:
                 path.unlink(missing_ok=True)
-            found += kind
+            if kind:
+                found.append(kind)
         return found
 
     def save(self):
@@ -1091,13 +1106,14 @@ def mac_path(prefix):
     return convert
 
 
-def serve(wine, guest, env, prefix, words, state, requests, options, session=lambda: True):
+def serve(wine, guest, env, prefix, words, state, requests, options, session=lambda: True, handlers=None):
     """Follow design tables in a thread while `session()` holds; returns the function that ends it."""
 
     def start_bridge():
         return Bridge([str(wine), guest], env, prefix / "drive_c")
 
-    tables = DesignTables(start_bridge, mac_path(prefix), words, state, requests, options, session=session)
+    tables = DesignTables(start_bridge, mac_path(prefix), words, state, requests, options, session=session,
+                          handlers=handlers)
     stopped = Event()
     worker = Thread(target=tables.run, args=(stopped,), daemon=True, name="design tables")
     worker.start()

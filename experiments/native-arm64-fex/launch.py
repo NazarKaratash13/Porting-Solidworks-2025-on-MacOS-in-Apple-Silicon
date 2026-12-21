@@ -711,6 +711,8 @@ def main():
                                   record_usage, session_bridge, UI_LANGUAGES)
     from menu_icons import menu_icons
     import design_tables
+    import mac_apps
+    import drawing_pdf
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True, help="Local JSON; do not commit it")
@@ -908,6 +910,10 @@ def main():
                                                          "REG_DWORD", english))
         if release and not args.check_profile:
             stack.enter_context(mac_document_associations(reg, prefix))
+            # "linked_apps" in the config: documents open in the Mac application the user chose.
+            stack.enter_context(mac_apps.linked_applications(
+                reg, cfg, Path(__file__).resolve().parent / "cad-open.sh",
+                args.config.parent / "linked-apps.tsv", env))
         if args.render_system and not args.check_profile:
             stack.enter_context(render_system(reg, product))
         preferences = graphics_lines(args.graphics, product, args.smooth_view) if args.graphics else []
@@ -992,14 +998,20 @@ def main():
                                           if not k.startswith(("COR_", "CADNATIVEUI_NATIVE_MENU"))}
                             helper = sp.Popen([wine, fr"C:\{bridge_dir.name}\{bridge.name}"], env=bridge_env,
                                               cwd=prefix / "drive_c", stdout=sp.DEVNULL, stderr=sp.DEVNULL)
-                            if "CADNATIVEUI_DESIGN_TABLES" in process_env:
+                            print_jobs = cfg.get("print_jobs")
+                            if com_bridge and cache and (print_jobs or "CADNATIVEUI_DESIGN_TABLES" in process_env):
                                 shutil.copyfile(com_bridge, bridge_dir / com_bridge.name)
                                 state = cache.parent / "design-tables"
+                                handlers = {}
+                                if print_jobs:
+                                    printer = drawing_pdf.Printing(prefix, bridge_dir / "print", print_jobs,
+                                                                   lambda text: print(text, flush=True))
+                                    handlers = dict.fromkeys(drawing_pdf.KINDS, printer)
                                 session.callback(design_tables.serve(
                                     wine, fr"C:\{bridge_dir.name}\{com_bridge.name}", bridge_env, prefix,
                                     design_tables.Words(exe.parent, args.sw_language), state,
                                     (bridge_dir / "requests", state / "requests"), design_tables.settings(args.config),
-                                    lambda: helper.poll() is None))
+                                    lambda: helper.poll() is None, handlers=handlers))
                         with record_usage(cfg.get("usage_file")):
                             result = wait_for_exit(cad, helper)
                     finally:

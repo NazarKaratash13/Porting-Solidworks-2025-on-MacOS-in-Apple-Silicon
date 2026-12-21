@@ -1,0 +1,5 @@
+module SWQuickLook {
+    header "ModelView.h"
+    header "StoredPreview.h"
+    export *
+}

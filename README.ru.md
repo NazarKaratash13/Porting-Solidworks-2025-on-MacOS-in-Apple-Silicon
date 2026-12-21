@@ -59,7 +59,7 @@ Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon на полной
 
 ## Как начать
 
-1. На Mac с Apple Silicon и macOS 14 или новее скачайте DMG из [v0.7.5.29](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.5.29). Откройте образ, перетащите лаунчер в «Программы», запустите его и выберите **Установить SOLIDWORKS**.
+1. На Mac с Apple Silicon и macOS 14 или новее скачайте DMG из [v0.7.5.30](https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.5.30). Откройте образ, перетащите лаунчер в «Программы», запустите его и выберите **Установить SOLIDWORKS**.
 2. Получите полный лицензированный комплект **SOLIDWORKS 2025 SP5** через [официальный раздел загрузок](https://www.solidworks.com/support/downloads). В Installation Manager на Windows выберите **Download and share all files**. Скопируйте всю папку на Mac или подключите ISO. В лаунчере выберите папку или верхний setup.exe. [Руководство SOLIDWORKS](https://help.solidworks.com/2025/english/SolidWorks/install_guide/t_download_software_.htm?id=36.0.0.2)
 3. Нажмите **Скачать Wine** или укажите свою копию MetalSharp Wine. Python уже входит в сборку.
 4. Нажмите **Открыть Installation Manager**. Лаунчер создаст отдельный префикс Wine и подготовит WebView2. Завершите установку и активацию в мастере производителя под своей лицензией. SOLIDWORKS появится в списке программ после обнаружения исполняемого файла.

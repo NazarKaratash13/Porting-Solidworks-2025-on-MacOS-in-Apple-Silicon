@@ -1,0 +1,125 @@
+import Foundation
+
+/// Typed wrappers of the core's methods (one per line of core/port-core/src/api.rs).
+/// Methods marked *slow* touch many files: call them off the main actor.
+public enum CoreAPI {
+    public struct Roots: Encodable, Sendable {
+        public var data: String
+        public var legacy: String?
+        public var logs: String
+        public var preview: Bool
+        public var home: String?
+
+        public init(data: URL, legacy: URL?, logs: URL, preview: Bool, home: URL?) {
+            self.data = data.path
+            self.legacy = legacy?.path
+            self.logs = logs.path
+            self.preview = preview
+            self.home = home?.path
+        }
+    }
+
+    public static func configure(_ roots: Roots) throws {
+        _ = try Core.call("core.configure", roots, as: Bool.self)
+    }
+
+    public static func catalog() throws -> Catalog { try Core.call("catalog.products") }
+
+    // MARK: Localization
+
+    public static func languages() throws -> [LanguageInfo] { try Core.call("i18n.languages") }
+
+    public static func matchLanguage(_ preferred: [String]) -> String {
+        (try? Core.call("i18n.match", ["preferred": preferred], as: String.self)) ?? "en"
+    }
+
+    public static func table(_ language: String) throws -> [String: String] {
+        try Core.call("i18n.table", ["lang": language])
+    }
+
+    public static func format(_ language: String, _ key: String, _ args: [String: Any]) -> String {
+        (try? Core.call("i18n.format", dictionary: ["lang": language, "key": key, "args": args], as: String.self)) ?? key
+    }
+
+    // MARK: PortSettings
+
+    public static func loadSettings() throws -> PortSettings { try Core.call("settings.load") }
+
+    /// Merges `patch` (JSON merge patch) into the saved settings and returns them.
+    public static func updateSettings(_ patch: [String: Any]) throws -> PortSettings {
+        try Core.call("settings.update", dictionary: ["patch": patch])
+    }
+
+    public static func engineArguments(program: String, product: String) throws -> [String] {
+        try Core.call("settings.engine_args", ["program": program, "product": product])
+    }
+
+    // MARK: Programs
+
+    public static func programs() throws -> ProgramList { try Core.call("programs.list") }
+
+    public static func installedLanguages(program: String) -> [String] {
+        (try? Core.call("programs.languages", ["program": program], as: [String].self)) ?? []
+    }
+
+    public static func recordLaunch(program: String, ok: Bool, code: String?) {
+        var args: [String: Any] = ["program": program, "ok": ok]
+        if let code { args["code"] = code }
+        _ = try? Core.call("programs.record_launch", dictionary: args, as: Bool.self)
+    }
+
+    // MARK: Migration
+
+    public static func migrationPlan(defaults: [String: Any]) throws -> MigrationPlan {
+        try Core.call("migration.plan", dictionary: ["defaults": defaults])
+    }
+
+    public static func applyMigration(defaults: [String: Any], from version: String) throws -> MigrationPlan {
+        try Core.call("migration.apply", dictionary: ["defaults": defaults, "from": version])
+    }
+
+    // MARK: Recent documents (slow: stats every file)
+
+    public static func recents(limit: Int = 40) throws -> [RecentEntry] {
+        try Core.call("recents.list", ["limit": limit])
+    }
+
+    public static func recordRecent(_ paths: [String]) {
+        _ = try? Core.call("recents.record", ["paths": paths], as: Bool.self)
+    }
+
+    public static func hideRecent(_ path: String) {
+        _ = try? Core.call("recents.hide", ["path": path], as: Bool.self)
+    }
+
+    // MARK: Activity
+
+    public static func activity(product: String, today: String, weeks: Int = 53, firstWeekday: Int) throws -> ActivityGrid {
+        try Core.call("activity.grid", dictionary: ["product": product, "today": today, "weeks": weeks, "first_weekday": firstWeekday])
+    }
+
+    // MARK: Updates
+
+    public static func checkUpdate(_ request: UpdateCheck) throws -> Release { try Core.call("updates.check", request) }
+
+    /// *slow*: hashes the file.
+    public static func verifyDownload(path: String, sha256: String, size: UInt64) throws {
+        _ = try Core.call("updates.verify_file", dictionary: ["path": path, "sha256": sha256, "size": size], as: Bool.self)
+    }
+
+    public static func previousVersions() -> [String] { (try? Core.call("updates.previous")) ?? [] }
+
+    // MARK: Files
+
+    /// *slow*: looks through the folder.
+    public static func inspectKit(path: String) throws -> KitReport { try Core.call("kit.inspect", ["path": path]) }
+
+    /// *slow*: walks the whole folder (a Wine runtime takes about a second).
+    public static func diskUsage(path: String) -> UInt64 {
+        (try? Core.call("fs.disk_usage", ["path": path], as: UInt64.self)) ?? 0
+    }
+
+    public static func redact(_ text: String, names: [String]) -> String {
+        (try? Core.call("report.redact", dictionary: ["text": text, "names": names], as: String.self)) ?? ""
+    }
+}

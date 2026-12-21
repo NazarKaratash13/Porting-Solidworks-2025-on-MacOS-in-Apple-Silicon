@@ -1,0 +1,109 @@
+--- a/experiments/native-arm64-fex/ui-lab/CADNativeUI/cadnativeui_bridge.c
++++ b/experiments/native-arm64-fex/ui-lab/CADNativeUI/cadnativeui_bridge.c
+@@ -187,19 +187,27 @@
+     WCHAR text[1];
+ };
+ 
++static unsigned int diag_depth, diag_sequence;
+ static HRESULT invoke(IDispatch *object, WCHAR *name, WORD flags, VARIANT *args, UINT count, VARIANT *result)
+ {
+     DISPID id, named = DISPID_PROPERTYPUT;
+     DISPPARAMS params = {args, NULL, count, 0};
+-    HRESULT hr = object ? IDispatch_GetIDsOfNames(object, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id) : E_POINTER;
++    unsigned int sequence = ++diag_sequence;
++    HRESULT hr;
++    ++diag_depth;
++    fprintf(stderr, "DIAG tick=%llu COM_BEGIN seq=%u depth=%u thread=%lu closing=%d method=%ls object=%p flags=%u\n",
++            (unsigned long long)GetTickCount64(),sequence,diag_depth,(unsigned long)GetCurrentThreadId(),closing,name,(void *)object,flags); fflush(stderr);
++    hr = object ? IDispatch_GetIDsOfNames(object, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id) : E_POINTER;
+     VariantInit(result);
+-    if (FAILED(hr)) return hr; /* E_POINTER: let_go() */
+-    if (flags == DISPATCH_PROPERTYPUT)
+-    {
+-        params.rgdispidNamedArgs = &named;
+-        params.cNamedArgs = 1;
+-    }
+-    return IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, flags, &params, result, NULL, NULL);
++    if (SUCCEEDED(hr))
++    {
++        if (flags == DISPATCH_PROPERTYPUT) { params.rgdispidNamedArgs = &named; params.cNamedArgs = 1; }
++        hr = IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, flags, &params, result, NULL, NULL);
++    }
++    fprintf(stderr, "DIAG tick=%llu COM_END seq=%u depth=%u thread=%lu closing=%d hr=%08lx\n",
++            (unsigned long long)GetTickCount64(),sequence,diag_depth,(unsigned long)GetCurrentThreadId(),closing,(unsigned long)hr); fflush(stderr);
++    --diag_depth;
++    return hr;
+ }
+ 
+ static VARIANT integer(LONG value)
+@@ -881,9 +889,11 @@
+     IConnectionPoint *point = event_point;
+ 
+     if (!point) return;
++    fprintf(stderr, "DIAG tick=%llu UNADVISE_BEGIN depth=%u thread=%lu closing=%d\n", (unsigned long long)GetTickCount64(),diag_depth,(unsigned long)GetCurrentThreadId(),closing); fflush(stderr);
+     event_point = NULL;
+     IConnectionPoint_Unadvise(point, event_cookie);
+     IConnectionPoint_Release(point);
++    fprintf(stderr, "DIAG tick=%llu UNADVISE_END depth=%u thread=%lu closing=%d\n", (unsigned long long)GetTickCount64(),diag_depth,(unsigned long)GetCurrentThreadId(),closing); fflush(stderr);
+ }
+ 
+ static GUID events_iid;
+@@ -957,6 +967,7 @@
+                                              DISPPARAMS *params, VARIANT *result, EXCEPINFO *exception, UINT *bad)
+ {
+     LONG answer = S_OK;
++    fprintf(stderr, "DIAG tick=%llu EVENT_BEGIN id=%ld depth=%u thread=%lu closing=%d\n", (unsigned long long)GetTickCount64(), (long)id, diag_depth, (unsigned long)GetCurrentThreadId(), closing); fflush(stderr);
+ 
+     (void)sink; (void)iid; (void)lcid; (void)flags; (void)exception; (void)bad;
+     if (id == event_prompt)
+@@ -968,12 +979,16 @@
+     else if (id == event_new)
+         set_new_units(params);
+     else if (id == event_destroy)
++    {
++        fprintf(stderr, "DIAG tick=%llu DestroyNotify\n", (unsigned long long)GetTickCount64()); fflush(stderr);
+         closing = TRUE; /* follow_window() does the rest: see leave_events() */
++    }
+     if (result)
+     {
+         V_VT(result) = VT_I4;
+         V_I4(result) = answer;
+     }
++    fprintf(stderr, "DIAG tick=%llu EVENT_END id=%ld depth=%u thread=%lu closing=%d\n", (unsigned long long)GetTickCount64(), (long)id, diag_depth, (unsigned long)GetCurrentThreadId(), closing); fflush(stderr);
+     return answer;
+ }
+ 
+@@ -1128,6 +1143,7 @@
+         SetPropW(bridge_window, frame_property, frame_hwnd);
+     }
+     if (!IsWindow(frame_hwnd)) return FALSE;
++    if (closing) { fprintf(stderr, "DIAG tick=%llu skip while closing\n", (unsigned long long)GetTickCount64()); fflush(stderr); return TRUE; }
+     if (!IsWindowVisible(frame_hwnd) || !IsWindowEnabled(frame_hwnd)) return TRUE;
+     title[0] = 0;
+     GetWindowTextW(frame_hwnd, title, ARRAYSIZE(title));
+@@ -1142,7 +1158,11 @@
+     else if (++idle_ticks < FALLBACK_TICKS)
+         return TRUE;
+     idle_ticks = 0;
+-    if (get_long(frame, L"GetMenu", DISPATCH_METHOD, &menu) && menu != published_menu &&
++    if (closing) { fprintf(stderr, "DIAG tick=%llu skip immediately before GetMenu\n", (unsigned long long)GetTickCount64()); fflush(stderr); return TRUE; }
++    fprintf(stderr, "DIAG tick=%llu GetMenu begin closing=%d\n", (unsigned long long)GetTickCount64(), closing); fflush(stderr);
++    BOOL got_menu = get_long(frame, L"GetMenu", DISPATCH_METHOD, &menu);
++    fprintf(stderr, "DIAG tick=%llu GetMenu end success=%d closing=%d\n", (unsigned long long)GetTickCount64(), got_menu, closing); fflush(stderr);
++    if (got_menu && menu != published_menu &&
+         SetPropW(frame_hwnd, property_name, (HANDLE)(ULONG_PTR)(DWORD)menu))
+     {
+         published_menu = menu;
+@@ -1211,10 +1231,12 @@
+  * holds keeps its process running for good, or makes it fail inside CoUninitialize on the way out. */
+ static void let_go(void)
+ {
++    fprintf(stderr, "DIAG tick=%llu RELEASE_BEGIN depth=%u thread=%lu closing=%d\n", (unsigned long long)GetTickCount64(),diag_depth,(unsigned long)GetCurrentThreadId(),closing); fflush(stderr);
+     leave_events();
+     if (frame) IDispatch_Release(frame);
+     if (app) IDispatch_Release(app);
+     frame = app = NULL;
++    fprintf(stderr, "DIAG tick=%llu RELEASE_END depth=%u thread=%lu closing=%d\n", (unsigned long long)GetTickCount64(),diag_depth,(unsigned long)GetCurrentThreadId(),closing); fflush(stderr);
+ }
+ 
+ /* Let go of SOLIDWORKS as soon as its window is hidden, also when DestroyNotify did not come.
