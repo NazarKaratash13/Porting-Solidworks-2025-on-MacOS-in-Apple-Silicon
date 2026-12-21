@@ -1,0 +1,55 @@
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -25,6 +25,8 @@
+ 
+ #include <assert.h>
+ #include <pthread.h>
++#include <stdlib.h>
++#include <string.h>
+ #include "ntstatus.h"
+ #include "ntgdi_private.h"
+ #include "ntuser_private.h"
+@@ -1451,6 +1453,28 @@
+     set_thread_dpi_awareness_context( context );
+ }
+ 
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_SW_COMPAT=1.
++ * While a PropertyManager check box paints, comctl32 asks the parent dialog for
++ * its background (DrawThemeParentBackground: WM_ERASEBKGND + WM_PRINTCLIENT with
++ * the check box's BeginPaint DC).  SOLIDWORKS (slduiu.dll) answers with
++ * ReleaseDC( <dialog>, <that DC> ).  Wine then disables the cache DC, every later
++ * GDI call of the check box fails, and the box and its caption are never drawn
++ * (Wine bug 27403, "invisible check box labels").  Upstream's general fix (keep
++ * all released cache DCs enabled) breaks Windows conformance tests, so only this
++ * case is handled: a ReleaseDC from a window that does not own the DC leaves the
++ * DC with its owner, which releases it in EndPaint as usual. */
++static BOOL sw_compat_foreign_release( HWND hwnd, const struct dce *dce )
++{
++    static int enabled = -1;
++
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_SW_COMPAT" );
++        enabled = value && !strcmp( value, "1" );
++    }
++    return enabled && hwnd && dce->hwnd && get_full_window_handle( hwnd ) != dce->hwnd;
++}
++
+ /***********************************************************************
+  *           release_dc
+  */
+@@ -1464,8 +1488,13 @@
+ 
+     user_lock();
+     dce = get_dc_dce( hdc );
+-    if (dce && dce->count && dce->hwnd)
++    if (dce && dce->count && dce->hwnd && !end_paint && sw_compat_foreign_release( hwnd, dce ))
+     {
++        TRACE( "keeping %p of %p released by %p\n", hdc, dce->hwnd, hwnd );
++        ret = TRUE;
++    }
++    else if (dce && dce->count && dce->hwnd)
++    {
+         if (!(dce->flags & DCX_NORESETATTRS)) set_dce_flags( dce->hdc, DCHF_RESETDC );
+         if (end_paint || (dce->flags & DCX_CACHE)) delete_clip_rgn( dce );
+         if (dce->flags & DCX_CACHE)

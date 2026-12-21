@@ -1,0 +1,1721 @@
+{
+  "schema": 1,
+  "private_root": "/Users/ehm/.codex/worktrees/compatibility-laboratory/SOLIDWORKS-V3-public/work/preview-probe",
+  "files": [
+    {
+      "path": "explorer-menu-bridge-control-1/catalog.json",
+      "bytes": 218233,
+      "sha256": "23f0b0e095ad37523691480502d86bd708da557663d70c73786d9f3c6127e79c"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/edge-01/after.jsonl",
+      "bytes": 166483,
+      "sha256": "cb4a4d0afeaec4f4fd3dcc1a65fc4853f2971aca0f30e470640974ceb12e507e"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/edge-01/before.jsonl",
+      "bytes": 167207,
+      "sha256": "f521692dfdd65337e06b632e79e87ee045981ce5636677913fedf70393ce3641"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/edge-01/cocoa.json",
+      "bytes": 74019,
+      "sha256": "fe2cc94e260035d69d8c0730a7412e6604a2c2aa354b42525ac7c71a85ae4855"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/edge-01/compositor.png",
+      "bytes": 811232,
+      "sha256": "eef1a42acee8422af03e93372507fafe286002059c707c9360d7eef99476e509"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "e0c7423204aaec0756385c6b141137937572fa04fffe6783c7d14ecb85e3ce8f"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/graph.json",
+      "bytes": 2803,
+      "sha256": "0d20da393012b1293123e63bdf353ac5e7aec94ad1ffbfc59bd8530edfa2cdb1"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/initial-cocoa.json",
+      "bytes": 71009,
+      "sha256": "941aedfda7c92df9e10fe449f2088e9fbd54412301f8d36f5a5febaa31249f51"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/initial-win32.jsonl",
+      "bytes": 167207,
+      "sha256": "e283803a19eb658ee629a1b44534178564c4323954b210e0a488bdbe71b964ac"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/session.json",
+      "bytes": 7925,
+      "sha256": "1366e16aeb2049e421a470d18f0c4565b23e2c03ad23821dde80bb48158888fe"
+    },
+    {
+      "path": "explorer-menu-bridge-control-1/wine.log",
+      "bytes": 198506,
+      "sha256": "d4d44b29e3bc8b3a9afd61b9883b782cd2aaf2071be23ed6c69f94b610f2ab77"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/catalog.json",
+      "bytes": 221244,
+      "sha256": "a72e64e6a9ff755b38af642c0c76309b36a7803cd2d3113c8379e481147f8199"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/edge-01/after.jsonl",
+      "bytes": 166800,
+      "sha256": "73dd7fb2dee6866f3d7e144c5c60ec726ac76663dcdb2e079198644132881824"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/edge-01/before.jsonl",
+      "bytes": 167286,
+      "sha256": "4ae2477965d86312fd312ae7fd8ef7f10e55961af0a1af52a41f992e999b594a"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/edge-01/cocoa.json",
+      "bytes": 74016,
+      "sha256": "34de966d1e3216fbf6c9b6a1cfe80c337ea2c23382f9ae374a80f384de71ef27"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/edge-01/compositor.png",
+      "bytes": 399416,
+      "sha256": "900c499dc3665aa4dcb93c5b9240b2d5b926ba28ff97d17232082757dd05a601"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "6e8f8ba62284266097da5855331a03985f34711da3f095a4c2c734a1e5ead681"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/graph.json",
+      "bytes": 2803,
+      "sha256": "be29d1b3d1f9ef8955aeafd327b7fc19a34d038f8b468343efeb88fc99547028"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/initial-cocoa.json",
+      "bytes": 74017,
+      "sha256": "36351ec67443437097c0ec03e9434bfa6949cc78ab1f916d0108b92c29ccea7a"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/initial-win32.jsonl",
+      "bytes": 167286,
+      "sha256": "0a1136eee9d02619114cd09698504ab37bda166eb794c2a772640c3d3e242b47"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/session.json",
+      "bytes": 7928,
+      "sha256": "9da2988f1737e03e41a0f696fba729302054c9734710f5a182e3fd9e9880e340"
+    },
+    {
+      "path": "explorer-menu-bridge-guard-1/wine.log",
+      "bytes": 3407379,
+      "sha256": "8a08e8b75e534f817c632ee7c9d93476e66376384445f1fd564ffec3789b4cf6"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/catalog.json",
+      "bytes": 219986,
+      "sha256": "557a7810fbe227013ad4ce4d05ea720277f538085654294cbfb67a0d8293183f"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/edge-01/after.jsonl",
+      "bytes": 166805,
+      "sha256": "621316e9cf6aa7cfa6c20623c61c6e34fb5f45348f9581f4a1d8e69c64e3e855"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/edge-01/before.jsonl",
+      "bytes": 167291,
+      "sha256": "e84a0676912449165c05e2522993360425863f1ce8ebbc99c8a2b55c33478fad"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/edge-01/cocoa.json",
+      "bytes": 74610,
+      "sha256": "53e61809f46344cefac41a08a56b1faddba2804f5e4edf583a8da827442ffd37"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/edge-01/compositor.png",
+      "bytes": 440827,
+      "sha256": "2e69aebc0a2ca88a680fd35786427e54e9e1ef3c80c3370ad5fb7d7a12cb4763"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "84154666b171a23715ecd4dd94bf593b7a03a29ed7193cc41c9aa148a1066499"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/graph.json",
+      "bytes": 3007,
+      "sha256": "963db0238ceea39d85b84e6aa04fcff160f5dc01735aadce44cbf7c561bab6a9"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/initial-cocoa.json",
+      "bytes": 73353,
+      "sha256": "9d5d9c61adf003da58921c9d28015aa37d3938596444e045828c981c16739d4f"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/initial-win32.jsonl",
+      "bytes": 167291,
+      "sha256": "b2180b9dc1b1d52ecc4339ad6ea686240076681e7d0f1a47931a0f7db41207fc"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/session.json",
+      "bytes": 8028,
+      "sha256": "206472d679cf554f172ef1c37a7a125d74090548ebba8d24940eb58682a0130a"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-1/wine.log",
+      "bytes": 1400308,
+      "sha256": "9988bfa535444241cba512defae1c4b431c54f9a239b6fe152776693653f581e"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/catalog.json",
+      "bytes": 216305,
+      "sha256": "e53f75286ce1bf617e87c5caef3baf480322e7bc29ca8bb1930ebb66acd6b706"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/edge-01/after.jsonl",
+      "bytes": 166453,
+      "sha256": "d7576c05511af37ea7e321b2786f8984f182daa15a95364f1d80bf62f762a1ae"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/edge-01/before.jsonl",
+      "bytes": 167177,
+      "sha256": "eb97e2d822e22eb25b79125267afdbfe90399a0ddc77eb4e609729223105c477"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/edge-01/cocoa.json",
+      "bytes": 74613,
+      "sha256": "00ebd5db55fef4d52a74658cefce71d1e59bc0767acd4924a3585301e94c3904"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/edge-01/compositor.png",
+      "bytes": 802960,
+      "sha256": "3121b1708a32b3a50750b32a19ab5b87c456f18b527a3a1c0d36a549cab91682"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "4bb6369ae6fca1492a3041ca51557bc266dabf6da6b7f5927967b5051bb3305b"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/graph.json",
+      "bytes": 3009,
+      "sha256": "36fc6e3c3594a7cc52f47f27703711462d4bcae4f6bda51f8aa27a1ed526abdb"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/initial-cocoa.json",
+      "bytes": 69675,
+      "sha256": "78f051900bc8c1ebe4fc1c3ffa801731bb58cba7363176abea9af21d2541e96e"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/initial-win32.jsonl",
+      "bytes": 167177,
+      "sha256": "eb97e2d822e22eb25b79125267afdbfe90399a0ddc77eb4e609729223105c477"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/session.json",
+      "bytes": 8029,
+      "sha256": "045a7d58da2ca79b4cea0cdc4b441c65da55fe339332156b63438337ad339711"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-2/wine.log",
+      "bytes": 1302148,
+      "sha256": "e7d6abf36ff06f109140ff1e74ec5e820c05047fd55901dff5079c8a8d9a7f14"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/catalog.json",
+      "bytes": 216305,
+      "sha256": "e53f75286ce1bf617e87c5caef3baf480322e7bc29ca8bb1930ebb66acd6b706"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/edge-01/after.jsonl",
+      "bytes": 166471,
+      "sha256": "0b25e8846574d3c3f78639578471f4a54b0e5b7d26e2acf6bfd42313938824de"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/edge-01/before.jsonl",
+      "bytes": 167195,
+      "sha256": "ea981cefe2a2319f5c26010c9d2b1c7a72cb14337a4f0105fb44f57ed96a4230"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/edge-01/cocoa.json",
+      "bytes": 74613,
+      "sha256": "26e5250cc604bdf53fac087bebf3cdd28ba351d94b5697c6db4ff76e289a811e"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/edge-01/compositor.png",
+      "bytes": 804043,
+      "sha256": "c335ca206d21e6a1ec81070e950c67e077ca94cd02eff1fc47142d63c1800cca"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "41f8612f54463c94e6e93cb1633af65cacd2a2579decd22b541efcb974d7daa6"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/graph.json",
+      "bytes": 3009,
+      "sha256": "1940560f863bf53a5edcca7e70537d91860cec89e627964dbdddc22dc825f73f"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/initial-cocoa.json",
+      "bytes": 69675,
+      "sha256": "2c5075c13104c7b6fa91aeedbb708d093197ee3585497da1bca43f2ad4b18418"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/initial-win32.jsonl",
+      "bytes": 167195,
+      "sha256": "ea981cefe2a2319f5c26010c9d2b1c7a72cb14337a4f0105fb44f57ed96a4230"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/session.json",
+      "bytes": 8026,
+      "sha256": "784d36d9c2b14c0a04d225e4aa5174fba9104dab5e092d9116e95a165f0ee4ae"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/shutdown-sample.txt",
+      "bytes": 299841,
+      "sha256": "42f5858a3ff5f72c4f7b19166ae483f0dcfd92c8aab73f6311a905870d335e3a"
+    },
+    {
+      "path": "explorer-menu-bridge-guard2-3/wine.log",
+      "bytes": 473954,
+      "sha256": "0ea83040521d6ff0dd3262185616d3e05a8fdc6f4d71943f5d4a1a8cc6c08d1b"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/catalog.json",
+      "bytes": 221244,
+      "sha256": "a72e64e6a9ff755b38af642c0c76309b36a7803cd2d3113c8379e481147f8199"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/edge-01/after.jsonl",
+      "bytes": 166805,
+      "sha256": "ac40b98f509ca3decb9bc9e1fce39bf7d2ba06b8d3fc869800a09b695d002318"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/edge-01/before.jsonl",
+      "bytes": 167291,
+      "sha256": "a78d1fcee37ab30dbd29b569dfedc68da327b7536fe99c600a2d4c735521b891"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/edge-01/cocoa.json",
+      "bytes": 74612,
+      "sha256": "47d36642b9a9cb9f03e541feece4e39aa50d60fd54e4e1a76cad3b0a05c97081"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/edge-01/compositor.png",
+      "bytes": 361892,
+      "sha256": "dc27b1aa74392b4e57f331d52647ce9ee35fd417e586226ceaf98c28dfb3a172"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "7ee9183080c5abac4fb3841438f8b808674c4194a6ce824c2bcc7436cd0a43d6"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/graph.json",
+      "bytes": 2879,
+      "sha256": "bf48acd77c5f9d3bceb71b8738f986325891b7f3f1d80f5f7aa194483f99e5cb"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/initial-cocoa.json",
+      "bytes": 74613,
+      "sha256": "a4fe77623bb7919de14b5987bfa3e81cceec8e57f764da4defa26b3f36f16ec2"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/initial-win32.jsonl",
+      "bytes": 167291,
+      "sha256": "8c889e032a843437a157cacf238f436dc66b158249a771142df95b8be970a8d7"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/relay-setup.log",
+      "bytes": 468,
+      "sha256": "18656a59f979608cc175ea3f200f1faf6be5800176b18274dbea9c9986fbcbca"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/session.json",
+      "bytes": 7928,
+      "sha256": "7da99d869bd1e26e36eee6f3eb6cf7e024b7cb8880abf1118d48df6105a4011a"
+    },
+    {
+      "path": "explorer-menu-command-observe-1/wine.log",
+      "bytes": 1951001,
+      "sha256": "a5e1a1be242cb39d9710cbce55f5f34cb5d284df669bb75131ade2812d928e9e"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/bridge.log",
+      "bytes": 833737,
+      "sha256": "39d84d6c1d86871b7655454961a13c1a6aa32b6bd4c4f33a913247679254894f"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/catalog.json",
+      "bytes": 219973,
+      "sha256": "f24b636827bcefb62937194bea4573d5809aca62e68a06b5ef217771c964b973"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/edge-01/after.jsonl",
+      "bytes": 166785,
+      "sha256": "68ef8b27cea3dace1eb7d06ea8d0c6e87f84ad2407d51280cba52cd96ac308bc"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/edge-01/before.jsonl",
+      "bytes": 167271,
+      "sha256": "53ca97ed155d270effe77b1d2c3146bd2c63c8b6e8cb95a784edc6f07c03ebc5"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/edge-01/cocoa.json",
+      "bytes": 74612,
+      "sha256": "eaacebf7c6cdaf3c44907b76f8e6b68c9479a628c7eec23ce0ba97cf1f04e44d"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/edge-01/compositor.png",
+      "bytes": 496556,
+      "sha256": "7e5f304c8e412d1e85f48c126d772a1fa4267fce1ca9872609c7ee9819acc1a7"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "bf9f38a69434333aca3f281bcc84fc94cd95784bd845cad9ff44f5f8fd4fc6f3"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/graph.json",
+      "bytes": 2803,
+      "sha256": "b9d09f07ee7e83451347f0c97639adb8810b2988b7d3df45a9f37a46795e9f1a"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/initial-cocoa.json",
+      "bytes": 73342,
+      "sha256": "44a787108a1d79652eafa5744aeb1b8ce34bb16099b78b1c56e4397ca64109ff"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/initial-win32.jsonl",
+      "bytes": 167271,
+      "sha256": "8419465a700bfcff98bf849558767d01fc2bc19ad97c66f356edd7038981f716"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/session.json",
+      "bytes": 7928,
+      "sha256": "dffdd5ebf6b314b4292f53849a335c56f9b4b9377a7b5d4667a6298840e6feb1"
+    },
+    {
+      "path": "explorer-menu-defer-exit-1/wine.log",
+      "bytes": 1444990,
+      "sha256": "089aebc58dd7a828654de1ce42ed27a987c5cc415bcb9ba13bd188c3cc1bb5e8"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/bridge.log",
+      "bytes": 799619,
+      "sha256": "38b494749c52ff93dfef8d99f1427e32d81d8687f1672558977faa7c22f8bb7e"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/catalog.json",
+      "bytes": 219459,
+      "sha256": "05c047e032a444bead1fc69c1c23af30024477fb2b2ca0ed1b160507a8f68766"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/edge-01/after.jsonl",
+      "bytes": 166483,
+      "sha256": "430d024029af45e99af3de03959b458c9d7ae87fcb48be13529787583179ba3b"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/edge-01/before.jsonl",
+      "bytes": 167207,
+      "sha256": "5bc5b6c7ad1c8bd47e300e70be8cc3c558ce8e8eb3ab46f5dbb2e7ac7a6f33b1"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/edge-01/cocoa.json",
+      "bytes": 74615,
+      "sha256": "052e960ff34762956292412591b9390abe026c583ca3c9a4af7b6dbc4e2acd5d"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/edge-01/compositor.png",
+      "bytes": 802960,
+      "sha256": "3121b1708a32b3a50750b32a19ab5b87c456f18b527a3a1c0d36a549cab91682"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "5b0d6470cd041c0af47719938b3e4fa04c8bcfdedae38c3cbf41f6534bac805a"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/graph.json",
+      "bytes": 2803,
+      "sha256": "88769abeee8075489cac749d7012f338057ad4ab3ccf9ea15e42bd2dd852d67a"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/initial-cocoa.json",
+      "bytes": 72831,
+      "sha256": "6d9c351ee58c4d6a47f69523881e5d5e603b91d769c5902802b8b52c89368dbd"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/initial-win32.jsonl",
+      "bytes": 167207,
+      "sha256": "6edfc12ab43ed33a4c4dd6acdf5f5d58e9796e9c8d92cf82502daa0cd2997fe3"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/session.json",
+      "bytes": 7928,
+      "sha256": "e253c0f9c1afc11a5e558c4226def24a51bf0807578568e1b5db22aff20d17a3"
+    },
+    {
+      "path": "explorer-menu-defer-exit-2/wine.log",
+      "bytes": 1537579,
+      "sha256": "024cd17af4308263adb0c4240dcecddd3fcfe6dad703c4aa3f4515b47bb8b7a0"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/bridge.log",
+      "bytes": 560554,
+      "sha256": "965a8a3c522c0869688f5955c2c743e01346f807218cad8a98cf8cd4af021e69"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/catalog.json",
+      "bytes": 220444,
+      "sha256": "f27a38d1b0f5f32fb2cf8d3d3a61751a922033b8e8c7354c1d75c06b045aef54"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/edge-01/after.jsonl",
+      "bytes": 166469,
+      "sha256": "880f137b0dfc707c430ed9887d8b873fc0e0d534b30c5a39b18c55fb4b049549"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/edge-01/before.jsonl",
+      "bytes": 167193,
+      "sha256": "4d0598c6c6545f1b1371bad083ab512bfbdf6cbf5aaca3936da4a97579bd5704"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/edge-01/cocoa.json",
+      "bytes": 74613,
+      "sha256": "bfef8aeae66d69bba168671e3c7c0f9dc47e705f636b9a0eae44b592a88a2077"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/edge-01/compositor.png",
+      "bytes": 804043,
+      "sha256": "c335ca206d21e6a1ec81070e950c67e077ca94cd02eff1fc47142d63c1800cca"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "e406b6ed066543f3994cd6b65f325d01718f7d8fc588e5df294706e5e50e74c6"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/graph.json",
+      "bytes": 3009,
+      "sha256": "57875a07373615f58680615a3c4d359e4e4d0105d16b076ea92d86456f371c5b"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/initial-cocoa.json",
+      "bytes": 73814,
+      "sha256": "5cf7652c3d9c05848d9389507f142fecc2f6eea48cccdc40e77db8168ac89bc6"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/initial-win32.jsonl",
+      "bytes": 167193,
+      "sha256": "5c7db90e96a0a2cc9c739b25e01142d3acc096a6a5b9f646f7eb87b159505a21"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/session.json",
+      "bytes": 8025,
+      "sha256": "327f35de45754d626475f9927201239f9837da1efe346b4cdab48399e37e68ba"
+    },
+    {
+      "path": "explorer-menu-defer-exit-3/wine.log",
+      "bytes": 525426,
+      "sha256": "8924933ea15c00fa9b3f40f9507deb2c837d0f8814ea39dfcd60e8f4a088d320"
+    },
+    {
+      "path": "explorer-menu-lifecycle/catalog.json",
+      "bytes": 215008,
+      "sha256": "075ee307df47f7762b9ec9ecc83582303d149eddb2e1061345a401ad84b9e2b7"
+    },
+    {
+      "path": "explorer-menu-lifecycle/edge-01/after.jsonl",
+      "bytes": 166805,
+      "sha256": "b2987162bf3bb497346708efe2c29898b0c5911e9ad0597629847c90df33a988"
+    },
+    {
+      "path": "explorer-menu-lifecycle/edge-01/before.jsonl",
+      "bytes": 167291,
+      "sha256": "f1e268447100dc307465abb03844f5f833af5fc582d72afe477ad68c1c4d5f8b"
+    },
+    {
+      "path": "explorer-menu-lifecycle/edge-01/cocoa.json",
+      "bytes": 72703,
+      "sha256": "85f88847da7f808325fb9dddeaa47184e6e9448d16ad780b34ab285b5985d270"
+    },
+    {
+      "path": "explorer-menu-lifecycle/edge-01/compositor.png",
+      "bytes": 398907,
+      "sha256": "27e7cd9ba9283e6da858d839402b48775c55e277974bcd9030342f5d3f6ff16c"
+    },
+    {
+      "path": "explorer-menu-lifecycle/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "8952aaacd797fd0a9f6c83dd0f135906888f57fe7a72fd8a15ab40ddacccd82f"
+    },
+    {
+      "path": "explorer-menu-lifecycle/graph.json",
+      "bytes": 3007,
+      "sha256": "e31c2fc38bb98005c8c18955fa87bd0b35018985f10a72cb613ae66902f74b32"
+    },
+    {
+      "path": "explorer-menu-lifecycle/initial-cocoa.json",
+      "bytes": 67781,
+      "sha256": "65ae2849c822f0eddd4fe39efd1b616ffdd2bc091ed1e70609a199e7e811357f"
+    },
+    {
+      "path": "explorer-menu-lifecycle/initial-win32.jsonl",
+      "bytes": 167291,
+      "sha256": "c447340cfefeeb79ee37ae5f0efe074826143d4c2cac4d6343b2f8dba20540e4"
+    },
+    {
+      "path": "explorer-menu-lifecycle/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-lifecycle/session.json",
+      "bytes": 7544,
+      "sha256": "91e56ce0bf846f360ca22c7da4c0840b6bd5139ff90f5f4181a0e45f84c9d978"
+    },
+    {
+      "path": "explorer-menu-lifecycle/wine.log",
+      "bytes": 16777211,
+      "sha256": "a70876b2d134943082dad17f7217554c2b88102d907ff376e277561a1f454e72"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/bridge.log",
+      "bytes": 777630,
+      "sha256": "dbc9a604b117d28b51bec605b81899c1beac8cce29aa76653214ed60ffc96592"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/catalog.json",
+      "bytes": 218796,
+      "sha256": "13d1dec8466bae36cb8a7c8872d1d842720ee262347e0148b414673a811bd887"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/edge-01/after.jsonl",
+      "bytes": 166473,
+      "sha256": "9224801417704f4b3a31f826392fe03b6365255afb332ec6961f7570c4c609b8"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/edge-01/before.jsonl",
+      "bytes": 167197,
+      "sha256": "bcc1498581960237c5555a03bdd58ed8e4e2062e26dcc3aa67c590b20ba9d207"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/edge-01/cocoa.json",
+      "bytes": 74613,
+      "sha256": "9cbf2d30f462596123860b7477645f14f3e375a4534e7827658ef1ca2df88739"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/edge-01/compositor.png",
+      "bytes": 804043,
+      "sha256": "c335ca206d21e6a1ec81070e950c67e077ca94cd02eff1fc47142d63c1800cca"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "f597d478f8e38d08b08d219d541e7d6bb8f4e40cd32906fa301dbabb3cdef7c6"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/graph.json",
+      "bytes": 3007,
+      "sha256": "6c35ffb89670535ecb8309f38caeaa102c197c445ca7bc5ed4716db6602b34ad"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/inflight-sample.txt",
+      "bytes": 298207,
+      "sha256": "def07ad09328e0586a6dac654a6a009da389d8662d8cfbfefb6c7f01b2599a88"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/initial-cocoa.json",
+      "bytes": 72166,
+      "sha256": "98a44895e0d62809932b1664f3ac18445c672ca1cdfc775048b9d4c0bf318fd7"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/initial-win32.jsonl",
+      "bytes": 167197,
+      "sha256": "bcc1498581960237c5555a03bdd58ed8e4e2062e26dcc3aa67c590b20ba9d207"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/session.json",
+      "bytes": 8026,
+      "sha256": "04a9c6e55e53a81db6e6342e8aebf0825d8ed6133a3c251b844e08501906f24e"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-1/wine.log",
+      "bytes": 495940,
+      "sha256": "3e0e77ec2ab90565bc414ce64320e1c454c0ac4d3cac5ebe90295458bf0ce72d"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/app-sample.txt",
+      "bytes": 300060,
+      "sha256": "0f17239f67b46bcdce9ae7f9b91073e7512a0f58bef2e95dedb16ae3fccbfb55"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/bridge-sample.txt",
+      "bytes": 232980,
+      "sha256": "7019f3eef5b1c73e02caa3a1b8876e42f7e7c0952cbc81fc2fab34a1508d882c"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/bridge.log",
+      "bytes": 85910,
+      "sha256": "4197cc2ee36b85e7c17c1fdc200f8cd5cfa65943fcf384d8679c79f35ba0d1f1"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/catalog.json",
+      "bytes": 220444,
+      "sha256": "f27a38d1b0f5f32fb2cf8d3d3a61751a922033b8e8c7354c1d75c06b045aef54"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/edge-01/after.jsonl",
+      "bytes": 166815,
+      "sha256": "61833ddeff82cb4fff1b57d148da5b11b5e7f3ee6a1b570fcd27e04234a3945d"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/edge-01/before.jsonl",
+      "bytes": 167301,
+      "sha256": "4eb709cd10080e6d5e231eafb52bc37b6fd52b0476b41fc77a7d84563af5011b"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/edge-01/cocoa.json",
+      "bytes": 70779,
+      "sha256": "8740d42174393ef685985bdcc3d6c5814f7f74215c2def158607850fe0217a2e"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/edge-01/compositor.png",
+      "bytes": 417228,
+      "sha256": "8d841fe1e5554491ba1c8d93fa7d40fce8cb2b1cd99b35c709f22088c939c813"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "7d168326dd2c9efbe72b45ab84623ae03e1f8f811d7afa8149529b33fec25509"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/graph.json",
+      "bytes": 2803,
+      "sha256": "a54f2a5e3f7b4b282335aa906ec21964e393cbc20c138f864f251ba0fcb9c1b3"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/initial-cocoa.json",
+      "bytes": 73813,
+      "sha256": "e1c55f49b8f42c661f50f6c7675b66b95696993a1314365451e24935ea4005e6"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/initial-win32.jsonl",
+      "bytes": 167301,
+      "sha256": "693988d65d4629cd908362dd1b9fbefce35e8fa3fb3b557a32ce28a802b2d8c9"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/session.json",
+      "bytes": 7929,
+      "sha256": "240bde5a829113fa2e0a4d0348e7c1591d6be3825b723e787c61873c9dac3236"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-2/wine.log",
+      "bytes": 2146738,
+      "sha256": "399e186e8f8c375ed180d250a4cccf4e57a14ddaddc36b725f87d5e144cbcc03"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/bridge.log",
+      "bytes": 805363,
+      "sha256": "7a4226ade85993cd166ab2efced0548de4e265a8238adac72ed190ae1cb1191b"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/catalog.json",
+      "bytes": 218642,
+      "sha256": "633f93c9cd820d7d0957b39eaf8154cdae7535e8581f43e276baa062a292393c"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/edge-01/after.jsonl",
+      "bytes": 166473,
+      "sha256": "ef62b02a1b93c6d82cf19b89c25571b86d3c90d830064f41669227c2e6b1a06f"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/edge-01/before.jsonl",
+      "bytes": 167197,
+      "sha256": "0acb95aeee2c4666a129448abc9333d34a1eadb3d0662f560e41e44d1407a466"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/edge-01/cocoa.json",
+      "bytes": 74615,
+      "sha256": "dae8fb0ace66af643e6e0f25a698bbed01d736c93904631e67b80dc1f32f50a0"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/edge-01/compositor.png",
+      "bytes": 802721,
+      "sha256": "b31a030e83d15732a55dea57c8264da278059ba3dca0e7ceec28a46521a6edde"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "94f9b9e5420b94bb996360c320d3ce9efe6c6ccdd22ed4547e2483ea8756fbc3"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/graph.json",
+      "bytes": 2803,
+      "sha256": "fe72bc35d83c30447f238c128fa6f0467f233d5508664c87d3921e1224bb3137"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/initial-cocoa.json",
+      "bytes": 72014,
+      "sha256": "df137d4fed45e2c5318b59b91c1ecefcfd01bda33e644dcc2e4eb1c9b09c1adc"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/initial-win32.jsonl",
+      "bytes": 167197,
+      "sha256": "95627bf3dacdf68e3385d39cfb3e9aed283907cf4558c9c6ee49f6d15821df27"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/session.json",
+      "bytes": 7925,
+      "sha256": "9ef3224600de7cba2d2123d95ab491f5ec60c72f6b2ce15e9f36c854c07339b2"
+    },
+    {
+      "path": "explorer-menu-lifecycle-observe-3/wine.log",
+      "bytes": 584041,
+      "sha256": "127a28e3588ab1cf2bd2e7379737f0b77cd4b5d92f644e391c319078b383188a"
+    },
+    {
+      "path": "explorer-menu-off-1/catalog.json",
+      "bytes": 156647,
+      "sha256": "b6fea8a1744bbeb3706cf36b3e40bc0246b2c909921d187b74ddb072a0c79702"
+    },
+    {
+      "path": "explorer-menu-off-1/edge-01/after.jsonl",
+      "bytes": 166803,
+      "sha256": "3433970ea59fedf6b76f8ed003686fc142a23c9e4b4c9f20bad5ddd774a78f12"
+    },
+    {
+      "path": "explorer-menu-off-1/edge-01/before.jsonl",
+      "bytes": 167289,
+      "sha256": "e845bc684ce969c437b6a4dbd7cb86b1144036f34313c0d408eff2e099b3b383"
+    },
+    {
+      "path": "explorer-menu-off-1/edge-01/cocoa.json",
+      "bytes": 10014,
+      "sha256": "1b5fd14fb5637b3609519ffefe2f2b7047eee5546815f887362656f8e10132c5"
+    },
+    {
+      "path": "explorer-menu-off-1/edge-01/compositor.png",
+      "bytes": 398907,
+      "sha256": "27e7cd9ba9283e6da858d839402b48775c55e277974bcd9030342f5d3f6ff16c"
+    },
+    {
+      "path": "explorer-menu-off-1/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "25b6867f791d7a82493666c9007f4f3a3e897507ccc7c1647f71df53b8e2933b"
+    },
+    {
+      "path": "explorer-menu-off-1/graph.json",
+      "bytes": 3007,
+      "sha256": "8be6f1de647a2e5e15e3ad0b15bf570873fbd11af462c489120c30bae91e5908"
+    },
+    {
+      "path": "explorer-menu-off-1/initial-cocoa.json",
+      "bytes": 10014,
+      "sha256": "1b5fd14fb5637b3609519ffefe2f2b7047eee5546815f887362656f8e10132c5"
+    },
+    {
+      "path": "explorer-menu-off-1/initial-win32.jsonl",
+      "bytes": 167289,
+      "sha256": "e845bc684ce969c437b6a4dbd7cb86b1144036f34313c0d408eff2e099b3b383"
+    },
+    {
+      "path": "explorer-menu-off-1/relay-setup.log",
+      "bytes": 344,
+      "sha256": "42dcf93b9dea4597ef03ed3b608fb7db04773f7aafcb5b542f6a41ccac5ded2c"
+    },
+    {
+      "path": "explorer-menu-off-1/session.json",
+      "bytes": 8028,
+      "sha256": "799868f3d402c0319ebd32013d89a97edb6b36e1b11e41e6c8913d99782be2ea"
+    },
+    {
+      "path": "explorer-menu-off-1/wine.log",
+      "bytes": 1844742,
+      "sha256": "a197b1d8e49e75f47b9978eea8a76fc2ef4fedae0c62d38fdd8d35ffe50988ff"
+    },
+    {
+      "path": "explorer-menu-off-2/catalog.json",
+      "bytes": 156647,
+      "sha256": "b6fea8a1744bbeb3706cf36b3e40bc0246b2c909921d187b74ddb072a0c79702"
+    },
+    {
+      "path": "explorer-menu-off-2/edge-01/after.jsonl",
+      "bytes": 166475,
+      "sha256": "76b0a42be7e472bc683191ba5046db414ee5dedeaaec09699a8c50aa5c132a4b"
+    },
+    {
+      "path": "explorer-menu-off-2/edge-01/before.jsonl",
+      "bytes": 167199,
+      "sha256": "6d46c6e0930420c84a0148ce3dbe58fa766bfb12882276340e371030382bcc21"
+    },
+    {
+      "path": "explorer-menu-off-2/edge-01/cocoa.json",
+      "bytes": 10017,
+      "sha256": "cbf307a17dbfe1d538f6ff9c2fb7e4b2dfd0666644e38e520b41eef5881f4fbe"
+    },
+    {
+      "path": "explorer-menu-off-2/edge-01/compositor.png",
+      "bytes": 803025,
+      "sha256": "45b32ce8e6e9450746efe16552e7b57fb55e6da358dba13c8339ee9db0380a37"
+    },
+    {
+      "path": "explorer-menu-off-2/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "6f37cc42fc417bfd3abe54f748c00946d9d1fc6c489239eb42562b332034c19c"
+    },
+    {
+      "path": "explorer-menu-off-2/graph.json",
+      "bytes": 3009,
+      "sha256": "26b8b7d4c7453c75649f698f8d756339d192288c8e31c8dd0ac25739d372565e"
+    },
+    {
+      "path": "explorer-menu-off-2/initial-cocoa.json",
+      "bytes": 10017,
+      "sha256": "cbf307a17dbfe1d538f6ff9c2fb7e4b2dfd0666644e38e520b41eef5881f4fbe"
+    },
+    {
+      "path": "explorer-menu-off-2/initial-win32.jsonl",
+      "bytes": 167199,
+      "sha256": "6d46c6e0930420c84a0148ce3dbe58fa766bfb12882276340e371030382bcc21"
+    },
+    {
+      "path": "explorer-menu-off-2/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-off-2/session.json",
+      "bytes": 8025,
+      "sha256": "3e8ae73218da45c345e46c527d1b69e238f12dcc7472e62b63a5c12a3aa54b98"
+    },
+    {
+      "path": "explorer-menu-off-2/wine.log",
+      "bytes": 559594,
+      "sha256": "4aa216cf9ab91aeaf28d88ae71dbf4f6c668783fcbffc38b6a08958c6330f4ca"
+    },
+    {
+      "path": "explorer-menu-off-3/catalog.json",
+      "bytes": 156647,
+      "sha256": "b6fea8a1744bbeb3706cf36b3e40bc0246b2c909921d187b74ddb072a0c79702"
+    },
+    {
+      "path": "explorer-menu-off-3/edge-01/after.jsonl",
+      "bytes": 166471,
+      "sha256": "addaf6c713b2b9cc07d87239325171fb72cb23babeb047d7fba8f3cad748dd3a"
+    },
+    {
+      "path": "explorer-menu-off-3/edge-01/before.jsonl",
+      "bytes": 167195,
+      "sha256": "872378b2b5706d62b53c12120372886b74041cb13a5cf719a244b60a2571d755"
+    },
+    {
+      "path": "explorer-menu-off-3/edge-01/cocoa.json",
+      "bytes": 9423,
+      "sha256": "b10088bff47250ff0d44bef6e3382e6a45ff961304e1fa04996cffa6c1d31089"
+    },
+    {
+      "path": "explorer-menu-off-3/edge-01/compositor.png",
+      "bytes": 803025,
+      "sha256": "45b32ce8e6e9450746efe16552e7b57fb55e6da358dba13c8339ee9db0380a37"
+    },
+    {
+      "path": "explorer-menu-off-3/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "07aa561d47d11f9db6458b7d1610fe3557935c17e9c237a11ebfc0eeb54315ab"
+    },
+    {
+      "path": "explorer-menu-off-3/graph.json",
+      "bytes": 2801,
+      "sha256": "a620504544f2036cb069f34989358697f8bc24707f2b24379519004708bc60f2"
+    },
+    {
+      "path": "explorer-menu-off-3/initial-cocoa.json",
+      "bytes": 9423,
+      "sha256": "b10088bff47250ff0d44bef6e3382e6a45ff961304e1fa04996cffa6c1d31089"
+    },
+    {
+      "path": "explorer-menu-off-3/initial-win32.jsonl",
+      "bytes": 167195,
+      "sha256": "872378b2b5706d62b53c12120372886b74041cb13a5cf719a244b60a2571d755"
+    },
+    {
+      "path": "explorer-menu-off-3/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-off-3/session.json",
+      "bytes": 7925,
+      "sha256": "a71cbcab2a99163531d894695a3f329e5e70a58a15b16c4f501d53308752b1c2"
+    },
+    {
+      "path": "explorer-menu-off-3/wine.log",
+      "bytes": 487304,
+      "sha256": "da1b077f21ccf5f430dc7db4179f6368286b3434ba3633cc18f29fd4edb49508"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/catalog.json",
+      "bytes": 217257,
+      "sha256": "fdf8792f7023601e39c5e2ffa72abcb8511b91e3d7313ea2176f6c4bb52da517"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/edge-01/after.jsonl",
+      "bytes": 166484,
+      "sha256": "9cc9ea2a99c28df158c15df16a1cfc347a3549d82ea5631b4d1ca7b44a77e8e4"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/edge-01/before.jsonl",
+      "bytes": 167208,
+      "sha256": "418470bbfd475f16eb3984b8c6f5f5685b989e6e3d0c4830e98ff63cc5cb967d"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/edge-01/cocoa.json",
+      "bytes": 74613,
+      "sha256": "4a05f5445a1eb04c4bea3fb3434b46f2ee3edd92bf9f32351aeccb621bf324d0"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/edge-01/compositor.png",
+      "bytes": 803025,
+      "sha256": "45b32ce8e6e9450746efe16552e7b57fb55e6da358dba13c8339ee9db0380a37"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "953144235dbc1c25f8a923b2d019070b136c3835306e6fefbbf384f6963d9973"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/graph.json",
+      "bytes": 3009,
+      "sha256": "d5a2a313cad59f4592c5742785d68817443a8f6367cad683c9eb01c28d02c953"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/initial-cocoa.json",
+      "bytes": 70627,
+      "sha256": "cb2f78a6e2060d356260d4bf4abd57a3d67949d2306e1777d59c56708d08fd89"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/initial-win32.jsonl",
+      "bytes": 167208,
+      "sha256": "418470bbfd475f16eb3984b8c6f5f5685b989e6e3d0c4830e98ff63cc5cb967d"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/session.json",
+      "bytes": 8026,
+      "sha256": "2894197428d89e2dd9a97a69a3ca81d68587d4e7d624deebd125c538ecc9b5a7"
+    },
+    {
+      "path": "explorer-menu-on-after-off-1/wine.log",
+      "bytes": 573902,
+      "sha256": "128f8a6eb615f18c6fd5f1efc08417209f38b8bc07b9b3f2b2cb03edbb4b1ab2"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/bridge.log",
+      "bytes": 100523,
+      "sha256": "d6073b0b9665110ac0fcafa6371591a921349c599191db56030b8cbf13ed9932"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/catalog.json",
+      "bytes": 220443,
+      "sha256": "90b11b679c2040a6b847436124f41854656834f3ad8c797a61bb53a149324f0b"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/edge-01/after.jsonl",
+      "bytes": 166482,
+      "sha256": "7be98bb3525841d5ded6c2de96e52d0092626bb2da438e9daaecde6c001e46a8"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/edge-01/before.jsonl",
+      "bytes": 167206,
+      "sha256": "171c276ffc8b2c06b278920ced75fc29c1d8483ca7d412208ad359e2c04fac34"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/edge-01/cocoa.json",
+      "bytes": 74614,
+      "sha256": "dcefa035f0f4cd2d29a820d2fe10046d6fde25e1f8b9430cf13513b6c5005d19"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/edge-01/compositor.png",
+      "bytes": 813387,
+      "sha256": "f0dd42193a3b5ef35f4e820c6b5525fc397f6e334fb40df537bc5aee462f5715"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "e0fd528fd61049593f209545301b0af2d0b0d7af382cf5a02420cf95bf0632e8"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/graph.json",
+      "bytes": 3009,
+      "sha256": "62bff4ad4b2cd735659ae008fc5221638248f909b714a149f147d68f19778c2b"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/initial-cocoa.json",
+      "bytes": 73815,
+      "sha256": "6c0dfea9f4c63fbffa6a089f169f15b4fcba2e8cbf9aad9543a0f96d7bdd93d8"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/initial-win32.jsonl",
+      "bytes": 167206,
+      "sha256": "959fdafeea48d5473345da03859376a569d92bfac3851bf74c0877007a94601d"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/session.json",
+      "bytes": 8025,
+      "sha256": "31773cd2257781dc8757f571873df2eb13a523326c686184eefd82caf10e02cb"
+    },
+    {
+      "path": "explorer-menu-quiesce-1/wine.log",
+      "bytes": 568701,
+      "sha256": "12593baffcab6dab1e8345fdc6ef02c00febd7f0694a4c9a5e1184c6c5be2373"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/app-sample.txt",
+      "bytes": 305813,
+      "sha256": "d3a0cce81cf70dc078c41322e0c6dc1459ada81f11f55a3253c323a7d3b477ed"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/bridge-sample.txt",
+      "bytes": 244349,
+      "sha256": "6a9f33294b4ee70ae05b23d1d1a30b7f6129cb2a0c142328986a940ba2057b84"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/bridge.log",
+      "bytes": 86826,
+      "sha256": "4e9eb9d87b92a85daa8be8e4c89661916786efb986c85c3894931d7910938a8c"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/catalog.json",
+      "bytes": 217175,
+      "sha256": "7c2b3dae55446418f50ba3bb9dd586196fb78e8162053b57aee7a2c8f6390387"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/edge-01/after.jsonl",
+      "bytes": 166479,
+      "sha256": "9fbe3b166c0a23946bbf67039f648c3dffd17e62080c96e235685f9e4ff105f5"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/edge-01/before.jsonl",
+      "bytes": 167203,
+      "sha256": "3235c2c93ad51b7774b98e025a0772b51ea3f3b6eb5572f0bfec3e80ca43e098"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/edge-01/cocoa.json",
+      "bytes": 74612,
+      "sha256": "376722a51c14f2dd353ff6a04fb1ec31800784addc60540cad3ecd89db4b5ac0"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/edge-01/compositor.png",
+      "bytes": 803148,
+      "sha256": "1c645468489a451ff09c6e3f7603693e8f6d759aa3a26c1c6b12ff87e4b8c2a7"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "a7209cba1af120129032ced59a7bc919468a43bc39ee9f652042890242b073cf"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/graph.json",
+      "bytes": 3009,
+      "sha256": "105165fb8225c7edcd4a146fcfd48776ba74ee567f7c39bc4353cd6f42386bd4"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/initial-cocoa.json",
+      "bytes": 70545,
+      "sha256": "f8567a161828d933583402a5afb5f460279d93a7791fcf8cb99736288e228b02"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/initial-win32.jsonl",
+      "bytes": 167203,
+      "sha256": "3235c2c93ad51b7774b98e025a0772b51ea3f3b6eb5572f0bfec3e80ca43e098"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/relay-setup.log",
+      "bytes": 468,
+      "sha256": "18656a59f979608cc175ea3f200f1faf6be5800176b18274dbea9c9986fbcbca"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/session.json",
+      "bytes": 8029,
+      "sha256": "e1ba3379a95da335c627ff82a1eda275320f29d361f69ba5d7833db3a6762d0e"
+    },
+    {
+      "path": "explorer-menu-quiesce-2/wine.log",
+      "bytes": 1146214,
+      "sha256": "5840d1445edd924d36d20d74b49affd850139b931a5a2066139b2a56abd582d7"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/bridge.log",
+      "bytes": 101703,
+      "sha256": "9347d46f56d9e4e8745aa0b875fae65c64185352f5b9c43bcd630a92eb515cb9"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/catalog.json",
+      "bytes": 219986,
+      "sha256": "557a7810fbe227013ad4ce4d05ea720277f538085654294cbfb67a0d8293183f"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/edge-01/after.jsonl",
+      "bytes": 166482,
+      "sha256": "57f6468dd709cb38c28b84925c5ef9316aec20254687ac5971d3faa1c31e5e47"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/edge-01/before.jsonl",
+      "bytes": 167206,
+      "sha256": "e992638b7a30e1a0dd771800e366ca8151e9dff3fb583f75e97bf0b9f6ab26d3"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/edge-01/cocoa.json",
+      "bytes": 70843,
+      "sha256": "79ff3692aa8d9aa71d5d8df611ead20053024736bfc2632bf8381aa1f96742cd"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/edge-01/compositor.png",
+      "bytes": 795551,
+      "sha256": "7ddbcce2ae49c6d9f3b8989d476279a202e90cd03fff5865bb8c9e7e12f5aeb5"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "3a591c492a82230845e737c5f99dccc010126afa3cf52d1badfac10e43b31c0b"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/graph.json",
+      "bytes": 2803,
+      "sha256": "00f1fa5b9f1e2e73923eb1d55552acaf8e99d34d9835408039c27d3aef146f99"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/initial-cocoa.json",
+      "bytes": 73358,
+      "sha256": "3023258e5687d73e66588e8e40ea69d80edbd961764eeeaf67ee2d0f62c48bac"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/initial-win32.jsonl",
+      "bytes": 167206,
+      "sha256": "3ed9990a917cb447031ebab9c929a9634b16f2c19712a9787b46c0c25b996413"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/session.json",
+      "bytes": 7925,
+      "sha256": "58c8604a101d2934bfc309c927d29d0efc04dd85c8d91a501a7ad66af426d60f"
+    },
+    {
+      "path": "explorer-menu-quiesce-3/wine.log",
+      "bytes": 464526,
+      "sha256": "2eb871ffc3d02ab67ae259a0267dc8d84d469803a35fb3d7a78c4fd251fde0e9"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/catalog.json",
+      "bytes": 220444,
+      "sha256": "f27a38d1b0f5f32fb2cf8d3d3a61751a922033b8e8c7354c1d75c06b045aef54"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/edge-01/after.jsonl",
+      "bytes": 166475,
+      "sha256": "d74ec7039b6080708347e767eb7d7f8b1dcf09a37e9b014b802e6b3b6954e267"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/edge-01/before.jsonl",
+      "bytes": 167199,
+      "sha256": "cc7f3190502d95643037364cc51634c943695d85dfce23671a99777e3be9e727"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/edge-01/cocoa.json",
+      "bytes": 74613,
+      "sha256": "f3d0bc1747ae2f864da41ac6b52bc0c6e0ea277989ca466d81981909adcaa2cf"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/edge-01/compositor.png",
+      "bytes": 803870,
+      "sha256": "751170586074356e8db0a1df4b47aacc24e2ab12724ca35216969a453e284b9e"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "129527bb099337e82fb9201c9af7451a9c7efed098566e92950f6048f3f4f457"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/graph.json",
+      "bytes": 3009,
+      "sha256": "f988b6921c2b1d9f4c783f7fa5e24a54fefa39bc2b27ac7771c8f494b39d267e"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/initial-cocoa.json",
+      "bytes": 73814,
+      "sha256": "17d15d06750fef539ca61217e571c038021abc5f45eb4ce22622d8fd7dd5faf2"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/initial-win32.jsonl",
+      "bytes": 167199,
+      "sha256": "6efa750855c2241c271f3b2e829331970276086edffcfe47845cb60bc7271fec"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/session.json",
+      "bytes": 7176,
+      "sha256": "7b0a5775029ea9f097a48beab915b6d159c8219c0ac6ee6676e91d3fd52b0a7d"
+    },
+    {
+      "path": "explorer-shutdown-baseline-trace/wine.log",
+      "bytes": 259812,
+      "sha256": "11b63d8182f457604eef1b3224d6afda294635cf1f80e59c174059ff2d43f990"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/catalog.json",
+      "bytes": 216305,
+      "sha256": "e53f75286ce1bf617e87c5caef3baf480322e7bc29ca8bb1930ebb66acd6b706"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/edge-01/after.jsonl",
+      "bytes": 166462,
+      "sha256": "34f03dc9a557fd3c6a3e98ae8e0ef168a878495037479234bbe833bbc7714f8c"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/edge-01/before.jsonl",
+      "bytes": 167186,
+      "sha256": "a8e330770d0f58a27d5063f918f8d770e9287b35a3837e8c11dd87b6288e2df7"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/edge-01/cocoa.json",
+      "bytes": 74613,
+      "sha256": "f81fdfa36da2c298177d012101ad7dd09fa181793e66d2519ca1d534232d2142"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/edge-01/compositor.png",
+      "bytes": 801963,
+      "sha256": "0101c4263121a07751119d0c2c735690dcff4b27d5f36938509d1ad7e25165d1"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "dd864aa46a9a141bac844e5459557067f612d4f390512e1309d83a9008eeecf5"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/graph.json",
+      "bytes": 3009,
+      "sha256": "2a1eb0512c83e776f0f55ec54dc5f508408beacc22af6c928e403f44f227eeb0"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/initial-cocoa.json",
+      "bytes": 69675,
+      "sha256": "275b703d5192cf6ee2a8c6265bfdb5ee79300b289d6e16efcca42ca245ed8b1c"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/initial-win32.jsonl",
+      "bytes": 167186,
+      "sha256": "a8e330770d0f58a27d5063f918f8d770e9287b35a3837e8c11dd87b6288e2df7"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/session.json",
+      "bytes": 7276,
+      "sha256": "65211b437117795cdc3596cf8159a994a21c11a27fcdb06c2a70dd0c1ed14d30"
+    },
+    {
+      "path": "explorer-shutdown-candidate-trace/wine.log",
+      "bytes": 16777199,
+      "sha256": "00c2f891c5e50c0feb2013693bf0a8b378428027341c3a9dd2ed321ce0242c96"
+    },
+    {
+      "path": "explorer-shutdown-investigation/catalog.json",
+      "bytes": 220444,
+      "sha256": "f27a38d1b0f5f32fb2cf8d3d3a61751a922033b8e8c7354c1d75c06b045aef54"
+    },
+    {
+      "path": "explorer-shutdown-investigation/edge-01/after.jsonl",
+      "bytes": 166469,
+      "sha256": "640b685cf17424c1fce01963898cc8a4b5d9732e8992889e939acb7824086566"
+    },
+    {
+      "path": "explorer-shutdown-investigation/edge-01/before.jsonl",
+      "bytes": 167193,
+      "sha256": "3ec75cf095f0d19b79d0916c324ea229eea50218f307d6222c91123a59812bd3"
+    },
+    {
+      "path": "explorer-shutdown-investigation/edge-01/cocoa.json",
+      "bytes": 74613,
+      "sha256": "57ee4f4bc3e473a7bee365e979bebb3b43eaa1a23f4d4670df67afc4b9ae162c"
+    },
+    {
+      "path": "explorer-shutdown-investigation/edge-01/compositor.png",
+      "bytes": 801963,
+      "sha256": "0101c4263121a07751119d0c2c735690dcff4b27d5f36938509d1ad7e25165d1"
+    },
+    {
+      "path": "explorer-shutdown-investigation/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "c96d29c1fb91a7e40124b9e0927055582882edc9afa30557a03994f2e6e4dfcf"
+    },
+    {
+      "path": "explorer-shutdown-investigation/graph.json",
+      "bytes": 3009,
+      "sha256": "0be5c0dfddd3ed074afc17e88cec19f00123d7bf95d9263b42feca66a56b5a6a"
+    },
+    {
+      "path": "explorer-shutdown-investigation/initial-cocoa.json",
+      "bytes": 73814,
+      "sha256": "b913f796e2c912d76cd9dba1e86e1432b171901cd2da9b2e67db305a81749f0a"
+    },
+    {
+      "path": "explorer-shutdown-investigation/initial-win32.jsonl",
+      "bytes": 167193,
+      "sha256": "9a79a7db7eb068aad4fe8d7295cbdad5e38e7bf3ba01b1ff9a8402e03d6b8f2f"
+    },
+    {
+      "path": "explorer-shutdown-investigation/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-shutdown-investigation/session.json",
+      "bytes": 8028,
+      "sha256": "869228db711468025b1db1b62a273b10fcedbc44b71fce5d6018e21567e64f50"
+    },
+    {
+      "path": "explorer-shutdown-investigation/shutdown-sample.txt",
+      "bytes": 560446,
+      "sha256": "dd44b96cfd4733fd7f22ca0cc64cef578f13a71b8550c9a57c9cbc8db02e6954"
+    },
+    {
+      "path": "explorer-shutdown-investigation/wine.log",
+      "bytes": 916054,
+      "sha256": "eac8e1004140750642ab719dc4cc68b687d4367c5f479d4e480794260cd99d5d"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/catalog.json",
+      "bytes": 214685,
+      "sha256": "4bb6d3e919d759ab55fc967fadb7df632f1dcc369a98aaf22df9737ec9adedcc"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/edge-01/after.jsonl",
+      "bytes": 166818,
+      "sha256": "5ea80faaf0b40a889cf62663141279a2cc935c25c054657b95d2fa2230b544f7"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/edge-01/before.jsonl",
+      "bytes": 167304,
+      "sha256": "1f982f73409e3d8cee09605408a93f9668e655ae819ce7b3d3dc4b04a2405663"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/edge-01/cocoa.json",
+      "bytes": 74612,
+      "sha256": "a539cfc4d91f8c6db29f33cf8287c031f65e6f39e194dc8c38bf899c018577de"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/edge-01/compositor.png",
+      "bytes": 398907,
+      "sha256": "27e7cd9ba9283e6da858d839402b48775c55e277974bcd9030342f5d3f6ff16c"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "876132e350a4e88e719cff66b4ae188bf312598bee7f365654335b4479ffac7e"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/graph.json",
+      "bytes": 2803,
+      "sha256": "bc595f0203278d21c0e00740c76c87544b1a8e28c83627404c2866f45cdefaa4"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/initial-cocoa.json",
+      "bytes": 68052,
+      "sha256": "df5105c49c13afdb5979721b76fd8cee505edd567fafdaec3fb74369d3773453"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/initial-win32.jsonl",
+      "bytes": 167304,
+      "sha256": "1f982f73409e3d8cee09605408a93f9668e655ae819ce7b3d3dc4b04a2405663"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/session.json",
+      "bytes": 7929,
+      "sha256": "b49b13e9a6d947cf9b6f0531bacb73f5480e60b5afe0f263961dfdab8108ab27"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/shutdown-late-sample.txt",
+      "bytes": 307792,
+      "sha256": "41956eadba20d9f171f16e4fe7608ce99d1624508ff462be5f447b67ad12c426"
+    },
+    {
+      "path": "explorer-shutdown-late-sample/wine.log",
+      "bytes": 1951960,
+      "sha256": "80cfff59ffa58994e773119ad4964c6c8476eab3bcb3c8b5c09b91700761487d"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/catalog.json",
+      "bytes": 219374,
+      "sha256": "8b315efcab2fb37bd360bd1abf394d30fb51b7272565a26c11c965a7ba282c17"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/edge-01/after.jsonl",
+      "bytes": 166487,
+      "sha256": "88fc53a950a7568d7e41e528098efa88621fba91a1fc890d227a023e58a08fe1"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/edge-01/before.jsonl",
+      "bytes": 167211,
+      "sha256": "cc4090d6237271f873671d73a49dbdff6ed05a0c6795dd0103845e9c15159405"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/edge-01/cocoa.json",
+      "bytes": 68192,
+      "sha256": "74a5f9c56775e2afd9114ddbb50888f8e9bec1a44b748961fed44b96640ff4e9"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/edge-01/compositor.png",
+      "bytes": 803025,
+      "sha256": "45b32ce8e6e9450746efe16552e7b57fb55e6da358dba13c8339ee9db0380a37"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "5eae6657c2cd1a05aead76fd790364e78f513b9ef72981ea85da24102c11d6a8"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/graph.json",
+      "bytes": 3009,
+      "sha256": "755f9045676f087c3e29c37a86485023968059e37d3e1296939aa9dc409eb50d"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/initial-cocoa.json",
+      "bytes": 72150,
+      "sha256": "24a4465ece4fd1591a476f7266b481c4f40c1d9f60965d8894a88c9b8848292e"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/initial-win32.jsonl",
+      "bytes": 167211,
+      "sha256": "cc4090d6237271f873671d73a49dbdff6ed05a0c6795dd0103845e9c15159405"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/session.json",
+      "bytes": 7301,
+      "sha256": "9498f5e7a1418a12018d499182233594e6b4e0bb7a33c9f161aa540342565a70"
+    },
+    {
+      "path": "explorer-shutdown-menu-count/wine.log",
+      "bytes": 396709,
+      "sha256": "f17ca167f34a10b43ce986ce2ec9104240a4a39a7f2ddc324e7c78381c50961f"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/catalog.json",
+      "bytes": 217278,
+      "sha256": "e60e8cb6a7db0a46b6061d06e832a2ef1140edca63d2562b944b296000cc567d"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/edge-01/after.jsonl",
+      "bytes": 166475,
+      "sha256": "19987e5a8a3cd8afb9bee4bb07af5b71af586f15880fba9faa7c267a2d8c3d13"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/edge-01/before.jsonl",
+      "bytes": 167199,
+      "sha256": "5b2504bac4d6213551f4f520dc8a9d884a05ca2f94c2f2db3016b0e3c1c9ddc8"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/edge-01/cocoa.json",
+      "bytes": 74613,
+      "sha256": "7ec24073845632b41d22fa2b6d3245a1e8bc338be84ed1c9b62445a304e04bb4"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/edge-01/compositor.png",
+      "bytes": 804043,
+      "sha256": "c335ca206d21e6a1ec81070e950c67e077ca94cd02eff1fc47142d63c1800cca"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/edge-01/winevents.jsonl",
+      "bytes": 295,
+      "sha256": "9bbdf2fcedb232bb8078374ff11e52e287167d76cf6b748eb082ad7b122c97a5"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/graph.json",
+      "bytes": 3009,
+      "sha256": "a2d2c68250269d9b0cee3594b8a0cf075b500da20583f716a28e3a6198e0c768"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/initial-cocoa.json",
+      "bytes": 70648,
+      "sha256": "24c49ec2bf56e555ca7918a002c6c360bccf7037b8f0f020dd5d1711e364c4be"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/initial-win32.jsonl",
+      "bytes": 167199,
+      "sha256": "5b2504bac4d6213551f4f520dc8a9d884a05ca2f94c2f2db3016b0e3c1c9ddc8"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/relay-setup.log",
+      "bytes": 220,
+      "sha256": "f355494129e2fc12b96261243f294867923f7614aa92766b3a3081731f27892c"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/session.json",
+      "bytes": 7254,
+      "sha256": "6c0529add71a12550d28612ca01ca4d76421e9a2b708f1f96da925c5303c96ee"
+    },
+    {
+      "path": "explorer-shutdown-message-trace/wine.log",
+      "bytes": 397949,
+      "sha256": "ed8f1b376aab2a006c4d248ef666af5b41d7ced49a53655d8c1c6005ed2299cb"
+    },
+    {
+      "path": "integration-07508/report.json",
+      "bytes": 29681,
+      "sha256": "bff080bdd2f889f9adff9c77946960a425894baf068820fcff7a0c7d89ef1c5c"
+    },
+    {
+      "path": "menu-bridge-control.log",
+      "bytes": 90076,
+      "sha256": "e016e07ecbf949e148259a494d47ac69c2a12e2adea2e79be9d17e4c51c18a11"
+    },
+    {
+      "path": "menu-bridge-guard.log",
+      "bytes": 88698,
+      "sha256": "dd39fe8506a0822ef862b78b6f1102b6dab50dac5edc4a3e97508569e918782e"
+    },
+    {
+      "path": "menu-bridge-guard2.log",
+      "bytes": 1962230,
+      "sha256": "a6b99c604b64179dba61345b91852725da2d243dc24b1812d16a86afee055bc9"
+    },
+    {
+      "path": "menu-command-observe.log",
+      "bytes": 97015,
+      "sha256": "bf953f49a0d85c8c7c0e4001613658a2dd4708ec42e85b98d4d4fb71614f0069"
+    },
+    {
+      "path": "menu-defer-exit.log",
+      "bytes": 560554,
+      "sha256": "965a8a3c522c0869688f5955c2c743e01346f807218cad8a98cf8cd4af021e69"
+    },
+    {
+      "path": "menu-lifecycle-comparison-v2.json",
+      "bytes": 5027,
+      "sha256": "4839f6d63fdf3db7bd27500b83655be50c600a4697670dfaa142e585c4b74d3d"
+    },
+    {
+      "path": "menu-lifecycle-comparison-v3.json",
+      "bytes": 20932,
+      "sha256": "77c024ab1ad456a67262efdf0de7d3dd6e90f35e908d42d621f1fc6b6f269734"
+    },
+    {
+      "path": "menu-lifecycle-comparison-v4.json",
+      "bytes": 20959,
+      "sha256": "039f837df0d33e43997c06d9eb0d37f9bb05adc43e61a88dde76475a6688b468"
+    },
+    {
+      "path": "menu-lifecycle-comparison.json",
+      "bytes": 4619,
+      "sha256": "ad1905807b7feb468f91e3298aa49f309327788451d84c5ecb5dff5ee850d078"
+    },
+    {
+      "path": "menu-lifecycle-observe.log",
+      "bytes": 805363,
+      "sha256": "7a4226ade85993cd166ab2efced0548de4e265a8238adac72ed190ae1cb1191b"
+    },
+    {
+      "path": "menu-lifetime-contract.log",
+      "bytes": 244,
+      "sha256": "1a16b3190ae902f56ffba0572936d235750823a601bb9441926a814d27968e9b"
+    },
+    {
+      "path": "menu-quiesce.log",
+      "bytes": 101703,
+      "sha256": "9347d46f56d9e4e8745aa0b875fae65c64185352f5b9c43bcd630a92eb515cb9"
+    },
+    {
+      "path": "menu-use-after-destroy-investigation.json",
+      "bytes": 2010,
+      "sha256": "2d8177fc38da7c841923f8f70a52464970129b5a4b1722d35bd09ff0e2052f49"
+    }
+  ]
+}

@@ -54,6 +54,7 @@
 #include <oleauto.h>
 #include <olectl.h>
 #include <shellapi.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -66,6 +67,9 @@
 #define SHOWN_TICKS 5         /* 2 s of a window that was hidden for another reason */
 #define HIDDEN_TICKS 75       /* 30 s without a window after the user has quit */
 #define SESSION_OVER 10       /* exit code: launch.py waits for the rest of SOLIDWORKS, but not forever */
+#define BUSY_MS 100           /* SOLIDWORKS that does not answer a message in this time is busy */
+#define LETGO_TICKS 50        /* 20 s for SOLIDWORKS to leave before its objects are let go anyway */
+#define SETTLE_TICKS 3        /* 1.2 s of a SOLIDWORKS that answers, with the same title, before calls */
 #define QUIT_PATIENCE_MS 5000 /* for SOLIDWORKS to leave by itself once its window is gone */
 #define REQUEST_OPEN 1
 #define REQUEST_SAVE_AS 2
@@ -98,9 +102,12 @@ static IDispatch *app, *frame;
 static HWND frame_hwnd;
 static DWORD frame_thread, frame_process; /* the main thread of SOLIDWORKS, and its process */
 static BOOL closing; /* SOLIDWORKS said so; the user may still keep it open */
+static unsigned int call_depth, call_sequence; /* calls of this bridge into SOLIDWORKS that have not returned */
+static BOOL lifecycle_trace; /* CADNATIVEUI_LIFECYCLE=1: "DIAG" lines on stderr for tools/compat_lab/lifecycle_evidence.py */
 static LONG published_menu = -1;
 static WCHAR frame_title[512];
-static int menu_ticks = 5, idle_ticks;
+static int menu_ticks = 5, idle_ticks, settled;
+static BOOL realview_due;
 static BOOL realview, design_tables;
 static HWND bridge_window;
 static LONG panel_serial;
@@ -187,19 +194,44 @@ struct request
     WCHAR text[1];
 };
 
+/* Diagnosis only (off unless CADNATIVEUI_LIFECYCLE=1): thread, nesting of calls into SOLIDWORKS, closing. */
+static void trace_lifecycle(const char *format, ...)
+{
+    va_list args;
+
+    if (!lifecycle_trace) return;
+    fprintf(stderr, "DIAG tick=%llu ", (unsigned long long)GetTickCount64());
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+    fprintf(stderr, " depth=%u thread=%lu closing=%d\n", call_depth, (unsigned long)GetCurrentThreadId(), closing);
+    fflush(stderr);
+}
+
 static HRESULT invoke(IDispatch *object, WCHAR *name, WORD flags, VARIANT *args, UINT count, VARIANT *result)
 {
     DISPID id, named = DISPID_PROPERTYPUT;
     DISPPARAMS params = {args, NULL, count, 0};
-    HRESULT hr = object ? IDispatch_GetIDsOfNames(object, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id) : E_POINTER;
+    unsigned int sequence = ++call_sequence;
+    HRESULT hr;
+
     VariantInit(result);
-    if (FAILED(hr)) return hr; /* E_POINTER: let_go() */
-    if (flags == DISPATCH_PROPERTYPUT)
+    if (!object) return E_POINTER; /* let_go() */
+    ++call_depth;
+    trace_lifecycle("COM_BEGIN seq=%u method=%ls flags=%u", sequence, name, flags);
+    hr = IDispatch_GetIDsOfNames(object, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id);
+    if (SUCCEEDED(hr))
     {
-        params.rgdispidNamedArgs = &named;
-        params.cNamedArgs = 1;
+        if (flags == DISPATCH_PROPERTYPUT)
+        {
+            params.rgdispidNamedArgs = &named;
+            params.cNamedArgs = 1;
+        }
+        hr = IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, flags, &params, result, NULL, NULL);
     }
-    return IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, flags, &params, result, NULL, NULL);
+    trace_lifecycle("COM_END seq=%u hr=%08lx", sequence, (unsigned long)hr);
+    --call_depth;
+    return hr;
 }
 
 static VARIANT integer(LONG value)
@@ -881,9 +913,11 @@ static void leave_events(void)
     IConnectionPoint *point = event_point;
 
     if (!point) return;
+    trace_lifecycle("UNADVISE_BEGIN");
     event_point = NULL;
     IConnectionPoint_Unadvise(point, event_cookie);
     IConnectionPoint_Release(point);
+    trace_lifecycle("UNADVISE_END");
 }
 
 static GUID events_iid;
@@ -959,6 +993,8 @@ static HRESULT STDMETHODCALLTYPE sink_invoke(IDispatch *sink, DISPID id, REFIID 
     LONG answer = S_OK;
 
     (void)sink; (void)iid; (void)lcid; (void)flags; (void)exception; (void)bad;
+    trace_lifecycle("EVENT_BEGIN id=%ld", (long)id);
+    if (id == event_command) trace_lifecycle("COMMAND_PRE command=%ld", (long)event_long(params, 0));
     if (id == event_prompt)
         answer = answer_prompt(event_long(params, 0), event_string(params, 1), event_long(params, 2), event_long(params, 3));
     else if (id == event_command)
@@ -968,12 +1004,16 @@ static HRESULT STDMETHODCALLTYPE sink_invoke(IDispatch *sink, DISPID id, REFIID 
     else if (id == event_new)
         set_new_units(params);
     else if (id == event_destroy)
-        closing = TRUE; /* follow_window() does the rest: see leave_events() */
+    {
+        closing = TRUE; /* follow_window() does the rest, once SOLIDWORKS has left */
+        trace_lifecycle("DestroyNotify");
+    }
     if (result)
     {
         V_VT(result) = VT_I4;
         V_I4(result) = answer;
     }
+    trace_lifecycle("EVENT_END id=%ld", (long)id);
     return answer;
 }
 
@@ -1119,6 +1159,7 @@ static BOOL publish_menu(void)
 {
     WCHAR title[ARRAYSIZE(frame_title)];
     LONG hwnd, menu;
+    DWORD_PTR answer;
 
     if (!frame_hwnd)
     {
@@ -1128,20 +1169,43 @@ static BOOL publish_menu(void)
         SetPropW(bridge_window, frame_property, frame_hwnd);
     }
     if (!IsWindow(frame_hwnd)) return FALSE;
-    if (!IsWindowVisible(frame_hwnd) || !IsWindowEnabled(frame_hwnd)) return TRUE;
+    if (closing || !IsWindowVisible(frame_hwnd) || !IsWindowEnabled(frame_hwnd)) return TRUE;
+    /* A call made while SOLIDWORKS is still in the middle of something, such as closing a document (it answers
+     * messages then too), may be carried out while the user quits, which SOLIDWORKS does not survive
+     * (slduiu.dll reads through a null pointer, and its crash reporter stays behind for good).  The title
+     * changes exactly then: SOLIDWORKS is only called once it has answered at once with the same title for
+     * SETTLE_TICKS in a row. */
+    if (!SendMessageTimeoutW(frame_hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, BUSY_MS, &answer))
+    {
+        trace_lifecycle("MENU_BUSY");
+        settled = 0;
+        return TRUE;
+    }
     title[0] = 0;
     GetWindowTextW(frame_hwnd, title, ARRAYSIZE(title));
     if (wcscmp(title, frame_title))
     {
         wcscpy(frame_title, title);
         menu_ticks = MENU_TICKS;
-        if (realview && title[0]) show_realview(title);
+        realview_due = realview && title[0];
+        settled = 0;
+    }
+    if (settled < SETTLE_TICKS)
+    {
+        settled++;
+        return TRUE;
+    }
+    if (realview_due)
+    {
+        realview_due = FALSE;
+        show_realview(title);
     }
     if (menu_ticks > 0)
         menu_ticks--;
     else if (++idle_ticks < FALLBACK_TICKS)
         return TRUE;
     idle_ticks = 0;
+    trace_lifecycle("MENU_CALL");
     if (get_long(frame, L"GetMenu", DISPATCH_METHOD, &menu) && menu != published_menu &&
         SetPropW(frame_hwnd, property_name, (HANDLE)(ULONG_PTR)(DWORD)menu))
     {
@@ -1211,32 +1275,49 @@ static BOOL attach_solidworks(DWORD patience)
  * holds keeps its process running for good, or makes it fail inside CoUninitialize on the way out. */
 static void let_go(void)
 {
+    trace_lifecycle("RELEASE_BEGIN");
     leave_events();
     if (frame) IDispatch_Release(frame);
     if (app) IDispatch_Release(app);
     frame = app = NULL;
+    trace_lifecycle("RELEASE_END");
 }
 
-/* Let go of SOLIDWORKS as soon as its window is hidden, also when DestroyNotify did not come.
+static BOOL solidworks_running(void)
+{
+    HANDLE process = frame_process ? OpenProcess(SYNCHRONIZE, FALSE, frame_process) : NULL;
+    DWORD state;
+
+    if (!process) return FALSE;
+    state = WaitForSingleObject(process, 0);
+    CloseHandle(process);
+    return state == WAIT_TIMEOUT;
+}
+
+/* Let go of SOLIDWORKS once its window is hidden, also when DestroyNotify did not come, but not while it
+ * tears itself down: anything called in it then, Unadvise and Release too, may be carried out in the middle,
+ * which SOLIDWORKS does not survive (slduiu.dll reads through a null pointer; its crash reporter stays behind
+ * and keeps the session from ending).  So its objects are let go when it has left, or after LETGO_TICKS.
  * A macro may hide the window too, and the user may cancel closing after DestroyNotify: a window that has
- * been there and ready for a while is taken up again.
+ * been there and ready for a while is taken up again (still subscribed, unless it was let go).
  * Returns FALSE when the user has quit and the window has stayed hidden. */
 static BOOL follow_window(void)
 {
     static BOOL shown;
-    static int ready, hidden;
+    static int ready, hidden, waited;
     DWORD_PTR answer;
 
     if (!frame_hwnd) return TRUE;
-    if (closing) leave_events();
     if (!IsWindowVisible(frame_hwnd))
     {
         ready = 0;
-        if (shown || closing) let_go(); /* not while SOLIDWORKS is still starting */
+        if ((shown || closing) && (app || event_point) /* not while SOLIDWORKS is still starting */
+            && (++waited >= LETGO_TICKS || !solidworks_running()))
+            let_go();
         return !closing || ++hidden < HIDDEN_TICKS;
     }
     shown = TRUE;
-    hidden = 0;
+    hidden = waited = 0;
     if (app && !closing) return TRUE;
     if (!IsWindowEnabled(frame_hwnd) || !SendMessageTimeoutW(frame_hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 100, &answer))
         ready = 0;
@@ -1303,6 +1384,7 @@ int wmain(int argc, WCHAR **argv)
 
     if (argc > 2 && !wcscmp(argv[1], L"--open")) return forward_open(argc, argv);
     realview = graphics && !wcscmp(graphics, L"1");
+    lifecycle_trace = (graphics = _wgetenv(L"CADNATIVEUI_LIFECYCLE")) && !wcscmp(graphics, L"1");
     design_tables = tables && !wcscmp(tables, L"1");
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 2;
     if (!attach_solidworks(600000))
@@ -1351,6 +1433,22 @@ int wmain(int argc, WCHAR **argv)
         DispatchMessageW(&msg);
     }
     if (frame_hwnd && IsWindow(frame_hwnd)) RemovePropW(frame_hwnd, property_name);
+    if (frame_gone) /* see follow_window(); SOLIDWORKS may still send events, so messages are dispatched */
+    {
+        ULONGLONG until = GetTickCount64() + LETGO_TICKS * POLL_MS;
+        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, frame_process);
+
+        while (process && GetTickCount64() < until &&
+               MsgWaitForMultipleObjects(1, &process, FALSE, (DWORD)(until - GetTickCount64()), QS_ALLINPUT)
+                   == WAIT_OBJECT_0 + 1)
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        if (process) CloseHandle(process);
+        trace_lifecycle("FRAME_GONE_WAIT_END");
+    }
     DestroyWindow(window);
     let_go();
     if (frame_gone) finish_quit();

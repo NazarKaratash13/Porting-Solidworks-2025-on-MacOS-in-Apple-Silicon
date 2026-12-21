@@ -687,8 +687,10 @@ class DesignTables:
     a Mac one. `state` is a private folder with the known tables, `requests` the folders where the guest
     bridge and the launcher leave what the user asked for, `options` returns the user's settings."""
 
-    def __init__(self, start_bridge, mac_path, words, state, requests, options, excel=Excel, session=lambda: True):
+    def __init__(self, start_bridge, mac_path, words, state, requests, options, excel=Excel, session=lambda: True,
+                 handlers=None):
         self.start_bridge, self.mac_path, self.words = start_bridge, mac_path, words
+        self.handlers = handlers or {}  # other request kinds, such as "print" (drawing_pdf.Printing)
         self.state, self.requests, self.options, self.excel = state, requests, options, excel
         self.session = session
         self.bridge, self.links, self.open_documents = None, {}, None
@@ -745,8 +747,12 @@ class DesignTables:
             return
         wanted = self.take_requests()
         try:
-            if wanted:
-                self.open_active(wanted)
+            for kind in wanted:
+                if kind in self.handlers:
+                    self.handlers[kind](self.application, kind)
+            tables = [kind for kind in wanted if kind not in self.handlers]
+            if tables:
+                self.open_active(tables)
             if self.unsaved:
                 self.wait_for_save()
             if self.links:
@@ -1091,13 +1097,14 @@ def mac_path(prefix):
     return convert
 
 
-def serve(wine, guest, env, prefix, words, state, requests, options, session=lambda: True):
+def serve(wine, guest, env, prefix, words, state, requests, options, session=lambda: True, handlers=None):
     """Follow design tables in a thread while `session()` holds; returns the function that ends it."""
 
     def start_bridge():
         return Bridge([str(wine), guest], env, prefix / "drive_c")
 
-    tables = DesignTables(start_bridge, mac_path(prefix), words, state, requests, options, session=session)
+    tables = DesignTables(start_bridge, mac_path(prefix), words, state, requests, options, session=session,
+                          handlers=handlers)
     stopped = Event()
     worker = Thread(target=tables.run, args=(stopped,), daemon=True, name="design tables")
     worker.start()
