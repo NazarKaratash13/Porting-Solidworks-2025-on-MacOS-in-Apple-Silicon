@@ -444,6 +444,12 @@ def registry_defaults(path):
 # Windows resizes child windows while they are dragged; Wine's prefixes come with that off. SOLIDWORKS's Task Pane
 # then kept its width until the mouse button went up, and the frame drawn meanwhile was under the model view.
 LIVE_RESIZING = [r"[HKEY_CURRENT_USER\Control Panel\Desktop]", '"DragFullWindows"="1"', ""]
+
+# Fonts of Windows that macOS does not have. The Resources task pane (web content) asks for Segoe UI and the
+# like; Wine found none and drew everything in a serif face. Arial is in every prefix.
+FONT_REPLACEMENTS = [r"[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]"] + [
+    f'"{name}"="Arial"' for name in ("Segoe UI", "Segoe UI Semibold", "Segoe UI Light", "Tahoma", "Verdana",
+                                      "Microsoft Sans Serif", "Calibri")] + [""]
 FORCE_RENDER_SYSTEM = "Force RenderSystem"
 # Graphics presets of the Mac launcher: SOLIDWORKS's own options (Tools > Options > Display),
 # written before the session; the user can still change them in SOLIDWORKS.
@@ -893,6 +899,11 @@ def main():
         if release and not args.check_profile and cfg.get("home_drive", "H"):
             # Finder panels save and open anywhere in the home folder.
             stack.enter_context(mapped_drive(prefix, cfg.get("home_drive", "H"), Path.home()))
+        if release and not args.check_profile and cfg.get("root_drive", "Z"):
+            # Every other place of the Mac (external disks in /Volumes, network shares, Shared, /tmp): documents
+            # there open and save like the ones in the home folder. Wine takes the drive with the longest
+            # matching folder, so H: and W: still win inside them.
+            stack.enter_context(mapped_drive(prefix, cfg.get("root_drive", "Z"), Path("/")))
         if release and not args.check_profile:
             # WPF makes a URI of every font file path. A macOS font outside all drives only has
             # a \\??\\unix path, and the Dimension PropertyManager died on it (UriFormatException
@@ -918,7 +929,7 @@ def main():
             stack.enter_context(render_system(reg, product))
         preferences = graphics_lines(args.graphics, product, args.smooth_view) if args.graphics else []
         if release:
-            preferences += LIVE_RESIZING
+            preferences += LIVE_RESIZING + FONT_REPLACEMENTS
         if preferences and not args.check_profile:
             reg.import_lines(preferences, prefix / "drive_c")
         if args.taskpane_candidate or args.taskpane_gecko:

@@ -1,0 +1,16 @@
+{
+  "en": "Documents anywhere on the Mac now open and save from SOLIDWORKS (external disks, network shares, other folders), not only the home folder. The Resources pane and other web content no longer draw in a serif font.",
+  "ru": "Документы из любого места на Mac теперь открываются и сохраняются из SOLIDWORKS (внешние диски, сетевые папки, другие каталоги), а не только из домашней папки. Панель «Ресурсы» и другое веб-содержимое больше не рисуются шрифтом с засечками.",
+  "uk": "Документи з будь-якого місця на Mac тепер відкриваються й зберігаються з SOLIDWORKS (зовнішні диски, мережеві теки, інші каталоги), а не лише з домашньої теки. Панель «Ресурси» та інший веб-вміст більше не малюються шрифтом із засічками.",
+  "de": "Dokumente von überall auf dem Mac lassen sich jetzt in SOLIDWORKS öffnen und speichern (externe Laufwerke, Netzwerkordner, andere Ordner), nicht nur aus dem Benutzerordner. Der Ressourcenbereich und andere Webinhalte erscheinen nicht mehr in einer Serifenschrift.",
+  "fr": "Les documents de n’importe quel endroit du Mac s’ouvrent et s’enregistrent désormais depuis SOLIDWORKS (disques externes, partages réseau, autres dossiers), pas seulement depuis le dossier personnel. Le volet Ressources et les autres contenus web ne s’affichent plus avec une police à empattements.",
+  "es": "Los documentos de cualquier lugar del Mac ahora se abren y guardan desde SOLIDWORKS (discos externos, carpetas de red, otras carpetas), no solo desde la carpeta personal. El panel Recursos y otros contenidos web ya no se dibujan con una fuente con serifa.",
+  "it": "I documenti di qualsiasi posizione del Mac ora si aprono e si salvano da SOLIDWORKS (dischi esterni, cartelle di rete, altre cartelle), non solo dalla cartella home. Il pannello Risorse e altri contenuti web non usano più un carattere con grazie.",
+  "pt-BR": "Documentos de qualquer lugar do Mac agora abrem e salvam no SOLIDWORKS (discos externos, pastas de rede, outras pastas), não só da pasta pessoal. O painel Recursos e outros conteúdos da web não usam mais uma fonte com serifa.",
+  "pl": "Dokumenty z dowolnego miejsca na Macu otwierają się i zapisują teraz w SOLIDWORKS (dyski zewnętrzne, foldery sieciowe, inne foldery), nie tylko z folderu domowego. Panel Zasoby i inne treści internetowe nie są już rysowane czcionką szeryfową.",
+  "fi": "Asiakirjat mistä tahansa Macin kohdasta aukeavat ja tallentuvat nyt SOLIDWORKSissa (ulkoiset levyt, verkkokansiot, muut kansiot), ei vain kotikansiosta. Resurssit-paneeli ja muu verkkosisältö eivät enää piirry serif-fontilla.",
+  "ja": "Mac のどこにある書類でも SOLIDWORKS で開いて保存できるようになりました（外部ディスク、ネットワークフォルダ、その他のフォルダ）。ホームフォルダだけではありません。リソースパネルなどの Web コンテンツは、セリフ体で描かれなくなりました。",
+  "ko": "이제 Mac의 어느 위치에 있는 문서든 SOLIDWORKS에서 열고 저장할 수 있습니다(외장 디스크, 네트워크 폴더, 기타 폴더). 홈 폴더만 되는 것이 아닙니다. 리소스 창과 다른 웹 콘텐츠는 더 이상 세리프 글꼴로 표시되지 않습니다.",
+  "zh-Hans": "现在可以在 SOLIDWORKS 中打开和保存 Mac 上任何位置的文档（外置磁盘、网络文件夹、其他文件夹），而不仅限于个人文件夹。“资源”面板等网页内容不再使用衬线字体显示。",
+  "zh-Hant": "現在可以在 SOLIDWORKS 中開啟和儲存 Mac 上任何位置的文件（外接磁碟、網路資料夾、其他資料夾），而不僅限於個人資料夾。「資源」面板等網頁內容不再以襯線字體顯示。"
+}

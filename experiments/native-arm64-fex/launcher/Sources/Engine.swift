@@ -232,6 +232,7 @@ final class Engine: ObservableObject {
         config["usage_file"] = usageFile.path
         config["print_jobs"] = support.appendingPathComponent("print-jobs", isDirectory: true).path
         if config["home_drive"] == nil { config["home_drive"] = "H" }
+        if config["root_drive"] == nil { config["root_drive"] = "Z" }
         try files.createDirectory(at: support, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: sessionConfig, options: .atomic)
@@ -254,6 +255,8 @@ final class Engine: ObservableObject {
         var drives: [String: URL] = [:]
         let home = config["home_drive"] as? String ?? "H"
         if home.count == 1 { drives[home.uppercased()] = files.homeDirectoryForCurrentUser }
+        let root = config["root_drive"] as? String ?? "Z"
+        if root.count == 1, drives[root.uppercased()] == nil { drives[root.uppercased()] = URL(fileURLWithPath: "/") }
         if let workspace = config["local_workspace"] as? String {
             drives["W"] = URL(fileURLWithPath: (workspace as NSString).expandingTildeInPath)
         }
@@ -451,6 +454,11 @@ final class Engine: ObservableObject {
         let homeDrive = loadConfig()?["home_drive"] as? String ?? "H"
         if homeDrive.range(of: "^[A-Za-z]$", options: .regularExpression) != nil {
             roots.append((files.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path, homeDrive.uppercased() + ":"))
+        }
+        // The rest of the Mac (external disks, shares, other folders) is the root drive, Z: by default.
+        let rootDrive = loadConfig()?["root_drive"] as? String ?? "Z"
+        if rootDrive.range(of: "^[A-Za-z]$", options: .regularExpression) != nil {
+            roots.append(("", rootDrive.uppercased() + ":"))
         }
         for (root, drive) in roots where path == root || path.hasPrefix(root + "/") {
             let relative = path.dropFirst(root.count).replacingOccurrences(of: "/", with: "\\")
