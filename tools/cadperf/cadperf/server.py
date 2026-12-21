@@ -30,6 +30,7 @@ from .analysis import (
     guest_module_at, map_addresses, write_fex_subset,
 )
 from .metal import analyze_metal
+from .rx import read_rx_report
 from .spec import compare_results
 
 RUNS = Path(os.environ.get("SWPERF_RUNS", str(Path.home() / "Library/Caches/solidworks-perf"))).expanduser().resolve()
@@ -53,7 +54,7 @@ LineCount = Annotated[int, Field(ge=1, le=180)]
 mcp = MCPServer(
     name="cadperf", version="0.1.0",
     instructions=(
-        "Read-only profiling of SOLIDWORKS and its SPECapc test process on this Mac. "
+        "Read-only SOLIDWORKS profiling and benchmark analysis on this Mac. "
         "Use sw_perf_targets first and pass its PID. Keep a clean benchmark run for scoring, "
         "and take separate, short traces in the same model/render phase. Use trace_view toc, "
         "then inspect the relevant call tree or Metal detail. Processor Trace requires the "
@@ -301,6 +302,18 @@ def sw_perf_spec(results: str, previous: str | None = None, reference: str | Non
                                Path(previous).expanduser() if previous else None)
     except (OSError, ValueError, ET.ParseError) as exc:
         raise ToolError(str(exc)) from exc
+
+
+@mcp.tool(annotations=READ_ONLY)
+def sw_perf_rx(results: str) -> dict:
+    """Read an English SOLIDWORKS Rx Performance Test text report.
+    Suppress scores if a core metric is missing or zero. Check workload completion
+    and A/B test conditions independently before comparing reported scores.
+    """
+    try:
+        return read_rx_report(Path(results).expanduser())
+    except (OSError, ValueError) as error:
+        raise ToolError(str(error)) from error
 
 
 @mcp.tool(annotations=READ_ONLY)

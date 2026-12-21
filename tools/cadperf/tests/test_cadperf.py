@@ -8,6 +8,7 @@ from PIL import Image
 from cadperf.ab import compare
 from cadperf.analysis import cpu_counter_summary, leaf_samples, map_addresses
 from cadperf.metal import analyze_metal
+from cadperf.rx import read_rx_report
 from cadperf.spec import GPU_WEIGHTS, compare_results
 
 
@@ -16,6 +17,35 @@ class CadPerfTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+
+    def test_rx_report_rejects_zero_core_metrics(self):
+        path = self.root / "SWPTResults1.txt"
+        report = "\r\nSolidWorks Performance Test\r\n"
+        for label in ("Graphics", "Processor", "I/O", "Overall"):
+            report += f"\r\n**** SolidWorks Performance Test Results - {label} ****\r\n0.0\r\n"
+        report += "\r\n**** RealView Performance ****\r\n-\r\n"
+        path.write_bytes(report.encode("utf-16-le"))
+        result = read_rx_report(path)
+        self.assertEqual(result["status"], "invalid")
+        self.assertIsNone(result["scores_seconds"])
+        self.assertEqual(result["zero_core_metrics"], ["graphics", "processor", "io", "overall"])
+        self.assertIsNone(result["reported_seconds"]["realview"])
+
+    def test_rx_report_returns_positive_scores_and_flags_missing_metrics(self):
+        path = self.root / "SWPTResults2.txt"
+        report = "SolidWorks Performance Test\n\n"
+        for label, seconds in (("Graphics", "16,7"), ("Processor", "21.2"), ("I/O", "17.7")):
+            report += f"**** SolidWorks Performance Test Results - {label} ****\n{seconds}\n"
+        path.write_text(report, encoding="utf-8")
+        result = read_rx_report(path)
+        self.assertEqual(result["missing_core_metrics"], ["overall"])
+        self.assertIsNone(result["scores_seconds"])
+        path.write_text(report + "**** SolidWorks Performance Test Results - Overall ****\n55.7\n",
+                        encoding="utf-8")
+        result = read_rx_report(path)
+        self.assertEqual(result["status"], "reported")
+        self.assertEqual(result["scores_seconds"]["graphics"], 16.7)
+        self.assertEqual(result["scores_seconds"]["overall"], 55.7)
 
     def test_cpu_counter_summary_ignores_instruments_placeholder(self):
         path = self.root / "counters.txt"
