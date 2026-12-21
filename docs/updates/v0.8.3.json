@@ -1,0 +1,16 @@
+{
+  "en": "ANSYS Workbench now starts from the launcher (it needs Wine Mono, which is linked into its prefix), and a program that fails to start from Launch without a file now says so.",
+  "ru": "ANSYS Workbench теперь запускается из лаунчера (ему нужен Wine Mono, он подключается к префиксу), а если программа не запустилась из «Запуска без файла», лаунчер теперь об этом сообщает.",
+  "uk": "ANSYS Workbench тепер запускається з лаунчера (йому потрібен Wine Mono, його підключено до префікса), а якщо програма не запустилась із «Запуску без файлу», лаунчер тепер про це повідомляє.",
+  "de": "ANSYS Workbench startet jetzt aus dem Launcher (es braucht Wine Mono, das in sein Präfix eingebunden wird), und ein Programm, das bei „Ohne Datei starten“ nicht startet, meldet das jetzt.",
+  "fr": "ANSYS Workbench se lance désormais depuis le lanceur (il a besoin de Wine Mono, relié à son préfixe), et un programme qui ne démarre pas via « Lancer sans fichier » le signale maintenant.",
+  "es": "ANSYS Workbench ya se inicia desde el lanzador (necesita Wine Mono, que se enlaza a su prefijo), y un programa que no arranca desde «Iniciar sin archivo» ahora lo indica.",
+  "it": "ANSYS Workbench ora si avvia dal launcher (richiede Wine Mono, collegato al suo prefisso) e un programma che non parte da «Avvia senza file» ora lo segnala.",
+  "pt-BR": "O ANSYS Workbench agora inicia pelo lançador (ele precisa do Wine Mono, ligado ao seu prefixo), e um programa que não inicia por «Iniciar sem arquivo» agora avisa.",
+  "pl": "ANSYS Workbench uruchamia się teraz z launchera (potrzebuje Wine Mono, podłączonego do jego prefiksu), a program, który nie uruchomi się z „Uruchom bez pliku”, teraz o tym informuje.",
+  "fi": "ANSYS Workbench käynnistyy nyt käynnistysohjelmasta (se tarvitsee Wine Monoa, joka liitetään sen prefiksiin), ja ohjelma, joka ei käynnisty ”Käynnistä ilman tiedostoa” -toiminnolla, ilmoittaa nyt siitä.",
+  "ja": "ANSYS Workbench をランチャーから起動できるようになりました（Wine Mono が必要で、プレフィックスに接続されます）。「ファイルなしで起動」で起動に失敗したプログラムは、その旨を表示します。",
+  "ko": "이제 런처에서 ANSYS Workbench가 실행됩니다(Wine Mono가 필요하며 프리픽스에 연결됩니다). ‘파일 없이 실행’에서 프로그램 시작에 실패하면 알려 줍니다.",
+  "zh-Hans": "现在可从启动器启动 ANSYS Workbench（它需要 Wine Mono，已链接到其前缀）；通过“无文件启动”启动失败的程序现在会给出提示。",
+  "zh-Hant": "現在可從啟動器啟動 ANSYS Workbench（它需要 Wine Mono，已連結到其前綴）；透過「不開檔案直接啟動」啟動失敗的程式現在會顯示提示。"
+}
