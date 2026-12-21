@@ -24,6 +24,11 @@ struct ProgramsPage: View {
                     ProgramRow(program: program)
                     Hairline()
                 }
+                // SOLIDWORKS can be installed again, as another version or another copy, however many are here.
+                ForEach(model.products.filter { $0.profile == "solidworks" && model.programs(of: $0.id).isEmpty == false }) { product in
+                    AddVersionRow(product: product)
+                    Hairline()
+                }
                 ForEach(model.programList.available, id: \.self) { item in
                     AvailableRow(item: item)
                     Hairline()
@@ -81,31 +86,39 @@ struct ProgramRow: View {
     var body: some View {
         let product = model.product(program.product)
         HStack(spacing: Space.l) {
-            ProductGlyph(product: product, size: 30).frame(width: 36)
+            ProgramGlyph(program: program, size: 30).frame(width: 36)
             VStack(alignment: .leading, spacing: 4) {
-                Text("\(product?.name ?? program.product) \(String(program.year))").font(Typography.rowTitle).foregroundStyle(Palette.ink)
+                Text(program.isCustom ? (program.name ?? program.id) : "\(product?.name ?? program.product) \(String(program.year))")
+                    .font(Typography.rowTitle).foregroundStyle(Palette.ink)
                 Text(subtitle).font(Typography.caption).foregroundStyle(Palette.sub)
             }
             .frame(minWidth: 220, alignment: .leading)
             Spacer(minLength: Space.l)
             status.frame(width: 190, alignment: .leading)
             Spacer(minLength: Space.s)
-            if program.status != "missing" {
+            if program.status != "missing", !(product?.settings.isEmpty ?? true) {
                 Button { model.go(.settings, program: program) } label: { IconLabel(title: t("programs.configure"), systemImage: "gearshape", spacing: 6) }
                     .buttonStyle(.port(.plain, .small))
                     .opacity(hovering || program.isDefault ? 1 : 0.001)
             }
-            Button(t("programs.to_documents")) {
-                model.update(["launcher": ["focus_product": program.product]])
-                model.go(.files)
+            if product?.documents.isEmpty ?? true {
+                // Programs without documents of their own (ANSYS Student, Windows programs) are just started.
+                Button(t("action.launch")) { model.launchWithoutFile(program) }
+                    .buttonStyle(.port(.secondary, .small))
+                    .disabled(program.status == "missing")
+            } else {
+                Button(t("programs.to_documents")) {
+                    model.update(["launcher": ["focus_product": program.product]])
+                    model.go(.files)
+                }
+                .buttonStyle(.port(.secondary, .small))
             }
-            .buttonStyle(.port(.secondary, .small))
         }
         .frame(minHeight: Metrics.listRowHeight)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .contextMenu {
-            if !program.isDefault {
+            if !program.isDefault && !program.isCustom {
                 Button(t("programs.make_default")) { model.setDefault(program) }
             }
             Button(t("action.launch_without_file")) { model.launchWithoutFile(program) }
@@ -113,12 +126,17 @@ struct ProgramRow: View {
                 Button(t("programs.reveal_prefix")) { SystemServices.reveal([prefix]) }
             }
             Divider()
-            Button(t("support.activity")) { model.modal = .activity(product: program.product) }
+            if program.isCustom {
+                Button(t("programs.remove_custom")) { model.removeCustom(program) }
+            } else {
+                Button(t("support.activity")) { model.modal = .activity(product: program.product) }
+            }
         }
     }
 
     private var subtitle: String {
         var parts: [String] = []
+        if program.isCustom { parts.append(t("programs.custom_caption")) }
         if !program.edition.isEmpty { parts.append(program.edition) }
         if program.isDefault { parts.append(t("programs.default")) }
         if let product = model.product(program.product), product.beta { parts.append(t("programs.beta")) }
@@ -154,11 +172,34 @@ struct AvailableRow: View {
             Spacer(minLength: Space.l)
             StatusLabel(text: t("program.status.not_installed"), tone: .neutral).frame(width: 190, alignment: .leading)
             Spacer(minLength: Space.s)
-            if item.beta {
-                Button(t("programs.about_beta")) { model.modal = .betaInfo(product: item.product) }.buttonStyle(.port(.secondary, .small))
-            } else {
-                Button(t("programs.install")) { model.openInstaller() }.buttonStyle(.port(.secondary, .small))
+            HStack(spacing: Space.s) {
+                if item.beta {
+                    Button(t("programs.about_beta")) { model.modal = .betaInfo(product: item.product) }
+                        .buttonStyle(.port(.plain, .small))
+                }
+                Button(t("programs.install")) { model.openInstaller(product: item.product) }
+                    .buttonStyle(.port(.secondary, .small))
+                    .disabled(!model.engine.capabilities.installs && !model.env.isPreview)
             }
+        }
+        .frame(minHeight: Metrics.listRowHeight)
+    }
+}
+
+/// "Install another version of SOLIDWORKS…": one more installation next to the ones that are here.
+struct AddVersionRow: View {
+    @Environment(AppModel.self) private var model
+    @Environment(Localizer.self) private var t
+    let product: Product
+
+    var body: some View {
+        HStack(spacing: Space.l) {
+            Image(systemName: "plus.circle").font(.system(size: 20, weight: .light)).foregroundStyle(Palette.sub).frame(width: 36)
+            Text(t("programs.add_version", ["product": product.name])).font(Typography.rowTitle).foregroundStyle(Palette.ink)
+            Spacer()
+            Button(t("programs.install")) { model.openInstaller(product: product.id) }
+                .buttonStyle(.port(.secondary, .small))
+                .disabled(!model.engine.capabilities.installs && !model.env.isPreview)
         }
         .frame(minHeight: Metrics.listRowHeight)
     }

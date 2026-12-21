@@ -35,6 +35,11 @@ fn walk(path: &Path) -> u64 {
     total
 }
 
+/// Writes `value` as pretty JSON, atomically.
+pub fn write_atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> crate::CoreResult<()> {
+    crate::state::write_atomic(path, &serde_json::to_vec_pretty(value)?)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

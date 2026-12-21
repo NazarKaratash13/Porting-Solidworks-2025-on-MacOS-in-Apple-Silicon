@@ -151,7 +151,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openGuide() {
-        guard let url = URL(string: "https://github.com/NazarKaratash13/Porting-Solidworks-2025-on-MacOS-in-Apple-Silicon/blob/v0.3.0/docs/SETUP.md") else { return }
+        guard let url = URL(string: "https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/blob/v0.3.0/docs/SETUP.md") else { return }
         NSWorkspace.shared.open(url)
     }
 

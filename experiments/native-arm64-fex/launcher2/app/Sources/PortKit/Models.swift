@@ -17,6 +17,8 @@ public struct Product: Codable, Sendable, Identifiable, Hashable {
     public let glyph: String
     public let accent: String
     public let beta: Bool
+    /// The set of fixes the product runs with: "solidworks", "ansys" or "generic" (docs/PROFILES.md).
+    public let profile: String
     public let documents: [DocumentType]
     public let filters: [String]
     public let years: [Int]
@@ -68,21 +70,28 @@ public struct Program: Codable, Sendable, Identifiable, Hashable {
     public let source: String
     public let legacyId: String?
     public let lastLaunch: Double?
+    /// What the user called a program of their own (product "other"); nil for the catalog's products.
+    public let name: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, product, year, edition, prefix, executable, status, source
+        case id, product, year, edition, prefix, executable, status, source, name
         case isDefault = "is_default", legacyId = "legacy_id", lastLaunch = "last_launch"
     }
 
     public init(id: String, product: String, year: Int, edition: String, prefix: String? = nil, executable: String? = nil,
-                status: String, isDefault: Bool, source: String = "port", legacyId: String? = nil, lastLaunch: Double? = nil) {
+                status: String, isDefault: Bool, source: String = "port", legacyId: String? = nil, lastLaunch: Double? = nil,
+                name: String? = nil) {
         self.id = id; self.product = product; self.year = year; self.edition = edition; self.prefix = prefix
         self.executable = executable; self.status = status; self.isDefault = isDefault; self.source = source
-        self.legacyId = legacyId; self.lastLaunch = lastLaunch
+        self.legacyId = legacyId; self.lastLaunch = lastLaunch; self.name = name
     }
 
+    /// The product id of programs the user added by hand (core: `CUSTOM_PRODUCT`).
+    public static let customProduct = "other"
+    public var isCustom: Bool { product == Program.customProduct }
+
     /// "2025 SP5"
-    public var versionLabel: String { edition.isEmpty ? "\(year)" : "\(year) \(edition)" }
+    public var versionLabel: String { isCustom ? (name ?? id) : (edition.isEmpty ? "\(year)" : "\(year) \(edition)") }
 }
 
 public struct AvailableProduct: Codable, Sendable, Hashable {

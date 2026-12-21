@@ -4,59 +4,102 @@ import Foundation
 import PortKit
 import SWPortBackend
 
+/// The engine of the released app: the 0.7.x process supervisor and installer (SWPortBackend). It starts
+/// each kind of program its own way: SOLIDWORKS through launch.py, ANSYS Student through its runner, and
+/// any other Windows program of the user's through `programs.py run` with the generic profile.
 @MainActor
 final class NativeEngine: PortEngine {
+    /// How long a program that is not SOLIDWORKS must run before the launcher calls it started.
+    private static let startedAfter: Duration = .seconds(6)
+
     let backend = PortBackend()
     private var launches: [UUID: AnyCancellable] = [:]
+    private var products: [UUID: String] = [:]
     nonisolated let kind = "python"
     nonisolated let capabilities = EngineCapabilities(prepares: false)
 
     nonisolated func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent> {
         let (stream, events) = AsyncStream.makeStream(of: LaunchEvent.self)
         Task { @MainActor in
-            if request.program.product == "ansys" {
-                if let error = await backend.launchAnsys() {
-                    events.yield(.failed(code: "handover_failed", detail: error))
-                } else {
-                    events.yield(.ready)
-                }
-                events.finish()
-                return
-            }
-            if let reason = backend.launch(prefix: request.program.prefix, executable: request.program.executable,
-                                           document: request.document, arguments: request.arguments) {
-                events.yield(.failed(code: "handover_failed", detail: reason))
-                events.finish()
-                return
-            }
-            var active = false
-            launches[request.id] = backend.states.sink { state in
-                switch state {
-                case .starting:
-                    active = true
-                case .running:
-                    active = true
-                    events.yield(.ready)
-                case .idle:
-                    if active {
-                        events.yield(.exited)
-                        events.finish()
-                    }
-                case .failed(let reason):
-                    events.yield(.failed(code: "crashed", detail: reason))
+            products[request.id] = request.program.product
+            switch request.program.product {
+            case "ansys-student":
+                await supervise(events) { await self.backend.launchAnsys() }
+            case Program.customProduct:
+                guard let prefix = request.program.prefix, let executable = request.program.executable else {
+                    events.yield(.failed(code: "handover_failed", detail: nil))
                     events.finish()
+                    return
                 }
+                await supervise(events) { await self.backend.launchOther(prefix: prefix, executable: executable) }
+            default:
+                launchSolidworks(request, events)
             }
-
         }
         events.onTermination = { [weak self] _ in
-            Task { @MainActor in self?.launches[request.id] = nil }
+            Task { @MainActor in
+                self?.launches[request.id] = nil
+                self?.products[request.id] = nil
+            }
         }
         return stream
     }
 
-    func stop(_ request: UUID) async { backend.requestQuit() }
-    func bringToFront(_ program: Program) async { backend.showSolidworks() }
+    /// A program that runs until it quits: started once it has run a few seconds without failing, then
+    /// exited, or failed with what the tool says.
+    private func supervise(_ events: AsyncStream<LaunchEvent>.Continuation, run: @escaping () async -> String?) async {
+        let started = Task {
+            try? await Task.sleep(for: Self.startedAfter)
+            if !Task.isCancelled { events.yield(.ready) }
+        }
+        let failure = await run()
+        started.cancel()
+        if let failure {
+            events.yield(.failed(code: "handover_failed", detail: failure))
+        } else {
+            events.yield(.exited)
+        }
+        events.finish()
+    }
+
+    private func launchSolidworks(_ request: LaunchRequest, _ events: AsyncStream<LaunchEvent>.Continuation) {
+        if let reason = backend.launch(prefix: request.program.prefix, executable: request.program.executable,
+                                       document: request.document, arguments: request.arguments) {
+            events.yield(.failed(code: "handover_failed", detail: reason))
+            events.finish()
+            return
+        }
+        var active = false
+        launches[request.id] = backend.states.sink { state in
+            switch state {
+            case .starting:
+                active = true
+            case .running:
+                active = true
+                events.yield(.ready)
+            case .idle:
+                if active {
+                    events.yield(.exited)
+                    events.finish()
+                }
+            case .failed(let reason):
+                events.yield(.failed(code: "crashed", detail: reason))
+                events.finish()
+            }
+        }
+    }
+
+    func stop(_ request: UUID) async {
+        switch products[request] {
+        case Program.customProduct: backend.stopOther()
+        case "ansys-student": break
+        default: backend.requestQuit()
+        }
+    }
+
+    func bringToFront(_ program: Program) async {
+        if program.product == "solidworks" { backend.showSolidworks() }
+    }
 
     nonisolated func prepare(_ program: Program) -> AsyncStream<PrepareEvent> {
         AsyncStream { $0.finish() }

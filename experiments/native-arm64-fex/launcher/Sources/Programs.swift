@@ -274,6 +274,28 @@ final class ProgramManager: ObservableObject {
         return path
     }
 
+    /// A program of the user's runs (`running`), so a second one is refused and `cancel()` stops it.
+    var running: Bool { process != nil && work == nil }
+
+    /// Runs a Windows program of the user's with the generic profile (programs.py run) and waits until it and
+    /// what it started have quit. nil when it ended well, else the text to show.
+    func runOther(prefix: URL, program: URL) async -> String? {
+        guard process == nil, work == nil else { return engine.t(.problemWorking) }
+        let arguments = ["run", "--config", engine.userConfig.path,
+                         "--release", engine.engineDir.appendingPathComponent("cadnativeui").path,
+                         "--cache", engine.runtimeCache.path,
+                         "--overlay", engine.engineDir.appendingPathComponent("overlay").path,
+                         "--prefix", prefix.path, program.path]
+        let previous = engine.alert
+        engine.alert = nil
+        let answer = await tool(arguments)
+        // tool() has put the reason into the alert; the new launcher shows it itself. A stop by the user
+        // (cancel) leaves none.
+        let reason = answer?.finished == true ? nil : engine.alert
+        engine.alert = previous
+        return reason
+    }
+
     /// Unpacks the Toolbox models of an installation kit, which the user chose, for an installed version.
     func addToolbox(_ kit: URL, to program: InstalledProgram) async {
         guard engine.readyToManage, work == nil else { return }

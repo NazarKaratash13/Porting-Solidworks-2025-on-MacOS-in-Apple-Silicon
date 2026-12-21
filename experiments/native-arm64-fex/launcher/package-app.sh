@@ -13,7 +13,10 @@ test "$(plutil -extract CFBundleIdentifier raw "$plist")" = org.swv3.arm64-fex
 version=$(plutil -extract CFBundleShortVersionString raw "$plist")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
 stem="SOLIDWORKS-2025-AppleSilicon-v$version"
-test ! -e "$output/$stem.zip" && test ! -e "$output/$stem.dmg"
+# The same disk image once more under a name without a version: releases/latest/download/<that name> is a
+# permanent link that always leads to the newest release.
+permanent="SOLIDWORKS-2025-AppleSilicon.dmg"
+test ! -e "$output/$stem.zip" && test ! -e "$output/$stem.dmg" && test ! -e "$output/$permanent"
 codesign --verify --deep --strict "$app"
 
 stage=$(mktemp -d "$output/.solidworks-package.XXXXXXXX")
@@ -50,5 +53,6 @@ if [[ -n "$profile" ]]; then
     xcrun stapler staple "$stage/$stem.dmg"
     xcrun stapler validate "$stage/$stem.dmg"
 fi
-(cd "$stage" && shasum -a 256 "$stem.dmg" "$stem.zip" > SHA256SUMS.txt)
-mv "$stage/$stem.zip" "$stage/$stem.dmg" "$stage/SHA256SUMS.txt" "$output/"
+cp "$stage/$stem.dmg" "$stage/$permanent"
+(cd "$stage" && shasum -a 256 "$stem.dmg" "$stem.zip" "$permanent" > SHA256SUMS.txt)
+mv "$stage/$stem.zip" "$stage/$stem.dmg" "$stage/$permanent" "$stage/SHA256SUMS.txt" "$output/"

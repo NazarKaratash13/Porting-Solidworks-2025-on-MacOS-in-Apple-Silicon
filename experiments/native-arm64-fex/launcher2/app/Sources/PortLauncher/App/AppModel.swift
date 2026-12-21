@@ -34,6 +34,8 @@ final class AppModel {
     var folderSizes: [String: UInt64] = [:]
     var installerKit: URL?
     var installerTrial = false
+    /// Counts requests to open the installer; the window's content starts afresh with each (AppModel.openInstaller).
+    var installerRun = 0
     var installerProduct = "solidworks"
     /// The program whose settings the Settings page shows (nil: the default of the focused product).
     var settingsProgramID: String?
@@ -216,7 +218,8 @@ final class AppModel {
 
     /// "SOLIDWORKS 2025 SP5"
     func title(of program: Program) -> String {
-        "\(product(program.product)?.name ?? program.product) \(program.versionLabel)"
+        if program.isCustom { return program.name ?? program.id }
+        return "\(product(program.product)?.name ?? program.product) \(program.versionLabel)"
     }
 
     /// The program that opens a document: the default of its product.
@@ -280,6 +283,37 @@ final class AppModel {
         launches.start(program: program, document: entry.url)
     }
 
+    /// "Other program…": choose a Windows program (.exe) and run it in the Wine environment of the default
+    /// SOLIDWORKS with the generic profile. It stays in the list of programs.
+    func launchOtherProgram() {
+        let host = defaultProgram(of: "solidworks")?.prefix
+            ?? programList.programs.first(where: { $0.product == "solidworks" && $0.prefix != nil })?.prefix
+        guard let prefix = host else {
+            show(notice: t("launch.other.need_prefix"))
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "exe")].compactMap { $0 }
+        panel.directoryURL = URL(fileURLWithPath: prefix).appendingPathComponent("drive_c")
+        panel.message = t("launch.other.choose")
+        panel.prompt = t("action.launch")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let program = try CoreAPI.addCustomProgram(name: "", executable: url.path, prefix: prefix)
+            reloadPrograms()
+            launchWithoutFile(program)
+        } catch {
+            show(notice: t.error(error))
+        }
+    }
+
+    func removeCustom(_ program: Program) {
+        try? CoreAPI.removeCustomProgram(program.id)
+        reloadPrograms()
+    }
+
     func launchWithoutFile(_ program: Program) {
         modal = nil
         launches.start(program: program, document: nil)
@@ -307,6 +341,15 @@ final class AppModel {
         installerKit = kit
         installerTrial = trial
         installerProduct = product
+        // The window keeps its content when it is closed, so a screen left open (importing an existing
+        // installation, a finished wizard) came back every time. A new request starts the content afresh,
+        // except while something is being installed.
+        #if PORT_BACKEND
+        let installing = (engine as? NativeEngine)?.backend.isInstalling ?? false
+        #else
+        let installing = false
+        #endif
+        if !installing { installerRun += 1 }
         NotificationCenter.default.post(name: .openInstaller, object: nil)
     }
 

@@ -4,6 +4,7 @@
   "products": [
     {
       "id": "solidworks",
+      "profile": "solidworks",
       "name": "SOLIDWORKS",
       "vendor": "Dassault Systèmes",
       "glyph": "stripes",
@@ -35,6 +36,7 @@
     },
     {
       "id": "ansys-student",
+      "profile": "ansys",
       "name": "ANSYS Student",
       "vendor": "Ansys",
       "glyph": "letter-a",

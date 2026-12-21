@@ -63,6 +63,20 @@ public final class PortBackend {
         return engine.ansys.error
     }
 
+    /// Runs a Windows program of the user's with the generic profile in `prefix` and waits until it has quit
+    /// (programs.py run). nil when it ended well, else what to tell the user.
+    public func launchOther(prefix: String, executable: String) async -> String? {
+        await engine.manager.runOther(prefix: URL(fileURLWithPath: prefix), program: URL(fileURLWithPath: executable))
+    }
+
+    /// Asks the program started with `launchOther` to quit; Wine's server then stops what is left.
+    public func stopOther() { engine.manager.cancel() }
+
+    public var isRunningOther: Bool { engine.manager.running }
+
+    /// An installation (SOLIDWORKS or ANSYS) is in progress: the installer window keeps its state then.
+    public var isInstalling: Bool { engine.manager.work != nil || engine.ansys.busy }
+
     public func launch(prefix: String?, executable: String?, document: URL?, arguments: [String]) -> String? {
         guard !engine.blocked else { return engine.t(.problemWorking) }
         let current = engine.loadConfig()
@@ -151,8 +165,15 @@ private struct PortInstallation: View {
     var body: some View {
         if importing {
             SetupView(engine: engine, isPresented: Binding(get: { true }, set: { showing in
-                if !showing { refresh(); dismiss() }
+                if !showing {
+                    // The window outlives its content: without this the next "Install a program…" opened
+                    // this screen again, and the installation wizard could never be reached.
+                    importing = false
+                    refresh()
+                    dismiss()
+                }
             }), importOnly: true)
+            .onDisappear { importing = false }
         } else {
             InstallWizard(engine: engine, manager: engine.manager, trial: trial, initialKit: kit,
                           chooseExisting: trial ? nil : { importing = true }, didStart: refresh)

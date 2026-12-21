@@ -53,6 +53,25 @@ extension ProductGlyph {
     }
 }
 
+/// The mark of a program: its product's, or a window for a Windows program the user added.
+struct ProgramGlyph: View {
+    @Environment(AppModel.self) private var model
+    let program: Program
+    var size: CGFloat = 28
+
+    var body: some View {
+        if program.isCustom {
+            Image(systemName: "macwindow")
+                .font(.system(size: size * 0.62, weight: .medium))
+                .foregroundStyle(Palette.sub)
+                .frame(width: size, height: size)
+                .background(Palette.field, in: RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+        } else {
+            ProductGlyph(product: model.product(program.product), size: size)
+        }
+    }
+}
+
 /// The document outline shown when a file has no stored picture.
 struct DocumentOutline: View {
     var kind: String = "part"

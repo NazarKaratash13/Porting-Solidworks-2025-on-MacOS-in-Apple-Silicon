@@ -5,7 +5,7 @@
 
 The repository is the one `git remote get-url origin` names, so a renamed repository needs no change
 here (release.json still names the feed: change it there too). The release goes on the commit HEAD
-points to, which must already be on origin. DIR must hold the .dmg, the .zip, SHA256SUMS.txt and
+points to, which must already be on origin. DIR must hold the .dmg, a copy of it as SOLIDWORKS-2025-AppleSilicon.dmg, the .zip, SHA256SUMS.txt and
 update.json of version X.Y.Z; they are uploaded to a draft. --publish then makes it the latest release
 and reads releases/latest/download/update.json back to check launchers now get this version.
 
@@ -61,6 +61,10 @@ def feed_version(path):
     return payload["version"], payload["archive"]
 
 
+# The disk image under a name without a version: .../releases/latest/download/<this> always serves the newest release.
+PERMANENT_DMG = "SOLIDWORKS-2025-AppleSilicon.dmg"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("tag")
@@ -73,10 +77,15 @@ def main():
     if not re.fullmatch(r"v\d+\.\d+\.\d+", args.tag):
         raise SystemExit("The tag is vX.Y.Z")
 
-    files = sorted([*args.folder.glob(f"*{args.tag}.dmg"), *args.folder.glob(f"*{args.tag}.zip"),
+    permanent = args.folder / PERMANENT_DMG
+    files = sorted([*args.folder.glob(f"*{args.tag}.dmg"), *args.folder.glob(f"*{args.tag}.zip"), permanent,
                     args.folder / "SHA256SUMS.txt", args.folder / "update.json"])
-    if len(files) != 4 or not all(f.is_file() for f in files):
-        raise SystemExit(f"{args.folder} must hold the .dmg, .zip, SHA256SUMS.txt and update.json of {args.tag}")
+    if len(files) != 5 or not all(f.is_file() for f in files):
+        raise SystemExit(f"{args.folder} must hold the .dmg, the same .dmg as {PERMANENT_DMG}, the .zip, "
+                         f"SHA256SUMS.txt and update.json of {args.tag}")
+    versioned = next(args.folder.glob(f"*{args.tag}.dmg"))
+    if hashlib.sha256(versioned.read_bytes()).digest() != hashlib.sha256(permanent.read_bytes()).digest():
+        raise SystemExit(f"{PERMANENT_DMG} must be the same file as {versioned.name}")
     offered, archive = feed_version(args.folder / "update.json")
     zip_file = next(f for f in files if f.suffix == ".zip")
     if offered != version or not archive["url"].endswith("/" + zip_file.name) or archive["size"] != zip_file.stat().st_size:

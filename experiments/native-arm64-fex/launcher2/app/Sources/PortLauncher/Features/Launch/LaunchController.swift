@@ -82,7 +82,7 @@ final class LaunchController {
         tasks[session.id]?.cancel()
         tasks[session.id] = nil
         if let i = sessions.firstIndex(where: { $0.id == session.id }) { sessions[i].state = .stopped }
-        if session.program.product == "solidworks" { Task { await model.engine.stop(session.id) } }
+        if session.program.product != "ansys-student" { Task { await model.engine.stop(session.id) } }
     }
 
     func retry(_ session: Session) {

@@ -20,6 +20,7 @@ struct AppCommands: Commands {
             Button(t("action.launch_without_file")) { model.modal = .launchWithoutFile }.shortcut(.launchWithoutFile)
             Divider()
             Button(t("programs.menu.install")) { model.openInstaller() }
+            Button(t("programs.menu.install_ansys")) { model.openInstaller(product: "ansys-student") }
             Button(t("programs.menu.manage")) { model.go(.programs) }
         }
         #if PORT_BACKEND

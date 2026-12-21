@@ -778,5 +778,82 @@ class ProgramTests(unittest.TestCase):
         self.check_moved(target)
 
 
+
+class RunProgramTests(unittest.TestCase):
+    """Running a program of the user's with the generic profile (programs.py run)."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.prefix = self.root / "prefix"
+        (self.prefix / "drive_c/Games").mkdir(parents=True)
+        (self.prefix / "dosdevices").mkdir()
+        (self.prefix / "system.reg").write_text("WINE REGISTRY")
+        self.inside = self.prefix / "drive_c/Games/game.exe"
+        self.inside.write_bytes(b"MZ")
+        self.outside = self.root / "Downloads" / "tool.exe"
+        self.outside.parent.mkdir()
+        self.outside.write_bytes(b"MZ")
+        self.overlay = self.root / "overlay"
+        self.overlay.mkdir()
+        self.session = SimpleNamespace(run=lambda *a, **k: SimpleNamespace(returncode=0), wait=lambda: None, stop=lambda: None)
+        self.calls = []
+
+    def run_program(self, program, prefix=None):
+        def fake(*command, **options):
+            self.calls.append((command, options, sorted(p.name for p in (self.prefix / "dosdevices").iterdir())))
+            return SimpleNamespace(returncode=3)
+        self.session.run = fake
+        with (patch("launch.verify_overlay"), patch("launch.lock", contextlib.nullcontext),
+              patch.object(programs, "Wine", return_value=self.session) as wine,
+              patch.object(programs, "prefix_lock_paths", return_value=[]),
+              contextlib.redirect_stdout(io.StringIO()) as out):
+            programs.run_program({}, self.root, self.root, self.overlay, prefix or self.prefix, program)
+        self.wine = wine
+        return [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def test_a_program_inside_drive_c_starts_where_it_is(self):
+        messages = self.run_program(self.inside)
+        self.assertEqual(self.calls[0][0], ("C:\\Games\\game.exe",))
+        self.assertEqual(self.calls[0][1]["cwd"], self.inside.parent)
+        self.assertEqual(messages[-1], {"finished": True, "status": 3})
+
+    def test_any_other_program_gets_a_drive_of_its_own_folder_only_while_it_runs(self):
+        self.run_program(self.outside)
+        command, options, drives = self.calls[0]
+        self.assertEqual(command, ("D:\\tool.exe",))
+        self.assertEqual(options["cwd"], self.outside.parent)
+        self.assertIn("d:", drives)
+        self.assertEqual(list((self.prefix / "dosdevices").iterdir()), [])
+
+    def test_the_generic_profile_has_no_solidworks_compatibility(self):
+        self.run_program(self.inside)
+        self.assertIn("overlay", self.wine.call_args.kwargs)
+        self.assertNotIn("CADNATIVEUI_SW_COMPAT", programs.GENERIC_PROFILE)
+        self.assertNotIn("CADNATIVEUI_NATIVE_MENU", programs.GENERIC_PROFILE)
+
+    def test_refuses_what_is_not_a_program_or_a_prefix(self):
+        text = self.root / "notes.txt"
+        text.write_text("x")
+        with self.assertRaises(programs.Problem) as error:
+            self.run_program(text)
+        self.assertEqual(error.exception.code, "program")
+        with self.assertRaises(programs.Problem) as error:
+            self.run_program(self.outside, prefix=self.root / "Downloads")
+        self.assertEqual(error.exception.code, "prefix")
+
+    def test_a_stopped_program_stops_the_wine_session(self):
+        stopped = []
+        self.session.stop = lambda: stopped.append(True)
+        def interrupted(*command, **options):
+            raise KeyboardInterrupt
+        with (patch("launch.verify_overlay"), patch("launch.lock", contextlib.nullcontext),
+              patch.object(programs, "Wine", return_value=SimpleNamespace(run=interrupted, wait=lambda: None, stop=self.session.stop)),
+              patch.object(programs, "prefix_lock_paths", return_value=[]),
+              contextlib.redirect_stdout(io.StringIO())):
+            with self.assertRaises(KeyboardInterrupt):
+                programs.run_program({}, self.root, self.root, self.overlay, self.prefix, self.inside)
+        self.assertEqual(stopped, [True])
+
+
 if __name__ == "__main__":
     unittest.main()
