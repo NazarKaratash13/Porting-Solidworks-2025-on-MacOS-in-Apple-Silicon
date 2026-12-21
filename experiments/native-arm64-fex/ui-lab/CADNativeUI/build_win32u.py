@@ -9,6 +9,9 @@ loaders and bundle metadata copied and only win32u.so rebuilt
   nothing unless the process runs with CADNATIVEUI_SW_COMPAT=1.  The second
   keeps a check box's paint DC usable when SOLIDWORKS releases it through the
   parent dialog (invisible PropertyManager check boxes, task 03).
+- win32u-solidworks-nested-menu.patch (also CADNATIVEUI_SW_COMPAT=1): TrackPopupMenu
+  fails while a menu of the same thread is tracking, as on Windows (stacks of
+  CommandManager context menus left on screen, the "ghost strip").
 - win32u-glyph-matrix-sign.patch always applies: GetGlyphOutline turned a
   negative MAT2 entry into +65535 on 64-bit hosts, so rotated glyphs came back
   65535 times too large (SOLIDWORKS drawing dimension values disappeared).
@@ -39,11 +42,11 @@ STOCK_WIN32U = "d28c7ff5223547bdfd4efc9852a01a168932975289b15b3b83bba701b3b58f40
 DEFINES = ['-DSONAME_LIBVULKAN="libvulkan.1.dylib"']
 PATCHES = tuple(Path(__file__).with_name(name) for name in
                 ("win32u-solidworks-compat.patch", "win32u-solidworks-releasedc.patch", "win32u-glyph-matrix-sign.patch",
-                 "win32u-window-tree-cache.patch"))
+                 "win32u-window-tree-cache.patch", "win32u-solidworks-nested-menu.patch"))
 PROTOCOL_PATCH = Path(__file__).with_name("wineserver-window-tree-serial.patch")
 # The signed runtime's deployment target; without it the rebuild would ask for the build Mac's macOS.
 MIN_MACOS = "-mmacosx-version-min=15.0"
-VERSION = "cadnativeui-swcompat-v0.12"
+VERSION = "cadnativeui-swcompat-v0.13"
 
 
 def digest(path):

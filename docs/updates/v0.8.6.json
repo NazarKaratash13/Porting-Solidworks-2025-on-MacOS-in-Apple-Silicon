@@ -1,0 +1,16 @@
+{
+  "en": "The CommandManager context menu no longer leaves a stack of menu frames (a \"ghost strip\") on screen when you click or drag while it is open, for example during Fillet.",
+  "ru": "Контекстное меню CommandManager больше не оставляет на экране стопку рамок меню («призрачную полосу»), если щёлкнуть или потянуть мышью, пока оно открыто, например во время «Скругления».",
+  "uk": "Контекстне меню CommandManager більше не залишає на екрані стос рамок меню («примарну смугу»), якщо клацнути чи потягнути мишею, поки воно відкрите, наприклад під час «Скруглення».",
+  "de": "Das Kontextmenü des CommandManagers hinterlässt keinen Stapel von Menürahmen („Geisterstreifen“) mehr auf dem Bildschirm, wenn man bei geöffnetem Menü klickt oder zieht, etwa während einer Verrundung.",
+  "fr": "Le menu contextuel du CommandManager ne laisse plus une pile de cadres de menu (une « bande fantôme ») à l’écran quand on clique ou fait glisser pendant qu’il est ouvert, par exemple pendant un congé.",
+  "es": "El menú contextual del CommandManager ya no deja una pila de marcos de menú (una «franja fantasma») en la pantalla al hacer clic o arrastrar mientras está abierto, por ejemplo durante un redondeo.",
+  "it": "Il menu contestuale del CommandManager non lascia più una pila di cornici di menu (una «striscia fantasma») sullo schermo quando si fa clic o si trascina mentre è aperto, per esempio durante un raccordo.",
+  "pt-BR": "O menu de contexto do CommandManager não deixa mais uma pilha de molduras de menu (uma \"faixa fantasma\") na tela ao clicar ou arrastar enquanto ele está aberto, por exemplo durante um filete.",
+  "pl": "Menu kontekstowe CommandManagera nie zostawia już na ekranie stosu ramek menu („widmowego paska”), gdy klikasz lub przeciągasz przy otwartym menu, na przykład podczas zaokrąglenia.",
+  "fi": "CommandManagerin pikavalikko ei enää jätä näytölle pinoa valikon kehyksiä (\"haamuraitaa\"), kun napsautat tai vedät sen ollessa auki, esimerkiksi pyöristyksen aikana.",
+  "ja": "CommandManager のコンテキストメニューを開いたままクリックやドラッグをしても（フィレット中など）、メニュー枠の重なり（「ゴーストの帯」）が画面に残らなくなりました。",
+  "ko": "CommandManager 상황에 맞는 메뉴가 열린 상태에서 클릭하거나 끌어도(예: 필렛 중) 화면에 메뉴 테두리 더미(\"유령 띠\")가 더 이상 남지 않습니다.",
+  "zh-Hans": "在 CommandManager 右键菜单打开时单击或拖动（例如进行圆角时），屏幕上不再残留一叠菜单边框（“幽灵条”）。",
+  "zh-Hant": "在 CommandManager 右鍵選單開啟時按一下或拖曳（例如進行圓角時），螢幕上不再殘留一疊選單邊框（「幽靈條」）。"
+}
