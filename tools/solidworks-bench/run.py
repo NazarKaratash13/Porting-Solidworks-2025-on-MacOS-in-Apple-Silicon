@@ -38,7 +38,7 @@ def build_probe(output):
     probe = output / "probe.exe"
     subprocess.run(
         ["x86_64-w64-mingw32-gcc", "-municode", "-O2", str(Path(__file__).with_name("Probe.c")),
-         "-o", str(probe), "-lole32", "-loleaut32", "-luuid"], check=True
+         "-o", str(probe), "-lole32", "-loleaut32", "-loleacc", "-luuid"], check=True
     )
     return probe
 

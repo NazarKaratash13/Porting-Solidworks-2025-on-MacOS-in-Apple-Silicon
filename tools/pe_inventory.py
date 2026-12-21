@@ -47,7 +47,7 @@ class PE64:
         self.subsystem, = self.unpack('<H', opt + 68)
         directory_count, = self.unpack('<I', opt + 108)
         self.directories = {}
-        for number in (1, 13):  # Import and Delay Import Directory
+        for number in (1, 2, 13):  # Imports, resources, and delay imports
             if number < directory_count and 112 + (number + 1) * 8 <= opt_size:
                 self.directories[number] = self.unpack('<II', opt + 112 + number * 8)
             else:

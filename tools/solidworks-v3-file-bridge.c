@@ -10,13 +10,30 @@
 
 static const GUID model_extension_iid = {0x99f4d4af,0xf268,0x4ee1,{0x8c,0x55,0x04,0x1f,0x7b,0xec,0xf8,0x79}};
 
+#ifdef SWV3_PROBE_PROFILE
+struct dispatch_timings { LONGLONG names, invokes; unsigned name_calls, invoke_calls; };
+static struct dispatch_timings *dispatch_profile;
+static LONGLONG dispatch_clock(void)
+{
+    LARGE_INTEGER tick;
+    QueryPerformanceCounter(&tick);
+    return tick.QuadPart;
+}
+#endif
+
 static HRESULT invoke(IDispatch *object, WCHAR *name, WORD flags,
                       VARIANT *args, UINT count, VARIANT *result)
 {
     DISPID id;
     DISPID named = DISPID_PROPERTYPUT;
     DISPPARAMS params = {args, NULL, count, 0};
+#ifdef SWV3_PROBE_PROFILE
+    LONGLONG begin = dispatch_profile ? dispatch_clock() : 0;
+#endif
     HRESULT hr = IDispatch_GetIDsOfNames(object, &IID_NULL, &name, 1, LOCALE_USER_DEFAULT, &id);
+#ifdef SWV3_PROBE_PROFILE
+    if (dispatch_profile) { dispatch_profile->names += dispatch_clock() - begin; ++dispatch_profile->name_calls; }
+#endif
     VariantInit(result);
     if (FAILED(hr)) return hr;
     if (flags == DISPATCH_PROPERTYPUT)
@@ -24,8 +41,15 @@ static HRESULT invoke(IDispatch *object, WCHAR *name, WORD flags,
         params.rgdispidNamedArgs = &named;
         params.cNamedArgs = 1;
     }
-    return IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, flags,
-                            &params, result, NULL, NULL);
+#ifdef SWV3_PROBE_PROFILE
+    if (dispatch_profile) begin = dispatch_clock();
+#endif
+    hr = IDispatch_Invoke(object, id, &IID_NULL, LOCALE_USER_DEFAULT, flags,
+                          &params, result, NULL, NULL);
+#ifdef SWV3_PROBE_PROFILE
+    if (dispatch_profile) { dispatch_profile->invokes += dispatch_clock() - begin; ++dispatch_profile->invoke_calls; }
+#endif
+    return hr;
 }
 
 static VARIANT integer(LONG value)
