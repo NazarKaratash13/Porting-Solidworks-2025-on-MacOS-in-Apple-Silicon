@@ -173,8 +173,8 @@ struct ProgramColumn: View {
     }
 
     private func optionTitle(_ spec: SettingSpec, _ option: String, product: Product) -> String {
-        if spec.source == "installed_languages" {
-            if option == "auto" { return t("setting.language.auto") }
+        if spec.source == "installed_languages" || spec.id == "language" {
+            if option == "auto" { return t(spec.source == "installed_languages" ? "setting.language.auto" : "setting.language.system") }
             let id = Self.languageIDs[option] ?? option
             return t.locale.localizedString(forIdentifier: id)?.capitalized(with: t.locale) ?? option
         }

@@ -160,7 +160,7 @@
  "programs.install": "Instalar…",
  "programs.menu.install": "Instalar um programa…",
  "programs.menu.manage": "Gerenciar instalações…",
- "programs.menu.install_ansys": "Instalar o ANSYS Student…",
+ "programs.menu.install_ansys": "Instalar o ANSYS…",
  "programs.add_version": "Instalar outra versão do {product}…",
  "programs.remove_custom": "Remover da lista",
  "programs.custom_caption": "Programa do Windows",
@@ -231,7 +231,9 @@
  "settings.keep_launcher": "Não apague o iniciador: as atualizações dos programas e da camada do port chegam por ele.",
 
  "setting.language": "Idioma do {product}",
+ "setting.language.detail": "Idioma da interface de {product}. No ANSYS é o idioma com que o programa inicia; nem todos os idiomas têm tradução.",
  "setting.language.auto": "Como foi instalado",
+ "setting.language.system": "Idioma do sistema",
  "setting.units": "Unidades de novos documentos",
  "setting.units.template": "Do modelo",
  "setting.units.mmgs": "MMGS (mm, g, s)",
@@ -299,7 +301,7 @@
  "update.disabled": "As atualizações não estão configuradas nesta versão",
 
  "whatsnew.title": "Novidades da {version}",
- "whatsnew.items": "Um novo iniciador, pronto para vários programas: SOLIDWORKS agora e ANSYS Student em beta.\nArquivos recentes com busca, filtros, miniaturas e prévia grande (Espaço).\nAbra um documento em qualquer versão instalada pela seta ao lado de Abrir.\nUm registro de inicialização com cada etapa e dicas quando algo dá errado.\nUm instalador que verifica o pacote e o espaço em disco antes de copiar qualquer coisa.\nO iniciador fala 14 idiomas, como o sistema ou à sua escolha.\nAjustes, arquivos recentes e atividade da 0.7 foram mantidos como estavam.",
+ "whatsnew.items": "Um novo iniciador, pronto para vários programas: SOLIDWORKS agora e ANSYS em beta.\nArquivos recentes com busca, filtros, miniaturas e prévia grande (Espaço).\nAbra um documento em qualquer versão instalada pela seta ao lado de Abrir.\nUm registro de inicialização com cada etapa e dicas quando algo dá errado.\nUm instalador que verifica o pacote e o espaço em disco antes de copiar qualquer coisa.\nO iniciador fala 14 idiomas, como o sistema ou à sua escolha.\nAjustes, arquivos recentes e atividade da 0.7 foram mantidos como estavam.",
  "whatsnew.all_releases": "Todas as versões",
  "whatsnew.sample_notes": "Corrigidos o travamento ao sair e as caixas de seleção nos diálogos.",
 
@@ -317,7 +319,7 @@
 
  "beta.title": "Sobre o beta do {product}",
  "beta.message": "O {product} funciona no port como beta: instala e inicia, mas algumas funções podem ainda não funcionar. Relatórios em Ajustes → Suporte ajudam a concluí-lo.",
- "product.ansys-student.beta_info": "O ANSYS Student funciona no port como beta. Workbench e Mechanical iniciam; solvers que usam muitos núcleos podem ser lentos. Os projetos ficam na unidade W:, como os outros documentos.",
+ "product.ansys-student.beta_info": "O ANSYS funciona no port como beta. Workbench e Mechanical iniciam; solvers que usam muitos núcleos podem ser lentos. Os projetos ficam na unidade W:, como os outros documentos.",
 
  "welcome.title": "Bem-vindo ao iniciador {version}",
  "welcome.subtitle": "Tudo da versão anterior está no lugar.",

@@ -160,7 +160,7 @@
  "programs.install": "インストール…",
  "programs.menu.install": "プログラムをインストール…",
  "programs.menu.manage": "インストールを管理…",
- "programs.menu.install_ansys": "ANSYS Student をインストール…",
+ "programs.menu.install_ansys": "ANSYS をインストール…",
  "programs.add_version": "{product} の別バージョンをインストール…",
  "programs.remove_custom": "リストから削除",
  "programs.custom_caption": "Windows プログラム",
@@ -231,7 +231,9 @@
  "settings.keep_launcher": "ランチャーを削除しないでください。プログラムと Port レイヤーのアップデートはランチャー経由で届きます。",
 
  "setting.language": "{product} の言語",
+ "setting.language.detail": "{product} の表示言語。ANSYS では起動時の言語になります。すべての言語に翻訳があるわけではありません。",
  "setting.language.auto": "インストール時のまま",
+ "setting.language.system": "システムの言語",
  "setting.units": "新規書類の単位",
  "setting.units.template": "テンプレートから",
  "setting.units.mmgs": "MMGS (mm, g, s)",
@@ -299,7 +301,7 @@
  "update.disabled": "このビルドではアップデートが設定されていません",
 
  "whatsnew.title": "{version} の新機能",
- "whatsnew.items": "複数のプログラムに対応した新しいランチャー：現在は SOLIDWORKS、ANSYS Student はベータ版。\n検索、フィルタ、サムネール、大きなプレビュー（スペース）付きの最近使ったファイル。\n「開く」の横の矢印で、インストール済みの任意のバージョンで書類を開けます。\n各手順と、問題が起きたときのヒントを示す起動ログ。\nコピーを始める前にパッケージとディスク容量を確認するインストーラ。\nランチャーは14言語に対応：システムに合わせるか、自分で選べます。\n0.7 の設定、最近使ったファイル、アクティビティはそのまま引き継がれました。",
+ "whatsnew.items": "複数のプログラムに対応した新しいランチャー：現在は SOLIDWORKS、ANSYS はベータ版。\n検索、フィルタ、サムネール、大きなプレビュー（スペース）付きの最近使ったファイル。\n「開く」の横の矢印で、インストール済みの任意のバージョンで書類を開けます。\n各手順と、問題が起きたときのヒントを示す起動ログ。\nコピーを始める前にパッケージとディスク容量を確認するインストーラ。\nランチャーは14言語に対応：システムに合わせるか、自分で選べます。\n0.7 の設定、最近使ったファイル、アクティビティはそのまま引き継がれました。",
  "whatsnew.all_releases": "すべてのリリース",
  "whatsnew.sample_notes": "終了時のハングとダイアログのチェックボックスを修正しました。",
 
@@ -317,7 +319,7 @@
 
  "beta.title": "{product} ベータについて",
  "beta.message": "{product} は Port 上でベータ版として動作します。インストールと起動はできますが、一部の機能はまだ動かない場合があります。「設定」→「サポート」からのレポートが完成に役立ちます。",
- "product.ansys-student.beta_info": "ANSYS Student は Port 上でベータ版として動作します。Workbench と Mechanical は起動しますが、多数のコアを使うソルバーは遅い場合があります。プロジェクトはほかの書類と同じく W: ドライブに保存されます。",
+ "product.ansys-student.beta_info": "ANSYS は Port 上でベータ版として動作します。Workbench と Mechanical は起動しますが、多数のコアを使うソルバーは遅い場合があります。プロジェクトはほかの書類と同じく W: ドライブに保存されます。",
 
  "welcome.title": "ランチャー {version} へようこそ",
  "welcome.subtitle": "以前のバージョンのものはすべてそろっています。",

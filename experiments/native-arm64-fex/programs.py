@@ -403,7 +403,7 @@ GENERIC_OVERRIDES = "concrt140=n,b;winedbg.exe=d;opengl32=n,b;cadmetalgl=n,b"
 class Wine:
     """The Wine tree of the release, checked as for a session, in a prefix."""
 
-    def __init__(self, cfg, release, cache, prefix, *, overlay=None):
+    def __init__(self, cfg, release, cache, prefix, *, overlay=None, locale=None):
         """`overlay` (the CADMetalGL files) selects the generic profile: the program runs with the
         Wine-level fixes and the graphics, without what is specific to SOLIDWORKS. Without it the session is
         the installer's, which has the SOLIDWORKS compatibility win32u."""
@@ -415,6 +415,9 @@ class Wine:
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("WINE", "FEX", "DYLD_", "CADNATIVEUI_", "CADMETALGL_", "SWV3_WMGL_", "COR_", "CORECLR_"))}
         self.env.update(WINEPREFIX=str(prefix), WINESERVER=str(self.server), WINEDEBUG="-all,err+all")
+        if locale:
+            # Wine takes the language of the guest (installers, program menus) from these.
+            self.env.update(LANG=f"{locale}.UTF-8", LC_ALL=f"{locale}.UTF-8")
         if overlay is None:
             self.env.update(CADNATIVEUI_SW_COMPAT="1", CADNATIVEUI_MAC_COMMIT="1")
         else:
@@ -527,7 +530,14 @@ def protect_profile_folders(prefix):
                 folder.mkdir()
 
 
-def install(cfg, release, cache, prefix, installer, source=None, *, new_prefix=False, kit_year=None):
+def locale_name(text):
+    """A Wine locale such as ru_RU (the value goes into LANG, so nothing else is accepted)."""
+    if not re.fullmatch(r"[a-z]{2,3}_[A-Z]{2}", text):
+        raise argparse.ArgumentTypeError(f"not a locale: {text!r}")
+    return text
+
+
+def install(cfg, release, cache, prefix, installer, source=None, *, new_prefix=False, kit_year=None, locale=None):
     """Run an installer in a new prefix (or again in one that was made earlier)."""
     from launch import lock, mapped_drive
 
@@ -539,7 +549,7 @@ def install(cfg, release, cache, prefix, installer, source=None, *, new_prefix=F
                 raise Problem("inside", "Choose a location outside other Wine prefixes.")
         if prefix == installer.parent or installer.is_relative_to(prefix):
             raise Problem("inside", "Choose a location outside the installer media.")
-    session = Wine(cfg, release, cache, prefix)
+    session = Wine(cfg, release, cache, prefix, **({"locale": locale} if locale else {}))
     run, env = session.run, session.env
 
     fresh = not prefix.exists()
@@ -631,7 +641,7 @@ def install(cfg, release, cache, prefix, installer, source=None, *, new_prefix=F
     tell(finished=True, prefix=str(prefix), programs=programs, status=result, new=new)
 
 
-def run_program(cfg, release, cache, overlay, prefix, program):
+def run_program(cfg, release, cache, overlay, prefix, program, locale=None):
     """Start a Windows program of the user's with the generic profile and wait until it and everything it
     started has gone. A program inside the prefix's drive C is started where it is; any other is started from
     its folder, which gets a drive letter of its own for as long as it runs (never the whole Mac)."""
@@ -644,7 +654,8 @@ def run_program(cfg, release, cache, overlay, prefix, program):
     if not (prefix / "system.reg").is_file() or not (prefix / "drive_c").is_dir():
         raise Problem("prefix", str(prefix))
     verify_overlay(overlay)
-    session = Wine(cfg, release, cache, prefix, overlay=overlay.resolve(strict=True))
+    session = Wine(cfg, release, cache, prefix, overlay=overlay.resolve(strict=True),
+                   **({"locale": locale} if locale else {}))
     drive_c = prefix / "drive_c"
     with ExitStack() as stack:
         for path in prefix_lock_paths(cfg, prefix):
@@ -786,6 +797,7 @@ def main():
     item.add_argument("--kit-year", type=int, help="Require a complete SOLIDWORKS media tree for this release")
     item.add_argument("--new-prefix", action="store_true", help="Refuse an already existing target")
     item.add_argument("--from", dest="source", type=Path)
+    item.add_argument("--locale", type=locale_name, help="Language of the installer, e.g. ru_RU")
     item = commands.add_parser("toolbox")
     item.add_argument("--config", type=Path, required=True)
     item.add_argument("--release", type=Path, required=True, help="The CADNativeUI modules of the launcher")
@@ -804,6 +816,7 @@ def main():
     item.add_argument("--overlay", type=Path, required=True, help="The CADMetalGL files of the launcher")
     item.add_argument("--prefix", type=Path, required=True)
     item.add_argument("program", type=Path)
+    item.add_argument("--locale", type=locale_name, help="Language of the program, e.g. ru_RU")
     commands.add_parser("recover").add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -822,7 +835,7 @@ def main():
         elif args.command == "recover":
             recover(args.config)
         elif args.command == "run":
-            run_program(json.loads(args.config.read_text()), args.release, args.cache, args.overlay, args.prefix, args.program)
+            run_program(json.loads(args.config.read_text()), args.release, args.cache, args.overlay, args.prefix, args.program, args.locale)
         elif args.command == "toolbox":
             toolbox(json.loads(args.config.read_text()), args.release, args.cache, args.prefix, args.source)
         else:
@@ -833,7 +846,7 @@ def main():
                 except MediaError as error:
                     raise Problem("media", str(error)) from error
             install(json.loads(args.config.read_text()), args.release, args.cache, args.prefix.absolute(),
-                    installer, args.source, new_prefix=args.new_prefix, kit_year=args.kit_year)
+                    installer, args.source, new_prefix=args.new_prefix, kit_year=args.kit_year, locale=args.locale)
     except KeyboardInterrupt:
         tell(error="cancelled")
         return 1

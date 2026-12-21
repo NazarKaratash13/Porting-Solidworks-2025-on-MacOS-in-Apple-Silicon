@@ -17,6 +17,21 @@ final class AnsysManager: ObservableObject {
     @Published private(set) var operation: Operation?
     @Published private(set) var error: String?
     @Published private(set) var finished: Operation?
+    /// Languages of the guest (the installer and Workbench): launcher language id → Wine locale, native name.
+    static let languages: [(id: String, locale: String, name: String)] = [
+        ("en", "en_US", "English"), ("ru", "ru_RU", "Русский"), ("uk", "uk_UA", "Українська"), ("de", "de_DE", "Deutsch"),
+        ("fr", "fr_FR", "Français"), ("es", "es_ES", "Español"), ("it", "it_IT", "Italiano"), ("pt-BR", "pt_BR", "Português (Brasil)"),
+        ("pl", "pl_PL", "Polski"), ("fi", "fi_FI", "Suomi"), ("ja", "ja_JP", "日本語"), ("ko", "ko_KR", "한국어"),
+        ("zh-Hans", "zh_CN", "简体中文"), ("zh-Hant", "zh_TW", "繁體中文"),
+    ]
+    static func locale(of id: String?) -> String? { languages.first { $0.id == id }?.locale }
+
+    /// The language chosen next to the media (kept between launches); "" is the system's.
+    @Published var language: String = UserDefaults.standard.string(forKey: "SWAnsysLanguage") ?? "" {
+        didSet { UserDefaults.standard.set(language, forKey: "SWAnsysLanguage") }
+    }
+    /// The language of the launch in progress, from the program's settings; wins over `language`.
+    var launchLanguage: String?
     private unowned let engine: Engine
 
     init(engine: Engine) { self.engine = engine }
@@ -64,6 +79,10 @@ final class AnsysManager: ObservableObject {
         let runner = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/AnsysRunner")
         var args = [action.rawValue, "--root", root.path, "--runner", runner.path]
         if let archive { args += ["--archive", archive.path] }
+        if action == .probe || action == .install || action == .run,
+           let locale = Self.locale(of: action == .run ? (launchLanguage ?? (language.isEmpty ? nil : language)) : (language.isEmpty ? nil : language)) {
+            args += ["--locale", locale]
+        }
         if action == .probe || action == .install || action == .run {
             guard let runtime = engine.readConfig()["runtime_app"] as? String else {
                 error = engine.t(.setupNeeded)

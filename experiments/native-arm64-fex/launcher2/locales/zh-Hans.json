@@ -160,7 +160,7 @@
  "programs.install": "安装…",
  "programs.menu.install": "安装程序…",
  "programs.menu.manage": "管理安装…",
- "programs.menu.install_ansys": "安装 ANSYS Student…",
+ "programs.menu.install_ansys": "安装 ANSYS…",
  "programs.add_version": "安装 {product} 的另一个版本…",
  "programs.remove_custom": "从列表中移除",
  "programs.custom_caption": "Windows 程序",
@@ -231,7 +231,9 @@
  "settings.keep_launcher": "请勿删除启动器：程序和 Port 层的更新都通过它提供。",
 
  "setting.language": "{product} 语言",
+ "setting.language.detail": "{product} 的界面语言。对 ANSYS 而言是程序启动时使用的语言；并非所有语言都有翻译。",
  "setting.language.auto": "与安装时相同",
+ "setting.language.system": "系统语言",
  "setting.units": "新文稿的单位",
  "setting.units.template": "来自模板",
  "setting.units.mmgs": "MMGS（毫米、克、秒）",
@@ -299,7 +301,7 @@
  "update.disabled": "此版本未配置更新",
 
  "whatsnew.title": "{version} 新功能",
- "whatsnew.items": "全新的启动器，支持多个程序：目前为 SOLIDWORKS，ANSYS Student 为测试版。\n最近文件支持搜索、过滤、缩略图和大预览（空格键）。\n通过“打开”旁的箭头，可在任意已安装版本中打开文稿。\n启动日志会显示每个步骤，并在出错时给出提示。\n安装器会在复制前检查安装包和磁盘空间。\n启动器支持 14 种语言，可跟随系统或自行选择。\n0.7 中的设置、最近文件和活动已原样保留。",
+ "whatsnew.items": "全新的启动器，支持多个程序：目前为 SOLIDWORKS，ANSYS 为测试版。\n最近文件支持搜索、过滤、缩略图和大预览（空格键）。\n通过“打开”旁的箭头，可在任意已安装版本中打开文稿。\n启动日志会显示每个步骤，并在出错时给出提示。\n安装器会在复制前检查安装包和磁盘空间。\n启动器支持 14 种语言，可跟随系统或自行选择。\n0.7 中的设置、最近文件和活动已原样保留。",
  "whatsnew.all_releases": "所有版本",
  "whatsnew.sample_notes": "修复了退出时卡住以及对话框中复选框的问题。",
 
@@ -317,7 +319,7 @@
 
  "beta.title": "关于 {product} 测试版",
  "beta.message": "{product} 在 Port 中以测试版运行：可以安装和启动，但部分功能可能还无法使用。从“设置”→“支持”发送的报告有助于完善它。",
- "product.ansys-student.beta_info": "ANSYS Student 在 Port 中以测试版运行。Workbench 和 Mechanical 可以启动；使用大量处理器核心的求解器可能较慢。项目与其他文稿一样存放在 W: 盘上。",
+ "product.ansys-student.beta_info": "ANSYS 在 Port 中以测试版运行。Workbench 和 Mechanical 可以启动；使用大量处理器核心的求解器可能较慢。项目与其他文稿一样存放在 W: 盘上。",
 
  "welcome.title": "欢迎使用启动器 {version}",
  "welcome.subtitle": "上一版本中的一切都还在。",

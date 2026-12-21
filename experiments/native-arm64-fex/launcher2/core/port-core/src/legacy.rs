@@ -354,26 +354,70 @@ fn status_of(exists: bool, state: Option<&ProgramState>, used_before: bool) -> &
     }
 }
 
-/// Where ANSYS Student 2027 R1 puts Workbench inside the runner's prefix (AnsysNative `workbench()` looks in
-/// the same four folders).
-const ANSYS_FOLDERS: [&str; 4] =
-    ["Program Files/ANSYS Inc/ANSYS Student", "Program Files/ANSYS Student", "Program Files/ANSYS Inc", "ANSYS Student"];
-const ANSYS_WORKBENCH: &str = "v271/Framework/bin/Win64/RunWB2.exe";
+/// Where an ANSYS kit puts Workbench inside the runner's prefix: `Program Files/ANSYS Inc/<edition>/v271/…` or
+/// without an edition folder (AnsysNative `workbench()` looks in the same places). `v271` is 2027 R1.
+const ANSYS_WORKBENCH: &str = "Framework/bin/Win64/RunWB2.exe";
 pub const ANSYS_PRODUCT: &str = "ansys-student";
 
-/// ANSYS Student, when the launcher's runner has installed it (`ansys-student-271/student/prefix`).
+/// "v271" → (2027, "R1"); anything else is not a release folder.
+fn ansys_release(folder: &str) -> Option<(u32, String)> {
+    let digits = folder.strip_prefix('v')?;
+    if digits.len() != 3 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some((2000 + digits[..2].parse::<u32>().ok()?, format!("R{}", &digits[2..])))
+}
+
+/// The newest Workbench of the runner's ANSYS prefix: (executable, year, edition label).
+fn find_workbench(drive: &Path) -> Option<(PathBuf, u32, String)> {
+    let mut parents: Vec<(PathBuf, String)> = vec![
+        (drive.join("Program Files/ANSYS Inc"), String::new()),
+        (drive.join("Program Files/ANSYS Student"), "Student".into()),
+        (drive.join("ANSYS Student"), "Student".into()),
+        (drive.join("ANSYS Inc"), String::new()),
+    ];
+    if let Ok(entries) = std::fs::read_dir(drive.join("Program Files/ANSYS Inc")) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if e.path().is_dir() && !e.path().is_symlink() && ansys_release(&name).is_none() {
+                let edition = name.strip_prefix("ANSYS ").unwrap_or(&name).to_string();
+                parents.push((e.path(), edition));
+            }
+        }
+    }
+    let mut best: Option<(PathBuf, u32, String, String)> = None;
+    for (parent, edition) in parents {
+        let Ok(entries) = std::fs::read_dir(&parent) else { continue };
+        for e in entries.flatten() {
+            let folder = e.file_name().to_string_lossy().to_string();
+            let Some((year, release)) = ansys_release(&folder) else { continue };
+            let exe = e.path().join(ANSYS_WORKBENCH);
+            if !exe.is_file() {
+                continue;
+            }
+            let newer = best.as_ref().is_none_or(|b| folder > b.3);
+            if newer {
+                let label = if edition.is_empty() { release } else { format!("{release} {edition}") };
+                best = Some((exe, year, label, folder));
+            }
+        }
+    }
+    best.map(|(exe, year, label, _)| (exe, year, label))
+}
+
+/// ANSYS (any edition), when the launcher's runner has installed it (`ansys-student-271/student/prefix`).
 fn ansys_program(roots: &Roots, states: &BTreeMap<String, ProgramState>) -> Option<Program> {
     let prefix = roots.legacy.as_ref()?.join("ansys-student-271/student/prefix");
     let drive = prefix.join("drive_c");
     if prefix.is_symlink() || !drive.is_dir() {
         return None;
     }
-    let exe = ANSYS_FOLDERS.iter().map(|d| drive.join(d).join(ANSYS_WORKBENCH)).find(|e| e.is_file())?;
+    let (exe, year, edition) = find_workbench(&drive)?;
     let id = format!("{ANSYS_PRODUCT}.main");
     Some(Program {
         status: status_of(true, states.get(&id), false).into(),
-        year: 2027,
-        edition: "R1".into(),
+        year,
+        edition,
         prefix: Some(prefix.to_string_lossy().to_string()),
         executable: Some(exe.to_string_lossy().to_string()),
         is_default: false,
@@ -510,15 +554,32 @@ mod tests {
         let settings = Settings::default();
         assert!(programs(&roots, &settings).programs.iter().all(|p| p.product != ANSYS_PRODUCT));
         assert!(programs(&roots, &settings).available.iter().any(|a| a.product == ANSYS_PRODUCT));
-        let bench = dir.join("legacy/ansys-student-271/student/prefix/drive_c/Program Files/ANSYS Inc/ANSYS Student").join(ANSYS_WORKBENCH);
+        let drive = dir.join("legacy/ansys-student-271/student/prefix/drive_c/Program Files/ANSYS Inc");
+        let bench = drive.join("ANSYS Student/v271").join(ANSYS_WORKBENCH);
         std::fs::create_dir_all(bench.parent().unwrap()).unwrap();
         std::fs::write(&bench, b"MZ").unwrap();
         let list = programs(&roots, &settings);
         let ansys = list.programs.iter().find(|p| p.product == ANSYS_PRODUCT).expect("ANSYS listed");
         assert_eq!((ansys.id.as_str(), ansys.year, ansys.status.as_str()), ("ansys-student.main", 2027, "never_launched"));
+        assert_eq!(ansys.edition, "R1 Student");
         assert!(ansys.is_default, "the only program of a product is its default");
         assert!(list.available.iter().all(|a| a.product != ANSYS_PRODUCT));
+        // Another edition, without a folder of its own, and a newer release: the newest Workbench is listed.
+        let newer = drive.join("v281").join(ANSYS_WORKBENCH);
+        std::fs::create_dir_all(newer.parent().unwrap()).unwrap();
+        std::fs::write(&newer, b"MZ").unwrap();
+        let again = programs(&roots, &settings);
+        let ansys = again.programs.iter().find(|p| p.product == ANSYS_PRODUCT).unwrap();
+        assert_eq!((ansys.year, ansys.edition.as_str()), (2028, "R1"));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn ansys_release_folders_are_read() {
+        assert_eq!(ansys_release("v271"), Some((2027, "R1".into())));
+        assert_eq!(ansys_release("v252"), Some((2025, "R2".into())));
+        assert_eq!(ansys_release("v2711"), None);
+        assert_eq!(ansys_release("ANSYS Student"), None);
     }
 
     #[test]

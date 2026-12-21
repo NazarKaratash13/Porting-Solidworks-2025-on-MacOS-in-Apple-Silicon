@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Prepare official ANSYS Student 2027 R1 ZIP media for the Mac launcher's native runner."""
+"""Prepare official ANSYS ZIP media (Student and other editions) for the Mac launcher's native runner."""
 
 import argparse
 import fcntl
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
@@ -17,12 +18,9 @@ GB = 1_000_000_000
 INSTALL_RESERVE = 60 * GB
 PROBE_RESERVE = 4 * GB  # Wine prefix plus temporary files created by setup.exe.
 BOOTSTRAP = {"instcore", "manifest", "util"}
-REQUIRED = {
-    "setup.exe", "271-1.dvd", "instcore/relinfo.xml", "instcore/winx64.7z", "manifest/winx64/student.xml",
-    "student/winx64.7z", "corewb/winx64.7z", "solver/winx64.7z", "prereq/vcredist.x86.exe",
-    "prereq/vcredist.x64.exe", "prereq/dotnet-hosting-10.0.12-win.exe",
-    "prereq/windowsdesktop-runtime-10.0.12-win-x64.exe", "prereq/ndp472-kb4054530-x86-x64-allos-enu.exe",
-}
+# Any ANSYS kit (Student, Academic Research, Discovery …) has these: the setup, the bootstrap archives, a manifest
+# naming its products, and at least one product archive. The rest depends on the edition.
+REQUIRED = {"setup.exe", "instcore/relinfo.xml", "instcore/winx64.7z"}
 
 
 def entries(archive):
@@ -52,7 +50,11 @@ def entries(archive):
         if any(ancestor.as_posix().casefold() in files for ancestor in parent.parents) or parent.as_posix().casefold() in files:
             raise ValueError(f"A file shadows a directory in the archive: {path}")
     if absent := REQUIRED - files:
-        raise ValueError("Incomplete ANSYS Student 2027 R1 archive. Missing: " + ", ".join(sorted(absent)))
+        raise ValueError("Incomplete ANSYS archive. Missing: " + ", ".join(sorted(absent)))
+    if not any(f.startswith("manifest/winx64/") and f.endswith(".xml") for f in files):
+        raise ValueError("Incomplete ANSYS archive. Missing: manifest/winx64/*.xml")
+    if not any(f.endswith("/winx64.7z") and f.split("/")[0] not in BOOTSTRAP for f in files):
+        raise ValueError("Incomplete ANSYS archive. It has no product archives (winx64.7z).")
     return members
 
 
@@ -78,7 +80,17 @@ def available(root, limit, roots):
     return max(0, min(free, limit - used))
 
 
+def locale_environment(locale):
+    """LANG and LC_ALL for the guest: Wine takes its UI language from them (as launch.py's apply_locale)."""
+    if not locale:
+        return None
+    if not re.fullmatch(r"[a-z]{2,3}_[A-Z]{2}", locale):
+        raise ValueError(f"Unsupported locale: {locale!r}")
+    return {**os.environ, "LANG": f"{locale}.UTF-8", "LC_ALL": f"{locale}.UTF-8"}
+
+
 def launch(args):
+    environment = locale_environment(args.locale)
     args.root.mkdir(parents=True, exist_ok=True)
     if args.root.is_symlink():
         raise ValueError("ANSYS requires a dedicated local directory.")
@@ -95,7 +107,7 @@ def launch(args):
         except BlockingIOError as error:
             raise ValueError("An ANSYS operation is already running.") from error
         if args.command == "run":
-            sp.run([native, "run", workbench_root, args.runtime, "", "0", log], check=True)
+            sp.run([native, "run", workbench_root, args.runtime, "", "0", log], check=True, env=environment)
             return {}
         with zipfile.ZipFile(args.archive) as archive:
             members = entries(archive)
@@ -121,7 +133,7 @@ def launch(args):
                 raise
         lab = args.root / "wizard" if probe else workbench_root
         # Keep the source if native shutdown reports a failure. A child process may still need it.
-        sp.run([native, args.command, lab, args.runtime, media, str(room), log], check=True)
+        sp.run([native, args.command, lab, args.runtime, media, str(room), log], check=True, env=environment)
         shutil.rmtree(media)
         return {}
 
@@ -133,6 +145,7 @@ def main():
     cli.add_argument("--runner", type=Path, required=True)
     cli.add_argument("--runtime", type=Path)
     cli.add_argument("--archive", type=Path)
+    cli.add_argument("--locale", help="guest locale such as ru_RU (run and install); default: the system's")
     cli.add_argument("--limit", type=int, default=0)
     cli.add_argument("--budget-root", action="append", type=Path, default=[])
     args = cli.parse_args()

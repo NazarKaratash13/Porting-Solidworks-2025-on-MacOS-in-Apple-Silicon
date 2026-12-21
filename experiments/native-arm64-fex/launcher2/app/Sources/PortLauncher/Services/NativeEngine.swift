@@ -24,7 +24,9 @@ final class NativeEngine: PortEngine {
             products[request.id] = request.program.product
             switch request.program.product {
             case "ansys-student":
-                await supervise(events) { await self.backend.launchAnsys() }
+                let arguments = request.arguments
+                let language = arguments.firstIndex(of: "--ansys-language").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+                await supervise(events) { await self.backend.launchAnsys(language: language) }
             case Program.customProduct:
                 guard let prefix = request.program.prefix, let executable = request.program.executable else {
                     events.yield(.failed(code: "handover_failed", detail: nil))

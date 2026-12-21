@@ -106,6 +106,7 @@ struct AnsysWorkspace: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 hero
+                languagePicker
                 activity
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 12) { steps }
@@ -126,12 +127,27 @@ struct AnsysWorkspace: View {
 
     // MARK: Parts
 
+    /// The language of the installer and of Workbench; "As the system" leaves it to macOS.
+    private var languagePicker: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "globe").foregroundStyle(.secondary).accessibilityHidden(true)
+            Picker(selection: $manager.language) {
+                Text(verbatim: "System · Система").tag("")
+                ForEach(AnsysManager.languages, id: \.id) { Text(verbatim: $0.name).tag($0.id) }
+            } label: { Text(verbatim: "Language · Язык") }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(disabled)
+            .accessibilityLabel(Text(verbatim: "Language"))
+        }
+    }
+
     private var hero: some View {
         HStack(alignment: .center, spacing: 16) {
             AnsysMark(size: 64)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Text(verbatim: "ANSYS Student 2027 R1")
+                    Text(verbatim: "ANSYS")
                         .font(.system(size: 25, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.75)
                         .accessibilityAddTraits(.isHeader)

@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import fcntl
 import io
@@ -830,6 +831,18 @@ class RunProgramTests(unittest.TestCase):
         self.assertIn("overlay", self.wine.call_args.kwargs)
         self.assertNotIn("CADNATIVEUI_SW_COMPAT", programs.GENERIC_PROFILE)
         self.assertNotIn("CADNATIVEUI_NATIVE_MENU", programs.GENERIC_PROFILE)
+
+    def test_the_language_reaches_the_wine_session_and_is_checked(self):
+        with (patch("launch.verify_overlay"), patch("launch.lock", contextlib.nullcontext),
+              patch.object(programs, "Wine", return_value=self.session) as wine,
+              patch.object(programs, "prefix_lock_paths", return_value=[]),
+              contextlib.redirect_stdout(io.StringIO())):
+            programs.run_program({}, self.root, self.root, self.overlay, self.prefix, self.inside, "de_DE")
+        self.assertEqual(wine.call_args.kwargs["locale"], "de_DE")
+        self.assertEqual(programs.locale_name("ru_RU"), "ru_RU")
+        for bad in ("ru", "ru_ru", "ru_RU; rm", "../x", ""):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                programs.locale_name(bad)
 
     def test_refuses_what_is_not_a_program_or_a_prefix(self):
         text = self.root / "notes.txt"

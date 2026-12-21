@@ -56,10 +56,14 @@ public final class PortBackend {
             .task { await self.engine.ansys.refresh() }
     }
 
-    public func launchAnsys() async -> String? {
+    /// `language` is a launcher language id from the program's settings (nil: the one chosen in the installer
+    /// view, else the system's).
+    public func launchAnsys(language: String? = nil) async -> String? {
         await engine.ansys.refresh()
         guard engine.ansys.installed else { return engine.t(.ansysNotInstalled) }
+        engine.ansys.launchLanguage = language
         await engine.ansys.perform(.run)
+        engine.ansys.launchLanguage = nil
         return engine.ansys.error
     }
 

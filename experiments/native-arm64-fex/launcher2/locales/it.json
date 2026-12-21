@@ -160,7 +160,7 @@
  "programs.install": "Installa…",
  "programs.menu.install": "Installa un programma…",
  "programs.menu.manage": "Gestisci installazioni…",
- "programs.menu.install_ansys": "Installa ANSYS Student…",
+ "programs.menu.install_ansys": "Installa ANSYS…",
  "programs.add_version": "Installa un’altra versione di {product}…",
  "programs.remove_custom": "Rimuovi dall’elenco",
  "programs.custom_caption": "Programma Windows",
@@ -231,7 +231,9 @@
  "settings.keep_launcher": "Non eliminare il launcher: attraverso di esso arrivano gli aggiornamenti dei programmi e del livello del port.",
 
  "setting.language": "Lingua di {product}",
+ "setting.language.detail": "Lingua dell’interfaccia di {product}. Per ANSYS è la lingua con cui parte il programma; non tutte le lingue sono tradotte.",
  "setting.language.auto": "Come da installazione",
+ "setting.language.system": "Lingua di sistema",
  "setting.units": "Unità dei nuovi documenti",
  "setting.units.template": "Dal modello",
  "setting.units.mmgs": "MMGS (mm, g, s)",
@@ -299,7 +301,7 @@
  "update.disabled": "Gli aggiornamenti non sono configurati in questa build",
 
  "whatsnew.title": "Novità di {version}",
- "whatsnew.items": "Un nuovo launcher pronto per più programmi: SOLIDWORKS ora, ANSYS Student in beta.\nFile recenti con ricerca, filtri, miniature e anteprima grande (Spazio).\nApri un documento in qualsiasi versione installata con la freccia accanto ad Apri.\nUn registro di avvio con ogni passaggio e consigli quando qualcosa va storto.\nUn programma di installazione che controlla pacchetto e spazio prima di copiare qualsiasi cosa.\nIl launcher parla 14 lingue, come il sistema o a tua scelta.\nImpostazioni, file recenti e attività della 0.7 sono stati mantenuti così com’erano.",
+ "whatsnew.items": "Un nuovo launcher pronto per più programmi: SOLIDWORKS ora, ANSYS in beta.\nFile recenti con ricerca, filtri, miniature e anteprima grande (Spazio).\nApri un documento in qualsiasi versione installata con la freccia accanto ad Apri.\nUn registro di avvio con ogni passaggio e consigli quando qualcosa va storto.\nUn programma di installazione che controlla pacchetto e spazio prima di copiare qualsiasi cosa.\nIl launcher parla 14 lingue, come il sistema o a tua scelta.\nImpostazioni, file recenti e attività della 0.7 sono stati mantenuti così com’erano.",
  "whatsnew.all_releases": "Tutte le versioni",
  "whatsnew.sample_notes": "Risolti il blocco all’uscita e le caselle nei dialoghi.",
 
@@ -317,7 +319,7 @@
 
  "beta.title": "Informazioni sulla beta di {product}",
  "beta.message": "{product} funziona nel port come beta: si installa e si avvia, ma alcune funzioni potrebbero non funzionare ancora. I rapporti da Impostazioni → Supporto aiutano a completarla.",
- "product.ansys-student.beta_info": "ANSYS Student funziona nel port come beta. Workbench e Mechanical si avviano; i solutori che usano molti core possono essere lenti. I progetti stanno sull’unità W:, come gli altri documenti.",
+ "product.ansys-student.beta_info": "ANSYS funziona nel port come beta. Workbench e Mechanical si avviano; i solutori che usano molti core possono essere lenti. I progetti stanno sull’unità W:, come gli altri documenti.",
 
  "welcome.title": "Benvenuto nel launcher {version}",
  "welcome.subtitle": "Tutto ciò che c’era nella versione precedente è al suo posto.",

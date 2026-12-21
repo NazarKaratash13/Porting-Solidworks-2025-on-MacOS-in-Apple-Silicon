@@ -37,7 +37,7 @@
     {
       "id": "ansys-student",
       "profile": "ansys",
-      "name": "ANSYS Student",
+      "name": "ANSYS",
       "vendor": "Ansys",
       "glyph": "letter-a",
       "accent": "#E8B210",
@@ -55,6 +55,7 @@
       },
       "years": [2027],
       "settings": [
+        { "id": "language", "kind": "choice", "options": ["auto", "en", "ru", "uk", "de", "fr", "es", "it", "pt-BR", "pl", "fi", "ja", "ko", "zh-Hans", "zh-Hant"], "default": "auto", "arg": "--ansys-language" },
         { "id": "graphics", "kind": "choice", "options": ["balanced", "compatible"], "default": "balanced", "arg": "--graphics" }
       ],
       "integrations": []
