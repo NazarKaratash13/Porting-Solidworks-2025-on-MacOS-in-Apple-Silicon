@@ -1,0 +1,32 @@
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -708,6 +708,8 @@
+ 
+ static const struct sortguid *get_language_sort( const WCHAR *name )
+ {
++    /* Programs pass the same locale over and over: check the last one before searching. */
++    static const NLS_LOCALE_LCNAME_INDEX *last_entry;
+     const NLS_LOCALE_LCNAME_INDEX *entry;
+     const NLS_LOCALE_DATA *locale;
+     WCHAR guidstr[39];
+@@ -728,11 +730,16 @@
+         name = locale_strings + system_locale->sname + 1;
+     }
+ 
+-    if (!(entry = find_lcname_entry( name )))
++    entry = ReadPointerNoFence( (void **)&last_entry );
++    if (!entry || compare_locale_names( name, locale_strings + entry->name + 1 ))
+     {
+-        WARN( "unknown locale %s\n", debugstr_w(name) );
+-        SetLastError( ERROR_INVALID_PARAMETER );
+-        return NULL;
++        if (!(entry = find_lcname_entry( name )))
++        {
++            WARN( "unknown locale %s\n", debugstr_w(name) );
++            SetLastError( ERROR_INVALID_PARAMETER );
++            return NULL;
++        }
++        WritePointerNoFence( (void **)&last_entry, (void *)entry );
+     }
+     if ((ret = locale_sorts[entry - lcnames_index])) return ret;
+ 

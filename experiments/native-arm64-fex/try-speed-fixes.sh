@@ -3,6 +3,8 @@
 #   1. builds the patched Wine modules with ui-lab/CADNativeUI/build_pe.py from the laboratory's
 #      MetalSharp Wine build tree (LAB, default ~/swlab/experiments/native-arm64-fex):
 #        user32.dll: user32-mdi-children.patch + user32-hook-module-cache.patch
+#        windowscodecs.dll: windowscodecs-component-cache.patch (icons without registry listings)
+#        kernelbase.dll: kernelbase-last-locale.patch (string functions without a locale search)
 #      (each module is built once and kept in the work folder until a patch changes),
 #   2. copies the app's CADNativeUI release package to "release-speed" in Application Support with
 #      the new modules in it and their checksums in its manifest,
@@ -15,6 +17,7 @@
 #   sh experiments/native-arm64-fex/try-speed-fixes.sh --build-only          (build and stage, no SOLIDWORKS)
 #   sh experiments/native-arm64-fex/try-speed-fixes.sh --remove              (deletes the copies and the build)
 #
+# SPEED_FIXES_PREFIX=/path/to/a/copy/of/the/prefix runs either way on that copy instead of the working prefix.
 # display-sweep speed --launch-command "sh …/try-speed-fixes.sh" times it (tools/display-sweep).
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
@@ -62,8 +65,8 @@ done
 [ "$#" -gt 0 ] || set -- --graphics balanced
 
 if [ "$mode" = control ]; then
-    /usr/bin/python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1])); open(sys.argv[2],"w").write(json.dumps(c, indent=2))' \
-        "$support/session.json" "$control"
+    /usr/bin/python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1])); c["prefix"]=sys.argv[3] or c["prefix"]; open(sys.argv[2],"w").write(json.dumps(c, indent=2))' \
+        "$support/session.json" "$control" "${SPEED_FIXES_PREFIX:-}"
     echo "Control run: the app's own Wine modules, started the same way."
     cd "$engine"
     exec "$python" -E -s -B launch.py --config "$control" "$@"
@@ -72,35 +75,46 @@ fi
 # 1. The patched modules, rebuilt only when their patches change.
 [ -d "$lab/.local/tools/wmi-build" ] || { echo "No laboratory Wine build tree in $lab/.local/tools/wmi-build (set LAB)." >&2; exit 1; }
 cadnativeui="$guide/ui-lab/CADNativeUI"
-stamp=$(cat "$cadnativeui/build_pe.py" "$cadnativeui/user32-mdi-children.patch" "$cadnativeui/user32-hook-module-cache.patch" | shasum -a 256 | cut -c1-16)
-user32="$work/user32-$stamp.dll"
-if [ ! -f "$user32" ]; then
-    echo "Building user32.dll (log: $work/build-user32.log)..."
+build() {  # MODULE PATCH...
+    module=$1; shift
+    stamp=$(cd "$cadnativeui" && cat build_pe.py "$@" | shasum -a 256 | cut -c1-16)
+    built="$work/$module-$stamp.dll"
+    [ -f "$built" ] && return
+    echo "Building $module.dll (log: $work/build-$module.log)..."
     # Not -I: build_pe.py imports build.py from its own folder.
-    "$python" -E -s "$cadnativeui/build_pe.py" "$lab" user32 "$user32.tmp" > "$work/build-user32.log" 2>&1 ||
-        { tail -40 "$work/build-user32.log"; rm -f "$user32.tmp"; exit 1; }
-    mv "$user32.tmp" "$user32"
-fi
+    "$python" -E -s "$cadnativeui/build_pe.py" "$lab" "$module" "$built.tmp" > "$work/build-$module.log" 2>&1 ||
+        { tail -40 "$work/build-$module.log"; rm -f "$built.tmp"; exit 1; }
+    mv "$built.tmp" "$built"
+}
+build user32 user32-mdi-children.patch user32-hook-module-cache.patch; user32=$built
+build windowscodecs windowscodecs-component-cache.patch; windowscodecs=$built
+build kernelbase kernelbase-last-locale.patch; kernelbase=$built
 
 # 2. The package copy with the new modules and their checksums.
 rm -rf "$release_copy"
 /bin/cp -c -R -p "$release" "$release_copy" 2>/dev/null || /bin/cp -R -p "$release" "$release_copy"
 chmod -R u+w "$release_copy"
 cp "$user32" "$release_copy/user32.dll"
-/usr/bin/python3 -I - "$release_copy" "$support/session.json" "$session" <<'EOF'
+cp "$windowscodecs" "$release_copy/windowscodecs.dll"
+cp "$kernelbase" "$release_copy/kernelbase.dll"
+/usr/bin/python3 -I - "$release_copy" "$support/session.json" "$session" "${SPEED_FIXES_PREFIX:-}" <<'EOF'
 import hashlib, json, sys
 from pathlib import Path
 copy, source, target = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 manifest_path = copy / "runtime-manifest.json"
 manifest = json.loads(manifest_path.read_text())
-for name, key in (("user32.dll", "user32"),):
-    manifest[f"{key}_sha256"] = hashlib.sha256((copy / name).read_bytes()).hexdigest()
-manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 config = json.loads(source.read_text())
+stock = Path(config["runtime_app"]).expanduser() / "Contents/lib/wine/aarch64-windows"
+digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+for key in ("user32", "windowscodecs", "kernelbase"):
+    manifest[f"{key}_sha256"] = digest(copy / f"{key}.dll")
+    manifest.setdefault(f"stock_{key}_sha256", digest(stock / f"{key}.dll"))
+manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 config["cadnativeui_release"] = str(copy)
+config["prefix"] = sys.argv[4] or config["prefix"]
 target.write_text(json.dumps(config, indent=2))
 EOF
-echo "Staged $release_copy (user32.dll: hook module looked up once)."
+echo "Staged $release_copy (user32.dll, windowscodecs.dll, kernelbase.dll)."
 [ "$mode" = build ] && exit 0
 
 echo "Starting SOLIDWORKS with the speed fixes. To undo: sh $0 --remove"

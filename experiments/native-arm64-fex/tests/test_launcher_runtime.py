@@ -257,6 +257,26 @@ class LauncherRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "ntdll.dll differs from the release checksum"):
                 release_tree(package, manifest, stock, root / "cache")
 
+    def test_release_tree_takes_the_faster_opening_modules_when_listed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stock, package, manifest = self.make_release(root)
+            for key in ("windowscodecs", "kernelbase"):
+                path = module_path(f"aarch64-windows/{key}.dll")
+                (stock / path).write_text(f"stock {key}")
+                (package / f"{key}.dll").write_text(f"rebuilt {key}")
+            before = release_tree(package, manifest, stock, root / "cache") / "Contents"
+            for key in ("windowscodecs", "kernelbase"):
+                path = module_path(f"aarch64-windows/{key}.dll")
+                self.assertTrue((before / path).is_symlink())
+                manifest.update({f"stock_{key}_sha256": digest(stock / path),
+                                 f"{key}_sha256": digest(package / f"{key}.dll")})
+            tree = release_tree(package, manifest, stock, root / "cache") / "Contents"
+            for key in ("windowscodecs", "kernelbase"):
+                path = module_path(f"aarch64-windows/{key}.dll")
+                self.assertFalse((tree / path).is_symlink())
+                self.assertEqual((tree / path).read_text(), f"rebuilt {key}")
+
     def test_release_tree_refuses_a_package_without_ntdll_or_another_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

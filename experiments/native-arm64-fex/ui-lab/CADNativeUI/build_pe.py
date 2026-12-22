@@ -11,9 +11,15 @@
 - ntdll.dll, ntdll-arm64ec-exec-tracking.patch: FEX's list of executable memory fell behind the real
   protections (an unmap of free memory dropped everything below it), x64 code faulted "execute access"
   and SOLIDWORKS died opening an assembly. FEX hears only of unmaps of mapped views, and a fault on a page
-  that is executable to Wine runs again (CADNATIVEUI_EXEC_TRACKING=1).
+  that is executable to Wine runs again (CADNATIVEUI_EXEC_TRACKING=1);
+- windowscodecs.dll, windowscodecs-component-cache.patch: SOLIDWORKS decodes hundreds of PNG icons when it
+  opens a document, and Wine listed the image codecs in the registry again for each one and for each
+  metadata block in it; one request now checks that the list has not changed;
+- kernelbase.dll, kernelbase-last-locale.patch: LCMapStringEx and CompareStringEx searched the table of
+  locales by name for every string; the locale of the last call is checked first.
+open_speed_fixture.c times these two and checks what they must not change.
 
-  build_pe.py LAB MODULE OUTPUT        (MODULE is mshtml, ntdll or user32)
+  build_pe.py LAB MODULE OUTPUT        (MODULE is kernelbase, mshtml, ntdll, user32 or windowscodecs)
 
 --plain builds the module without its patch, as a control of the rebuild itself.
 
@@ -33,7 +39,8 @@ from build import REV
 
 HERE = Path(__file__).resolve().parent
 PATCHES = {"mshtml": ["mshtml-document-open-null.patch"], "ntdll": ["ntdll-arm64ec-exec-tracking.patch"],
-           "user32": ["user32-mdi-children.patch", "user32-hook-module-cache.patch"]}
+           "user32": ["user32-mdi-children.patch", "user32-hook-module-cache.patch"],
+           "windowscodecs": ["windowscodecs-component-cache.patch"], "kernelbase": ["kernelbase-last-locale.patch"]}
 
 
 def main():

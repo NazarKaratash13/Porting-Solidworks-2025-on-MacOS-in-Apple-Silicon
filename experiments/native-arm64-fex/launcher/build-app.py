@@ -250,6 +250,9 @@ def main():
         if "ntdll_pe_sha256" in manifest:
             # Since 0.7.3: ntdll.dll that keeps FEX's executable memory with Wine's (launch.py OPTIONAL_RELEASE_MODULES).
             modules.append(("aarch64-windows/ntdll.dll", "ntdll_pe"))
+        for key in ("windowscodecs", "kernelbase"):  # faster opening of documents
+            if f"{key}_sha256" in manifest:
+                modules.append((f"aarch64-windows/{key}.dll", key))
         for relative, key in modules:
             # A published compatibility payload has the same verified modules, laid out flat.
             module = tree / relative if tree.is_dir() else source / Path(relative).name
@@ -266,8 +269,7 @@ def main():
                 "-Wl,--no-insert-timestamp", FEX / "com-bridge/sw_bridge.c", "-o", com_bridge,
                 "-lole32", "-loleaut32", "-luuid", "-luser32"], check=True)
         manifest["com_bridge_sha256"] = digest(com_bridge)
-        rebuilt = "winemac.so, win32u.so, ntdll.so, wineserver, mshtml.dll, user32.dll" + (
-            " and ntdll.dll" if "ntdll_pe_sha256" in manifest else "")
+        rebuilt = ", ".join(Path(relative).name for relative, _ in modules)
         manifest["layout"] = (f"rebuilt {rebuilt} of the pinned MetalSharp Wine; "
                               "launch.py makes the runtime tree from the user's signed runtime")
         manifest.pop("entry", None)
