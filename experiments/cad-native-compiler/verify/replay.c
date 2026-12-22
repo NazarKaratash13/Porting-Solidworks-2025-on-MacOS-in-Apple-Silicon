@@ -40,7 +40,7 @@ typedef struct { uint32_t rva; } Entry;
 #define STACK_SIZE 0x80000ull
 #define STACK_TOP (STACK + STACK_SIZE - 0x1000 - 8)
 #define STUB 0x220000000ull   // x86 code of the stub (a mere address on AArch64)
-#define DONE (STUB + 0x100)   // return address of the tested function
+#define DONE 0x3A5F731000ull   // return address of the tested function
 #define TEB 0x230000000ull
 #define STUB_RAX (ARENA + 0x4000)
 
@@ -84,6 +84,11 @@ static void load(const char* path) {
   uint32_t imp = r32(oh + 112 + 8);  // bind every import to the stub
   for (uint8_t* e = g_img + imp; imp && r32(e + 12); e += 20)
     for (uint64_t* t = (uint64_t*)(g_img + r32(e + 16)); *t; t++) *t = STUB;
+  for (uint32_t a = 0; a < g_size; a += 0x1000) {  // only the writable sections stay writable
+    int w = 0;
+    for (int i = 0; i < g_nwr; i++) w |= a >= g_wr[i].va && a < g_wr[i].va + g_wr[i].size;
+    mprotect(g_img + a, 0x1000, PROT_READ | (w ? PROT_WRITE : PROT_EXEC));
+  }
   g_pristine = malloc(g_size);
   memcpy(g_pristine, g_img, g_size);
   free(d);
@@ -145,19 +150,33 @@ static void digest(Rec* r, CNCState* st) {
   r->stack = mix(3, (void*)sp, STACK + STACK_SIZE - sp);
 }
 
+static void makeStub(void) {
+  uint8_t* p = fixed(STUB, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC);
+  uint64_t v = STUB_RAX;
+  // mov rax, STUB_RAX; mov rcx, rax; rdx, r8, r9, r10, r11 = rax; xorps xmm0..5; ret
+  static const uint8_t c[] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x89, 0xC1, 0x48, 0x89, 0xC2, 0x49, 0x89, 0xC0,
+                              0x49, 0x89, 0xC1, 0x49, 0x89, 0xC2, 0x49, 0x89, 0xC3, 0x0F, 0x57, 0xC0, 0x0F, 0x57, 0xC9,
+                              0x0F, 0x57, 0xD2, 0x0F, 0x57, 0xDB, 0x0F, 0x57, 0xE4, 0x0F, 0x57, 0xED, 0xC3};
+  memcpy(p, c, sizeof c);
+  memcpy(p + 2, &v, 8);
+  // random pointers lead here too: writes must fault instead of changing the stub for later runs
+  mprotect(p, 0x1000, PROT_READ | PROT_EXEC);
+}
+
 static sigjmp_buf g_jb;
-static void onsig(int s) { siglongjmp(g_jb, s); }
+static void* g_fault;
+static void onsig(int s, siginfo_t* si, void* ctx) { (void)ctx; g_fault = si->si_addr; siglongjmp(g_jb, s); }
 static void handlers(void) {
   stack_t ss = {.ss_sp = malloc(1 << 16), .ss_size = 1 << 16};
   sigaltstack(&ss, 0);
-  struct sigaction sa = {.sa_handler = onsig, .sa_flags = SA_ONSTACK | SA_NODEFER};
+  struct sigaction sa = {.sa_sigaction = onsig, .sa_flags = SA_ONSTACK | SA_NODEFER | SA_SIGINFO};
   for (int s = 0; s < 6; s++) sigaction(((int[]){SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGALRM})[s], &sa, 0);
 }
 
 #ifndef __aarch64__
 // ------------------------------------------------------------------------------------------------ x86 oracle
-static CNCState g_out;
-static uint64_t g_hostsp;
+CNCState g_out;
+uint64_t g_hostsp;
 void enter(CNCState* st, uint64_t target);
 void leave(void);
 __asm__(
@@ -176,21 +195,6 @@ __asm__(
     " mov g_hostsp(%rip), %rsp\n pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbp\n pop %rbx\n ret\n");
 uint64_t g_target;
 
-static void makeStub(void) {
-  uint8_t* p = fixed(STUB, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC);
-  uint64_t v = STUB_RAX;
-  // mov rax, STUB_RAX; mov rcx, rax; rdx, r8, r9, r10, r11 = rax; xorps xmm0..5; ret
-  static const uint8_t c[] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x89, 0xC1, 0x48, 0x89, 0xC2, 0x49, 0x89, 0xC0,
-                              0x49, 0x89, 0xC1, 0x49, 0x89, 0xC2, 0x49, 0x89, 0xC3, 0x0F, 0x57, 0xC0, 0x0F, 0x57, 0xC9,
-                              0x0F, 0x57, 0xD2, 0x0F, 0x57, 0xDB, 0x0F, 0x57, 0xE4, 0x0F, 0x57, 0xED, 0xC3};
-  memcpy(p, c, sizeof c);
-  memcpy(p + 2, &v, 8);
-  uint8_t j[14] = {0xFF, 0x25, 0, 0, 0, 0};
-  v = (uint64_t)&leave;
-  memcpy(j + 6, &v, 8);
-  memcpy((void*)DONE, j, 14);
-}
-
 int main(int argc, char** argv) {
   if (argc < 4) return 2;
   load(argv[1]);
@@ -201,6 +205,10 @@ int main(int argc, char** argv) {
   // the guest's GS base: arch_prctl(ARCH_SET_GS)
   if (syscall(158, 0x1001, TEB)) { perror("GS"); return 1; }
   makeStub();
+  uint8_t* j = fixed(DONE, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC);
+  uint64_t v = (uint64_t)&leave;
+  memcpy(j, "\xFF\x25\0\0\0\0", 6);
+  memcpy(j + 6, &v, 8);
   handlers();
   FILE* o = fopen(argv[2], "wb");
   int seeds = atoi(argv[3]);
@@ -316,6 +324,7 @@ int main(int argc, char** argv) {
   fixed(STACK, STACK_SIZE, PROT_READ | PROT_WRITE);
   uint64_t* teb = fixed(TEB, 0x2000, PROT_READ | PROT_WRITE);
   for (int i = 0; i < 0x400; i++) teb[i] = ARENA + 0x1000;
+  makeStub();  // only read as data here
   handlers();
   cnc_image_base = (uint64_t)g_img;
   g_fn = calloc(g_size, sizeof *g_fn);
@@ -351,7 +360,7 @@ int main(int argc, char** argv) {
     if (shown++ < 40 || verbose) {
       printf("DIFF %x seed %d%s%s%s", x.rva, x.seed, rc ? " signal" : "", d.mem != x.mem ? " mem" : "",
              d.stack != x.stack ? " stack" : "");
-      if (rc) printf(" %d", sig);
+      if (rc) printf(" %d at %p", sig, g_fault);
       static const char* rn[] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"};
       for (int i = 0; i < 16 && !rc; i++)
         if (d.st.gpr[i] != x.st.gpr[i])

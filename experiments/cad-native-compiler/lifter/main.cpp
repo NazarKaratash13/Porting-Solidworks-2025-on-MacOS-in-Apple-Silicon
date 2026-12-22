@@ -14,6 +14,7 @@
 
 #include "lift.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
+#include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/LoopAnalysisManager.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/IR/IRPrintingPasses.h"
@@ -248,6 +249,44 @@ static void writeEcRuntimeSources(const std::string& outdir, const PEImage& pe, 
 // Under FPCR.AH = 1 FNEG and FABS leave a NaN's sign alone, but LLVM turns x86's sign-bit XOR/AND into them (they are
 // plain bit operations to it). Replaces those that remain after optimization by the integer instructions, as asm so
 // that instruction selection does not turn them back; the caller checks the final assembly.
+//
+// The same goes for constants: instruction selection builds the mask 0x7fff... as "movi all-ones; fneg", and all-ones is
+// a NaN, so under FPCR.AH the mask would keep its sign bit and every x86 fabs would be wrong. Sign and magnitude masks
+// are therefore made by integer instructions, once at the function's entry.
+static void hideSignMasks(Function& f) {
+  const DataLayout& dl = f.getParent()->getDataLayout();
+  Type* v2i64 = FixedVectorType::get(Type::getInt64Ty(f.getContext()), 2);
+  static const struct { uint64_t half; const char* code; } kMasks[] = {
+      {0x7fffffffffffffffull, "movi ${0}.2d, #0xffffffffffffffff\n\tushr ${0}.2d, ${0}.2d, #1"},
+      {0x8000000000000000ull, "movi ${0}.2d, #0xffffffffffffffff\n\tshl ${0}.2d, ${0}.2d, #63"},
+      {0x7fffffff7fffffffull, "movi ${0}.2d, #0xffffffffffffffff\n\tushr ${0}.4s, ${0}.4s, #1"},
+      {0x8000000080000000ull, "movi ${0}.2d, #0xffffffffffffffff\n\tshl ${0}.4s, ${0}.4s, #31"},
+  };
+  std::map<std::pair<int, Type*>, Value*> made;
+  std::vector<std::pair<Use*, std::pair<int, Type*>>> uses;
+  for (auto& bb : f)
+    for (auto& i : bb)
+      for (Use& u : i.operands()) {
+        auto* c = dyn_cast<Constant>(u.get());
+        if (!c || !c->getType()->isVectorTy() || dl.getTypeSizeInBits(c->getType()) != 128) continue;
+        auto* n = dyn_cast_or_null<ConstantInt>(
+            ConstantFoldCastOperand(Instruction::BitCast, c, Type::getInt128Ty(f.getContext()), dl));
+        if (!n) continue;
+        uint64_t lo = n->getValue().extractBitsAsZExtValue(64, 0), hi = n->getValue().extractBitsAsZExtValue(64, 64);
+        for (int k = 0; k < 4; k++)
+          if (lo == kMasks[k].half && hi == lo) uses.push_back({&u, {k, c->getType()}});
+      }
+  IRBuilder<> b(&*f.getEntryBlock().getFirstInsertionPt());
+  for (auto& [u, key] : uses) {
+    Value*& v = made[key];
+    if (!v) {
+      InlineAsm* ia = InlineAsm::get(FunctionType::get(v2i64, false), kMasks[key.first].code, "=w", false);
+      v = b.CreateBitCast(b.CreateCall(ia), key.second);
+    }
+    u->set(v);
+  }
+}
+
 static void hideSignOps(Module& m) {
   std::vector<Instruction*> todo;
   for (auto& f : m)
@@ -268,6 +307,8 @@ static void hideSignOps(Module& m) {
     i->replaceAllUsesWith(b.CreateCall(ia, {i->getOperand(0), mask}));
     i->eraseFromParent();
   }
+  for (auto& f : m)
+    if (!f.isDeclaration()) hideSignMasks(f);
 }
 
 // --scan: how much of a module can be lifted and what stands in the way, without generating code. An instruction counts

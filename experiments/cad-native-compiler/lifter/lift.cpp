@@ -1017,7 +1017,7 @@ static const std::set<std::string>& supportedSet() {
                         "DIV32m", "DIV64m", "IDIV32m", "IDIV64m", "PUSH64r", "POP64r", "PUSH64i8", "PUSH64i32",
                         "SETCCr", "SETCCm", "JCC_1", "JCC_2", "JCC_4", "JMP_1", "JMP_2", "JMP_4", "RET64",
                         "CALL64pcrel32", "NOOP", "NOOPW", "NOOPL", "NOOPQ", "XCHG32rm", "XCHG64rm", "XCHG8rm",
-                        "XCHG16rm", "XCHG32rr", "XCHG64rr", "XCHG64ar", "XCHG32ar", "XADD32rm", "XADD64rm",
+                        "XCHG16rm", "XCHG8rr", "XCHG16rr", "XCHG16ar", "XCHG32rr", "XCHG64rr", "XCHG64ar", "XCHG32ar", "XADD32rm", "XADD64rm",
                         "LCMPXCHG32", "LCMPXCHG64", "CMPXCHG32rm", "CMPXCHG64rm", "MFENCE", "LFENCE", "SFENCE",
                         "PAUSE", "BSWAP32r", "BSWAP64r", "CLD", "LOCK_PREFIX", "REP_PREFIX"})
     s.insert(x);
@@ -1731,8 +1731,7 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
       return true;
     }
     if (form == "rr" || form == "ar") {
-      RegRef x = ops[0].r, y = form == "ar" ? RegRef{RegRef::Gpr, RAX, b} : ops[2].r;
-      if (form == "ar") x = ops[0].r;
+      RegRef x = ops[0].r, y = form == "ar" ? RegRef{RegRef::Gpr, RAX, b} : ops[1].r;
       Value* vx = readReg(x);
       Value* vy = readReg(y);
       writeReg(x, vy);
@@ -1852,6 +1851,16 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
     setFlag(FOF, ovf);
     flagsSZP(lo);
     setFlag(FAF, B_.getFalse());
+    return true;
+  }
+
+  // ---- movq between a GPR and an XMM register (splitName would read MOV64toPQIrr as a MOV64)
+  if (name == "MOV64toPQIrr" || name == "MOV64toSDrr") {  // movq xmm, r64
+    setXmm(ops[0].r.idx, B_.CreateZExt(readReg(ops[1].r), i128()));
+    return true;
+  }
+  if (name == "MOVPQIto64rr" || name == "MOVSDto64rr") {  // movq r64, xmm
+    writeReg(ops[0].r, B_.CreateTrunc(xmm(ops[1].r.idx), i64()));
     return true;
   }
 
@@ -2062,7 +2071,7 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
   if (mn.rfind("BSF", 0) == 0 || mn.rfind("BSR", 0) == 0 || mn.rfind("TZCNT", 0) == 0 ||
       mn.rfind("LZCNT", 0) == 0 || mn.rfind("POPCNT", 0) == 0) {
     int b = ops[0].r.bits;
-    Value* s = readOpnd(in, ops[1], b);
+    Value* s = readOpnd(in, ops.back(), b);  // BSF and BSR also list the old destination, first
     if (!s) return false;
     Value* zero = cN(b, 0);
     Value* isz = B_.CreateICmpEQ(s, zero);
@@ -2078,7 +2087,10 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
     Value* c = B_.CreateCall(f, {s, B_.getFalse()});
     if (mn.rfind("BSR", 0) == 0) c = B_.CreateSub(cN(b, b - 1), c);
     if (mn[0] == 'B') {  // BSF/BSR: destination unchanged when the source is zero (as implemented by hardware)
-      writeReg(ops[0].r, B_.CreateSelect(isz, readReg(ops[0].r), c));
+      // all 64 bits stay, also for a 32-bit operand
+      Value* old = gpr(ops[0].r.idx);
+      writeReg(ops[0].r, c);
+      setGpr(ops[0].r.idx, B_.CreateSelect(isz, old, gpr(ops[0].r.idx)));
       setFlag(FZF, isz);
     } else {
       writeReg(ops[0].r, c);
@@ -2249,14 +2261,6 @@ bool FnLifter::liftSSE(const Insn& in, const std::string& mn, const std::string&
     if (form == "mr") return storeVec(ops[0], xmm(ops[1].r.idx), 16, aligned);
     return false;
   }
-  if (mn == "MOV64toPQI" || mn == "MOV64toSD") {  // movq xmm, r64
-    setXmm(ops[0].r.idx, B_.CreateZExt(readReg(ops[1].r), i128()));
-    return true;
-  }
-  if (mn == "MOVPQIto64" || mn == "MOVSDto64") {  // movq r64, xmm
-    writeReg(ops[0].r, B_.CreateTrunc(xmm(ops[1].r.idx), i64()));
-    return true;
-  }
   if (mn == "MOVDI2PDI") {  // movd xmm, r32/m32
     Value* v = ops[1].k == Opnd::Reg ? readReg(ops[1].r) : scalarSrc(ops[1], i32());
     if (!v) return false;
@@ -2278,7 +2282,7 @@ bool FnLifter::liftSSE(const Insn& in, const std::string& mn, const std::string&
     return true;
   }
   if (mn == "MOVPQI2QI") return storeVec(ops[0], B_.CreateTrunc(xmm(ops[1].r.idx), i64()), 8);
-  if (mn == "MOVZPQILo2PQI") {
+  if (in.name == "MOVZPQILo2PQIrr") {
     setXmm(ops[0].r.idx, B_.CreateZExt(B_.CreateTrunc(xmm(ops[1].r.idx), i64()), i128()));
     return true;
   }
@@ -2548,7 +2552,7 @@ bool FnLifter::liftExtra(const Insn& in, const std::string& mn, const std::strin
   auto I = [&](Intrinsic::ID id) { return [=](Value* a, Value* b) -> Value* { return intr(id, a, b); }; };
   auto wide = [&](bool sgn, unsigned shift) {  // high part of a widening multiplication
     return [=](Value* a, Value* b) -> Value* {
-      Type* w = a->getType()->getExtendedElementVectorType();
+      Type* w = VectorType::getExtendedElementVectorType(cast<VectorType>(a->getType()));
       auto x = [&](Value* v) { return sgn ? B_.CreateSExt(v, w) : B_.CreateZExt(v, w); };
       return B_.CreateTrunc(B_.CreateLShr(B_.CreateMul(x(a), x(b)), splat(w, shift)), a->getType());
     };
@@ -2557,7 +2561,7 @@ bool FnLifter::liftExtra(const Insn& in, const std::string& mn, const std::strin
     return [=](Value* a, Value* b) -> Value* { return B_.CreateSExt(B_.CreateICmp(p, a, b), a->getType()); };
   };
   auto avg = [&](Value* a, Value* b) -> Value* {
-    Type* w = a->getType()->getExtendedElementVectorType();
+    Type* w = VectorType::getExtendedElementVectorType(cast<VectorType>(a->getType()));
     Value* s = B_.CreateAdd(B_.CreateAdd(B_.CreateZExt(a, w), B_.CreateZExt(b, w)), splat(w, 1));
     return B_.CreateTrunc(B_.CreateLShr(s, splat(w, 1)), a->getType());
   };
