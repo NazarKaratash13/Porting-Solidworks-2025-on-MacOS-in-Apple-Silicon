@@ -156,12 +156,12 @@ def info_plist(version, test=False):
     return plist
 
 
-def build_launcher(output, staging, quicklook, objects):
+def build_launcher(output, staging, quicklook, objects, jobs):
     """Compile the existing runtime and setup views as a library for the SwiftUI launcher."""
     backend = staging / "backend"
     backend.mkdir()
     sources = sorted(source for source in (HERE / "Sources").glob("*.swift") if source.name != "main.swift")
-    sp.run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-swift-version", "5",
+    sp.run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-j", str(jobs), "-swift-version", "5",
             "-target", "arm64-apple-macos14.0", "-module-name", "SWPortBackend",
             "-emit-module-path", backend / "SWPortBackend.swiftmodule", "-emit-library", "-static",
             *sources, *objects, "-Xcc", f"-I{quicklook}",
@@ -174,7 +174,7 @@ def build_launcher(output, staging, quicklook, objects):
     env = os.environ | {"PORT_RUST_LIBRARY_DIR": str(rust / "release"), "PORT_BACKEND_DIR": str(backend),
                         "PORT_QUICKLOOK_HEADERS": str(quicklook)}
     build = ["swift", "build", "--package-path", launcher / "app", "--scratch-path", staging / "swift",
-             "--arch", "arm64", "--jobs", "4", "-c", "release"]
+             "--arch", "arm64", "--jobs", str(jobs), "-c", "release"]
     sp.run(build, env=env, check=True)
     bin_path = Path(sp.check_output([*build, "--show-bin-path"], env=env, text=True).strip())
     shutil.copy2(bin_path / "PortLauncher", output)
@@ -202,6 +202,7 @@ def main():
     parser.add_argument("--python-archive", type=Path, help="Cached copy of the exact pinned CPython archive")
     parser.add_argument("--without-bundled-python", action="store_true", help="For local developer builds using system Python")
     parser.add_argument("--developer-id", action="store_true", help="Use hardened runtime and a secure timestamp")
+    parser.add_argument("--jobs", type=int, default=4, help="Swift compiler jobs (Cargo: CARGO_BUILD_JOBS)")
     parser.add_argument("--test-build", action="store_true",
                         help='"SOLIDWORKS 2025 Test": installs beside the launcher, with its own settings and no updates')
     args = parser.parse_args()
@@ -235,7 +236,7 @@ def main():
             sp.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=14.0", "-fobjc-arc", "-O2",
                     "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *drawing, "-c", quicklook / f"{name}.m",
                     "-o", objects[-1]], check=True)
-        build_launcher(contents / "MacOS/SOLIDWORKS", Path(temp), quicklook, objects)
+        build_launcher(contents / "MacOS/SOLIDWORKS", Path(temp), quicklook, objects, args.jobs)
         sp.run(["bash", REPO / "tools/solidworks-macos/build-icon.sh", resources / "SOLIDWORKS.icns"], check=True)
 
         plugins = Path(temp) / "plugins"
