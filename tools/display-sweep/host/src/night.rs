@@ -111,6 +111,9 @@ struct LauncherConfig {
 }
 
 pub struct Options {
+    /// On an installation the user works in: SOLIDWORKS is started at most once, never restarted,
+    /// nothing of Wine is stopped, and the walk ends at the first crash, hang or licence window.
+    pub careful: bool,
     pub config: PathBuf,
     pub out: PathBuf,
     pub guest: PathBuf,
@@ -152,6 +155,12 @@ fn now() -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "run".into())
+}
+
+pub fn prefix_of(config: &Path) -> Result<PathBuf, String> {
+    let text = fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
+    let config: LauncherConfig = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", config.display()))?;
+    Ok(config.prefix)
 }
 
 /// C:\a\b → <prefix>/drive_c/a/b, other letters through dosdevices.
@@ -811,6 +820,10 @@ fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event], 
             cached.extend(known.trouble.iter().filter(|k| !done.done.contains(*k)).map(|k| (k, "trouble")));
         }
     }
+    // In the careful mode one hang or crash ends the walk, so the known ones are left out.
+    if !options.all_commands && guest_args.iter().any(|a| a == "--careful") {
+        cached.extend(known.trouble.iter().filter(|k| !done.done.contains(*k)).map(|k| (k, "trouble")));
+    }
     let mut skip: String = done.done.iter().filter(|k| !again.contains(*k)).map(|(c, n)| format!("{c}\t{n}\n")).collect();
     skip.extend(cached.iter().filter(|(k, _)| !again.contains(*k)).map(|((c, n), _)| format!("{c}\t{n}\n")));
     Plan {
@@ -823,7 +836,7 @@ fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event], 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest_args: &[std::ffi::OsString], screens: &mut Screens, deadline: Instant, executable: &mut Option<String>, meter: &mut Meter, shots: &mut Option<crate::shots::Shots>) -> Result<Ended, String> {
+fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest_args: &[std::ffi::OsString], screens: &mut Screens, deadline: &Instant, executable: &mut Option<String>, meter: &mut Meter, shots: &mut Option<crate::shots::Shots>) -> Result<Ended, String> {
     let stamp = now();
     let windows_dir = format!("C:\\DisplaySweep\\{stamp}");
     let guest_dir = unix_path(env.prefix, &windows_dir).ok_or("bad prefix path")?;
@@ -882,6 +895,8 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
         .stderr(Stdio::from(stderr))
         .spawn()
         .map_err(|e| format!("{}: {e}", env.wine.display()))?;
+    let careful = guest_args.iter().any(|a| a == "--careful");
+    let mut left_running = false;
     let mut stdin = child.stdin.take().unwrap();
     let stdout = BufReader::new(child.stdout.take().unwrap());
     let (tx, rx) = mpsc::channel();
@@ -895,11 +910,25 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
     });
     let mut events = fs::OpenOptions::new().create(true).append(true).open(env.dir.join("events.jsonl")).map_err(|e| e.to_string())?;
     let silence = Duration::from_secs(options.hang_seconds.max(30));
+    // Time the walk stands paused does not count against --max-hours.
+    let marker = crate::control::root(env.prefix).join(crate::control::PAUSED);
+    let mut deadline = *deadline;
+    let mut ticked = Instant::now();
+    let mut standing = false;
     let mut heard = Instant::now();
     let mut commands_seen = 0u32;
     let mut license_checked = Instant::now() - Duration::from_secs(2);
     let mut current = ("view".to_string(), "setup".to_string());
     let ended = loop {
+        let paused = marker.exists();
+        if paused != standing {
+            standing = paused;
+            meter.note(if paused { "Пауза" } else { "Прогон продолжается" });
+        }
+        if paused {
+            deadline += ticked.elapsed();
+        }
+        ticked = Instant::now();
         if Instant::now() >= deadline {
             break Ended::OutOfTime;
         }
@@ -970,6 +999,7 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
     drop(stdin);
     let patience = match ended {
         Ended::OutOfTime | Ended::Full => 180,
+        Ended::Silent if careful => 120,
         Ended::Silent => 20,
         Ended::License | Ended::Exited(_) => 0,
     };
@@ -990,12 +1020,22 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
             Ended::Exited(code)
         }
         other => {
-            let _ = child.kill();
-            let _ = child.wait();
+            // In the careful mode the walker is not ended by force while it may still be putting
+            // things back: it stops by itself once SOLIDWORKS answers. With the activation wizard
+            // open it must do nothing more, so then it is ended.
+            if careful && !matches!(other, Ended::License) && matches!(child.try_wait(), Ok(None)) {
+                meter.note("sw-sweep.exe ещё ждёт ответа SOLIDWORKS; принудительно не завершаю, он остановится сам");
+                left_running = true;
+            } else {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             other
         }
     };
-    let _ = fs::remove_dir_all(&guest_dir);
+    if !left_running {
+        let _ = fs::remove_dir_all(&guest_dir);
+    }
     Ok(ended)
 }
 
@@ -1037,6 +1077,12 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             .unwrap_or_default(),
         _ => options.guest_args.clone(),
     };
+    // A continued careful run stays careful.
+    let careful = options.careful || guest_args.iter().any(|a| a == "--careful");
+    let mut guest_args = guest_args;
+    if careful && !guest_args.iter().any(|a| a == "--careful") {
+        guest_args.push("--careful".into());
+    }
     let saved = Saved { guest_args: guest_args.iter().map(|a| a.to_string_lossy().into_owned()).collect() };
     let _ = fs::write(&saved_path, serde_json::to_string_pretty(&saved).unwrap());
 
@@ -1050,9 +1096,39 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             .into_iter()
             .find(|p| p.join("Contents/MacOS").is_dir())
     });
-    let restarter = Restarter { app, command: options.restart_command.clone(), wine_server: server.clone(), prefix: config.prefix.clone() };
+    let mut restarter = Restarter { app, command: options.restart_command.clone(), wine_server: server.clone(), prefix: config.prefix.clone() };
     let mut notes: Vec<String> = Vec::new();
-    if !sldworks_running() && restarter.able() && options.max_restarts > 0 {
+    let root = crate::control::root(&config.prefix);
+    crate::control::clear(&root);
+    if let Ok(program) = std::env::current_exe() {
+        crate::control::write_buttons(&dir, &program, &options.config);
+    }
+    println!("Пауза, продолжение и остановка: файлы «Пауза», «Продолжить», «Стоп» в {}", dir.display());
+    if careful {
+        // Sleep would stop the walk in the middle of a command.
+        let _ = Command::new("/usr/bin/caffeinate").args(["-dims", "-w", &std::process::id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        if license_window() {
+            return Err(LICENSE_NOTE.into());
+        }
+        if !sldworks_running() {
+            // Started once, the way the user starts it; a running launcher is not closed for that.
+            if let Some(app) = &restarter.app {
+                let inside = format!("{}/Contents/MacOS/", app.display());
+                if processes().iter().any(|(_, c)| c.starts_with(&inside)) {
+                    return Err("лаунчер открыт, а SOLIDWORKS нет: запустите SOLIDWORKS из лаунчера или закройте лаунчер и повторите".into());
+                }
+            }
+            println!("SOLIDWORKS не запущен, запускаю: {}", restarter.describe());
+            let _ = std::io::stdout().flush();
+            restarter.start()?;
+            if !wait_for_solidworks(&mut screens, deadline) {
+                return Err(if license_window() { LICENSE_NOTE.into() } else { "SOLIDWORKS не показал главное окно за 10 минут".into() });
+            }
+        }
+        // Nothing is restarted or stopped from here on.
+        restarter.app = None;
+        restarter.command = None;
+    } else if !sldworks_running() && restarter.able() && options.max_restarts > 0 {
         println!("SOLIDWORKS не запущен, запускаю: {}", restarter.describe());
         let _ = std::io::stdout().flush();
         restarter.start()?;
@@ -1099,8 +1175,16 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         let history_len = read_events(&dir).len();
         let records_before = read_events(&dir).iter().filter(|e| matches!(e, Event::Command(_))).count();
         let before = protocol::progress(&read_events(&dir));
-        let ended = segment(&env, &options, &past, &guest_args, &mut screens, deadline, &mut executable, &mut meter, &mut shots)?;
+        let ended = segment(&env, &options, &past, &guest_args, &mut screens, &deadline, &mut executable, &mut meter, &mut shots)?;
         let mut after = protocol::progress(&read_events(&dir));
+        if after.stopped {
+            let why = read_events(&dir).iter().rev().find_map(|e| match e {
+                Event::Problem { kind, detail, .. } if kind == "STOPPED" => Some(detail.clone()),
+                _ => None,
+            });
+            notes.push(why.unwrap_or_else(|| "обход остановлен".into()));
+            break;
+        }
         if after.finished {
             if let Ended::Exited(Some(code)) = ended {
                 if code != 0 && code != 1 {
@@ -1131,7 +1215,8 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 let alive = sldworks_running();
                 let (kind, severity) = if alive { ("GUEST_STALLED", "medium") } else { ("CRASH", "critical") };
                 let why = if alive {
-                    format!("обходчик не получал ответа {seconds} с; SOLIDWORKS запущен, завис ли он сам, не проверено; перезапущен")
+                    let after = if careful { "ничего не перезапускалось и не закрывалось" } else { "перезапущен" };
+                    format!("обходчик не получал ответа {seconds} с; SOLIDWORKS запущен, завис ли он сам, не проверено; {after}")
                 } else {
                     format!("обходчик молчал {seconds} с, процесса SOLIDWORKS больше нет")
                 };
@@ -1218,6 +1303,10 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         stalled = if records > records_before { 0 } else { stalled + 1 };
         if stalled >= 3 {
             notes.push(format!("три перезапуска подряд обход не продвинулся ни на одну команду ({} {}); дальше не перезапускаю", last.0, last.1));
+            break;
+        }
+        if careful {
+            notes.push(format!("{} на «{}»: осторожный режим остановил обход, ничего не перезапуская", last.0, last.1));
             break;
         }
         if options.max_restarts == 0 {
@@ -1377,6 +1466,7 @@ mod tests {
 
     fn options(budget: Option<f64>, all: bool) -> Options {
         Options {
+            careful: false,
             config: PathBuf::new(),
             out: PathBuf::new(),
             guest: PathBuf::new(),

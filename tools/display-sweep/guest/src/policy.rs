@@ -21,6 +21,13 @@ pub const DENY: &[&str] = &[
     "holetable", "weldtable", "drawingview", "titleblock", "title_block", "drawsheet",
 ];
 
+/// More names left out by the careful mode, on an installation the user works in: program settings
+/// and their libraries, licence and subscription, and commands that make documents of their own.
+pub const CAREFUL_DENY: &[&str] = &[
+    "option", "setting", "units", "keyboard", "shortcut", "instant", "snap", "autorelation", "toolbox", "library", "spell",
+    "template", "default", "language", "performance", "benchmark", "subscri", "serial", "transfer", "register", "make",
+];
+
 /// Whole names (after swCommands_) of toolbars and CommandManager tabs. They are not commands:
 /// run as one, they show or hide a toolbar or hold a flyout open, and on 19.12–20.12 ten of them in
 /// a row (Features … Surfaces) did not return and cost a restart each. Matched exactly, not as parts.
@@ -89,13 +96,24 @@ pub fn selections(name: &str) -> [&'static str; 2] {
 /// Forbidden by name (the list above or --deny), whatever --only says; --allow lifts it.
 pub fn forbidden(name: &str, options: &Options) -> bool {
     let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    if left_to_the_user(&short, options) {
+        return true;
+    }
     if options.allow.iter().any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(&short)) {
         return false;
     }
     toolbar(name) || DENY.iter().any(|d| short.contains(d)) || options.deny.iter().any(|d| short.contains(&d.to_ascii_lowercase()))
 }
 
+/// The careful mode's own list, which nothing lifts.
+fn left_to_the_user(short: &str, options: &Options) -> bool {
+    options.careful && CAREFUL_DENY.iter().any(|d| short.contains(d))
+}
+
 pub struct Options {
+    /// On an installation the user works in: CAREFUL_DENY, stop at the first hang or stuck
+    /// dialog, and wait while a document that is not the walk's own is open.
+    pub careful: bool,
     pub contexts: Vec<String>,
     pub limit: usize,
     pub only: Vec<String>,
@@ -156,6 +174,9 @@ pub fn parse_skip(text: &str) -> std::collections::BTreeSet<(String, String)> {
 
 pub fn allowed(name: &str, options: &Options) -> bool {
     let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    if left_to_the_user(&short, options) {
+        return false;
+    }
     if options.allow.iter().any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(&short)) {
         return true;
     }
@@ -175,7 +196,7 @@ mod tests {
     use super::*;
 
     fn options() -> Options {
-        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true, order: Default::default(), late_ms: 1500, stress: false, deep: false }
+        Options { careful: false, contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true, order: Default::default(), late_ms: 1500, stress: false, deep: false }
     }
 
     #[test]
@@ -198,6 +219,19 @@ mod tests {
         assert!(allowed("swCommands_Fillet", &o) && !allowed("swCommands_InsertSurfaceFillet", &o));
         o.allow = vec!["swCommands_Print".into()];
         assert!(allowed("swCommands_Print", &o));
+    }
+
+    #[test]
+    fn the_careful_mode_leaves_settings_and_new_documents_alone() {
+        let mut o = options();
+        o.careful = true;
+        o.allow = vec!["swCommands_Options".into()];
+        for name in ["swCommands_Options", "swCommands_Instant3D", "swCommands_Units", "swCommands_MakeDrawingFromPart", "swCommands_QuickSnaps", "swCommands_ToolboxSettings", "swCommands_Print"] {
+            assert!(!allowed(name, &o) && forbidden(name, &o), "{name}");
+        }
+        for name in ["swCommands_Fillet", "swCommands_Mass_Properties", "swCommands_Measure", "swCommands_InsertSurfaceFillet"] {
+            assert!(allowed(name, &o), "{name}");
+        }
     }
 
     #[test]
