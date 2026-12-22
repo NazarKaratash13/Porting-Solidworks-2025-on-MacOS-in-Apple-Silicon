@@ -28,7 +28,10 @@ struct DocumentPreview: View {
                 }
             }
         }
-        .task(id: "\(DocumentStore.key(entry))|\(model.documents.generation)") { await model.documents.load(entry) }
+        .task(id: "\(DocumentStore.key(entry))|\(model.documents.generation)") {
+            let fonts = model.program(for: entry)?.prefix.map { URL(fileURLWithPath: $0).appendingPathComponent("drive_c/windows/Fonts") }
+            await model.documents.load(entry, fonts: fonts)
+        }
         #else
         picture
         #endif

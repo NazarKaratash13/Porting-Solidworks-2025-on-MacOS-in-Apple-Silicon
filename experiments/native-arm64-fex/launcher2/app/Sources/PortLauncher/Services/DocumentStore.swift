@@ -19,10 +19,11 @@ private actor DocumentReader {
     /// More triangles than this are too much for a look at a file (the same limit as in Quick Look).
     private static let limit: UInt = 6_000_000
 
-    func load(_ url: URL, drawing: Bool) -> LoadedDocument? {
+    func load(_ url: URL, drawing: Bool, fonts: URL?) -> LoadedDocument? {
         guard !Task.isCancelled else { return nil }
         return autoreleasepool {
             if drawing {
+                if let fonts { SWDrawingAddFonts(fonts) }
                 guard let data = SWDrawingPDF(url, 0), let sheets = PDFDocument(data: data), sheets.pageCount > 0 else { return nil }
                 return .drawing(sheets)
             }
@@ -32,8 +33,8 @@ private actor DocumentReader {
     }
 }
 
-/// The model or the sheets of the selected document. It keeps one document, the last one, which the inspector and the
-/// large preview take turns to show; the memory of the one before is freed with it.
+/// The model or the sheets of the selected document. It keeps one document, the last one, which the
+/// inspector and the large preview take turns to show; the memory of the one before is freed with it.
 @MainActor
 @Observable
 final class DocumentStore {
@@ -72,7 +73,8 @@ final class DocumentStore {
     private static let shown: Set<String> = ["part", "assembly", "drawing"]
 
     /// Reads a document unless it is the one in memory. Cancelled when the selection moves on.
-    func load(_ entry: RecentEntry) async {
+    /// `fonts`: the Windows fonts of the program, for the text of a drawing.
+    func load(_ entry: RecentEntry, fonts: URL?) async {
         let key = Self.key(entry)
         guard loadedKey != key else { return }
         loaded = nil
@@ -80,7 +82,7 @@ final class DocumentStore {
         guard entry.exists, Self.shown.contains(entry.kind) else { return }
         do { try await Task.sleep(for: Self.settle) } catch { return }
         loadingKey = key
-        let result = await reader.load(entry.url, drawing: entry.kind == "drawing")
+        let result = await reader.load(entry.url, drawing: entry.kind == "drawing", fonts: fonts)
         if loadingKey == key { loadingKey = nil }
         guard !Task.isCancelled else { return }
         // Also without a result: nil is the answer for a document that stores nothing to draw.

@@ -19,9 +19,16 @@ NSData *SWDrawingPDF(NSURL *url, NSUInteger sheets)
     return [[NSData alloc] initWithBytesNoCopy:bytes length:length
                                    deallocator:^(void *data, NSUInteger size) { sw_drawing_free(data, size); }];
 }
+
+void SWDrawingAddFonts(NSURL *folder)
+{
+    if (folder.isFileURL) sw_drawing_add_fonts(folder.fileSystemRepresentation);
+}
 #else
 NSData *SWDrawingPDF(NSURL *url, NSUInteger sheets)
 {
     return nil;
 }
+
+void SWDrawingAddFonts(NSURL *folder) {}
 #endif

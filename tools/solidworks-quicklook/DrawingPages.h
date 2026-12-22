@@ -8,4 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
  * the stored picture then. Nothing is written to disk. */
 NSData *_Nullable SWDrawingPDF(NSURL *url, NSUInteger sheets);
 
+/* A folder with fonts for the text, besides those of macOS: the Windows fonts of the SOLIDWORKS prefix. */
+void SWDrawingAddFonts(NSURL *folder);
+
 NS_ASSUME_NONNULL_END
