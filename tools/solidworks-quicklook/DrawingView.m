@@ -27,6 +27,7 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
 {
     BOOL _zoomed;
     CGFloat _fitted; /* the scale that shows a whole sheet; 0 until it is known */
+    NSSize _shown;   /* the size of the view that the sheet was placed in */
     id _wheel;
     NSTextField *_note;
 }
@@ -107,6 +108,7 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
 - (void)setDocument:(PDFDocument *)document
 {
     _fitted = 0;
+    _shown = NSZeroSize;
     [super setDocument:document];
     _zoomed = NO;
     self.needsLayout = YES;
@@ -115,7 +117,11 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
 - (void)layout
 {
     [super layout];
-    if (!_zoomed) [self fit];
+    if (_zoomed) return;
+    BOOL place = !NSEqualSizes(_shown, self.bounds.size); /* otherwise the user may have scrolled */
+    PDFPage *page = self.currentPage;
+    [self fit];
+    if (place) [self showWhole:page];
 }
 
 /* A whole sheet, not only its width (which autoScales gives). */
@@ -135,6 +141,22 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
     _zoomed = NO;
 }
 
+/* The scale alone leaves the scroll position as it was, with the sheet cut by the edge of the view. */
+- (void)showWhole:(PDFPage *)page
+{
+    page = page ?: [self.document pageAtIndex:0];
+    NSView *sheets = self.documentView;
+    NSClipView *clip = sheets.enclosingScrollView.contentView;
+    if (!page || !clip) return;
+    _shown = self.bounds.size;
+    [self layoutDocumentView];
+    NSRect sheet = [sheets convertRect:[self convertRect:[page boundsForBox:self.displayBox] fromPage:page] fromView:self];
+    NSRect seen = clip.bounds;
+    seen.origin = NSMakePoint(NSMidX(sheet) - seen.size.width / 2, NSMidY(sheet) - seen.size.height / 2);
+    [clip scrollToPoint:[clip constrainBoundsRect:seen].origin];
+    [sheets.enclosingScrollView reflectScrolledClipView:clip];
+}
+
 - (void)mouseDown:(NSEvent *)event
 {
     if (event.clickCount != 2)
@@ -142,6 +164,8 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
         [super mouseDown:event];
         return;
     }
+    PDFPage *page = self.currentPage;
     [self fit];
+    [self showWhole:page];
 }
 @end

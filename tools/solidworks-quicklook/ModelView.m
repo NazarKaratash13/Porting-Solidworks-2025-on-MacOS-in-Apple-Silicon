@@ -129,6 +129,7 @@ static NSArray<NSString *> *viewNames(NSArray<NSString *> *languages)
     [self addSubview:_scene];
     NSClickGestureRecognizer *twice = [[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(showAgain:)];
     twice.numberOfClicksRequired = 2;
+    twice.delaysPrimaryMouseButtonEvents = NO; /* a press stops the turning at once */
     [_scene addGestureRecognizer:twice];
 
     _views = [NSSegmentedControl segmentedControlWithImages:@[cubeIcon(SWViewIsometric), cubeIcon(SWViewFront),
