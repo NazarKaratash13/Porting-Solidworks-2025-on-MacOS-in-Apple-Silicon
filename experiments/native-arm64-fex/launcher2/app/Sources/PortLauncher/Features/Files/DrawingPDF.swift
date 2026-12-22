@@ -25,8 +25,8 @@ extension AppModel {
         if programList.programs.isEmpty { reloadPrograms() }
         let fonts = drawingFonts
         var saved: [String] = []
-        var message = ""
-        var incomplete = false
+        var notice = ""
+        var problems: [String] = []
         for drawing in drawings {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try CoreAPI.saveDrawingPDF(drawing, to: output, fonts: fonts) }
@@ -35,20 +35,31 @@ extension AppModel {
             case .success(let pdf):
                 saved.append(pdf.path)
                 let name = URL(fileURLWithPath: pdf.path).lastPathComponent
-                // Of several drawings the notice names the one that needs a look.
                 if pdf.skipped > 0 {
-                    incomplete = true
-                    message = t("drawing.saved_incomplete", ["name": name])
-                } else if !incomplete {
-                    message = t("drawing.saved", ["name": name])
+                    problems.append(t("drawing.saved_incomplete", ["name": name]))
+                } else {
+                    notice = t("drawing.saved", ["name": name])
                 }
             case .failure(let error):
-                incomplete = true
-                message = drawing.lastPathComponent + ": " + t.error(error)
+                problems.append(drawing.lastPathComponent + ": " + t.error(error))
             }
         }
+        // A notice in the window would stay behind Finder, which comes to the front with the results.
+        if !problems.isEmpty { warn(about: problems) }
         if !saved.isEmpty { SystemServices.reveal(saved) }
-        if !message.isEmpty { show(notice: message) }
+        if problems.isEmpty, !notice.isEmpty { show(notice: notice) }
+    }
+
+    /// Waits for the person: an incomplete drawing must not go unnoticed.
+    private func warn(about problems: [String]) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = problems[0]
+        // Of many drawings only the first ones, so that the alert fits the screen.
+        alert.informativeText = problems.dropFirst().prefix(10).joined(separator: "\n\n")
+            + (problems.count > 11 ? "\n\n… +\(problems.count - 11)" : "")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.runModal()
     }
 }
 
