@@ -1,8 +1,9 @@
+#import "DrawingPages.h"
 #import "ModelScene.h"
 #import "StoredPreview.h"
 
 /* More triangles than this take too long, or too much memory, for a look at a file. */
-static const NSUInteger maxTriangles = 6000000;
+static const NSUInteger maxTriangles = 8000000;
 
 /* nil if the stored picture shows more than what is left of the model. */
 static SWStoredModel *modelOf(NSURL *url)
@@ -22,13 +23,16 @@ static NSError *missingImage(void)
 
 /* Fills the whole context: Quick Look hands a bitmap of contextSize x scale pixels, and whether its
  * transform already includes the scale differs, so go from the bitmap's pixels to user space. */
-static void drawFilling(CGContextRef context, CGImageRef image)
+static CGRect wholeContext(CGContextRef context)
 {
     CGRect pixels = CGRectMake(0, 0, CGBitmapContextGetWidth(context), CGBitmapContextGetHeight(context));
-    CGRect target = pixels.size.width > 0 ? CGContextConvertRectToUserSpace(context, pixels)
-                                           : CGContextGetClipBoundingBox(context);
+    return pixels.size.width > 0 ? CGContextConvertRectToUserSpace(context, pixels) : CGContextGetClipBoundingBox(context);
+}
+
+static void drawFilling(CGContextRef context, CGImageRef image)
+{
     CGContextSetInterpolationQuality(context, kCGInterpolationHigh);
-    CGContextDrawImage(context, target, image);
+    CGContextDrawImage(context, wholeContext(context), image);
 }
 
 @interface SWThumbnailProvider : QLThumbnailProvider
@@ -38,7 +42,31 @@ static void drawFilling(CGContextRef context, CGImageRef image)
 - (void)provideThumbnailForFileRequest:(QLFileThumbnailRequest *)request
                       completionHandler:(void (^)(QLThumbnailReply *, NSError *))completion
 {
-    /* The model itself, sharp at any size; the stored picture for drawings and files without a mesh. */
+    /* The first sheet of a drawing on white paper, sharp at any size. */
+    NSData *sheet = SWDrawingPDF(request.fileURL, 1, NULL);
+    CGDataProviderRef provider = sheet ? CGDataProviderCreateWithCFData((__bridge CFDataRef)sheet) : NULL;
+    id pages = provider ? CFBridgingRelease(CGPDFDocumentCreateWithProvider(provider)) : nil;
+    CGDataProviderRelease(provider);
+    CGPDFPageRef page = pages ? CGPDFDocumentGetPage((__bridge CGPDFDocumentRef)pages, 1) : NULL;
+    CGRect paper = page ? CGPDFPageGetBoxRect(page, kCGPDFMediaBox) : CGRectZero;
+    if (paper.size.width > 0 && paper.size.height > 0)
+    {
+        CGFloat fit = MIN(request.maximumSize.width / paper.size.width, request.maximumSize.height / paper.size.height);
+        CGSize size = CGSizeMake(MAX(1, floor(paper.size.width * fit)), MAX(1, floor(paper.size.height * fit)));
+        completion([QLThumbnailReply replyWithContextSize:size drawingBlock:^BOOL(CGContextRef context) {
+            CGRect whole = wholeContext(context);
+            CGContextSetGrayFillColor(context, 1, 1);
+            CGContextFillRect(context, whole);
+            CGContextTranslateCTM(context, whole.origin.x, whole.origin.y);
+            CGContextScaleCTM(context, whole.size.width / paper.size.width, whole.size.height / paper.size.height);
+            CGContextTranslateCTM(context, -paper.origin.x, -paper.origin.y);
+            CGContextDrawPDFPage(context, CGPDFDocumentGetPage((__bridge CGPDFDocumentRef)pages, 1));
+            return YES;
+        }], nil);
+        return;
+    }
+
+    /* The model itself, sharp at any size; the stored picture for files without a mesh. */
     SWStoredModel *model = modelOf(request.fileURL);
     if (model)
     {
@@ -78,6 +106,7 @@ static void drawFilling(CGContextRef context, CGImageRef image)
 @end
 
 #else
+#import "DrawingView.h"
 #import "ModelView.h"
 #import <QuickLookUI/QuickLookUI.h>
 
@@ -93,19 +122,33 @@ static void drawFilling(CGContextRef context, CGImageRef image)
 - (void)preparePreviewOfFileAtURL:(NSURL *)url completionHandler:(void (^)(NSError *))completion
 {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        SWStoredModel *model = modelOf(url);
-        id image = model ? nil : CFBridgingRelease(SWCopyStoredPreview(url));
+        BOOL incomplete = NO;
+        NSData *data = SWDrawingPDF(url, 0, &incomplete);
+        PDFDocument *drawing = data ? [[PDFDocument alloc] initWithData:data] : nil;
+        if (!drawing.pageCount) drawing = nil;
+        SWStoredModel *model = drawing ? nil : modelOf(url);
+        SCNScene *scene = model ? SWSceneWithModel(model, YES) : nil;
+        id image = model || drawing ? nil : CFBridgingRelease(SWCopyStoredPreview(url));
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!model && !image)
+            if (!drawing && !model && !image)
             {
                 completion(missingImage());
                 return;
             }
             NSView *view;
-            if (model)
+            if (drawing)
+            {
+                SWDrawingView *shown = [[SWDrawingView alloc] initWithFrame:self.view.bounds];
+                shown.document = drawing;
+                shown.incomplete = incomplete;
+                NSSize paper = [[drawing pageAtIndex:0] boundsForBox:kPDFDisplayBoxMediaBox].size;
+                self.preferredContentSize = NSMakeSize(1000, round(1000 * paper.height / MAX(paper.width, 1)));
+                view = shown;
+            }
+            else if (model)
             {
                 SWModelView *shown = [[SWModelView alloc] initWithFrame:self.view.bounds];
-                shown.model = model;
+                [shown showModel:model scene:scene];
                 view = shown;
             }
             else

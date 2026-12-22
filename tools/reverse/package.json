@@ -1,0 +1,8 @@
+{
+  "name": "solidworks-port-reverse",
+  "private": true,
+  "description": "Pinned REA (github.com/morluto/rea) for static analysis of Windows modules",
+  "dependencies": {
+    "rea-agents": "7.2.0"
+  }
+}

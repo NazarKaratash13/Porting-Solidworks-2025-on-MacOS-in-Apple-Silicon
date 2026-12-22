@@ -118,6 +118,16 @@ public enum CoreAPI {
 
     public static func previousVersions() -> [String] { (try? Core.call("updates.previous")) ?? [] }
 
+    // MARK: Drawings
+
+    /// *slow*: saves every sheet of a drawing as a page of one PDF, without SOLIDWORKS. Without `output` the file
+    /// goes beside the drawing under a free name. `fonts`: folders with the fonts of the program.
+    public static func saveDrawingPDF(_ drawing: URL, to output: URL?, fonts: [URL]) throws -> SavedDrawing {
+        var args: [String: Any] = ["input": drawing.path, "fonts": fonts.map(\.path)]
+        if let output { args["output"] = output.path }
+        return try Core.call("drawing.save_pdf", dictionary: args)
+    }
+
     // MARK: Files
 
     /// *slow*: looks through the folder.

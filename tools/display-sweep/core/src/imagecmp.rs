@@ -237,7 +237,9 @@ pub fn compare(reference: &RgbImage, screen: &RgbImage, options: &Options) -> Co
         Verdict::Inconclusive
     } else if screen_ink * 20 < reference_ink {
         Verdict::Blank
-    } else if missing_tiles.len() >= 2 || recall < 0.80 {
+    // Two small patches with nearly every line present were a shadow's edge and empty space
+        // (22.12, 98-99 % of the lines found).
+    } else if recall < 0.80 || missing_tiles.len() >= 4 || (missing_tiles.len() >= 2 && recall < 0.975) {
         Verdict::Missing
     } else if extra_tiles.len() >= 3 || precision < 0.60 {
         Verdict::Extra

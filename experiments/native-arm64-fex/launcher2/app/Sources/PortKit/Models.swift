@@ -348,3 +348,11 @@ public struct LanguageInfo: Codable, Sendable, Hashable, Identifiable {
     public let dir: String
     public let completeness: Double
 }
+
+/// A drawing saved as PDF without SOLIDWORKS.
+public struct SavedDrawing: Codable, Sendable {
+    public let path: String
+    public let sheets: Int
+    /// Things of the drawing that are missing from the PDF.
+    public let skipped: Int
+}
