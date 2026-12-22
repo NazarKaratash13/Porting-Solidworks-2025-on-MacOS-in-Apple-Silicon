@@ -1,0 +1,27 @@
+#import "DrawingPages.h"
+
+#if SW_DRAWING
+#include "sw_drawing.h"
+
+NSData *SWDrawingPDF(NSURL *url, NSUInteger sheets)
+{
+    static NSArray<NSString *> *drawings;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ drawings = @[@"slddrw", @"drwdot"]; });
+    if (!url.isFileURL || ![drawings containsObject:url.pathExtension.lowercaseString]) return nil;
+    uint8_t *bytes = NULL;
+    size_t length = 0;
+    uint32_t skipped = 0;
+    if (sw_drawing_pdf(url.fileSystemRepresentation, (uint32_t)MIN(sheets, UINT32_MAX), &bytes, &length, &skipped) || !bytes)
+        return nil;
+    if (skipped) NSLog(@"%u objects of the drawing were not drawn", skipped);
+    /* The crate's memory is freed with the data. */
+    return [[NSData alloc] initWithBytesNoCopy:bytes length:length
+                                   deallocator:^(void *data, NSUInteger size) { sw_drawing_free(data, size); }];
+}
+#else
+NSData *SWDrawingPDF(NSURL *url, NSUInteger sheets)
+{
+    return nil;
+}
+#endif

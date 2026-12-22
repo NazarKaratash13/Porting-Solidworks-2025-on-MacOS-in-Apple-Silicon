@@ -2,48 +2,53 @@
 import AppKit
 import Observation
 import PortKit
+import PDFKit
 import SceneKit
 import SWQuickLook
 
-/// A model read from a document with the scene that shows it. The mesh never changes once it is read, and
-/// the scene is built before a view gets it, so both may be handed from the reader to the main actor.
-struct LoadedModel: @unchecked Sendable {
-    let model: SWStoredModel
-    let scene: SCNScene
+/// What a document shows: a model with its scene, or the sheets of a drawing. It is complete before a view
+/// gets it and only one view has it at a time, so the reader may hand it to the main actor.
+enum LoadedDocument: @unchecked Sendable {
+    case model(SWStoredModel, SCNScene)
+    case drawing(PDFDocument)
 }
 
 /// Reads documents one at a time and off the main thread: a large assembly takes seconds and a few hundred
 /// megabytes, and going through the list quickly must not start several of them.
-private actor ModelReader {
+private actor DocumentReader {
     /// More triangles than this are too much for a look at a file (the same limit as in Quick Look).
     private static let limit: UInt = 6_000_000
 
-    func load(_ url: URL) -> LoadedModel? {
+    func load(_ url: URL, drawing: Bool) -> LoadedDocument? {
         guard !Task.isCancelled else { return nil }
         return autoreleasepool {
+            if drawing {
+                guard let data = SWDrawingPDF(url, 0), let sheets = PDFDocument(data: data), sheets.pageCount > 0 else { return nil }
+                return .drawing(sheets)
+            }
             guard let model = SWStoredModel(url: url, triangleLimit: Self.limit), model.complete, !Task.isCancelled else { return nil }
-            return LoadedModel(model: model, scene: SWSceneWithModel(model, true))
+            return .model(model, SWSceneWithModel(model, true))
         }
     }
 }
 
-/// The 3D model of the selected document. It keeps one model, the last one, which the inspector and the
+/// The model or the sheets of the selected document. It keeps one document, the last one, which the inspector and the
 /// large preview take turns to show; the memory of the one before is freed with it.
 @MainActor
 @Observable
-final class ModelStore {
+final class DocumentStore {
     /// Time to pass a document by with the arrow keys without reading it.
     private static let settle: Duration = .milliseconds(120)
-    /// How long the model stays in memory after the user went to another app (SOLIDWORKS needs the memory).
+    /// How long the document stays in memory after the user went to another app (SOLIDWORKS needs the memory).
     private static let keepInBackground: Duration = .seconds(30)
 
-    @ObservationIgnored private let reader = ModelReader()
+    @ObservationIgnored private let reader = DocumentReader()
     @ObservationIgnored private var release: Task<Void, Never>?
-    private(set) var loaded: LoadedModel?
+    private(set) var loaded: LoadedDocument?
     private(set) var loadedKey: String?
-    /// The document whose model is being read.
+    /// The document being read.
     private(set) var loadingKey: String?
-    /// Goes up when the views must ask for their model again.
+    /// Goes up when the views must ask for their document again.
     private(set) var generation = 0
 
     static func key(_ entry: RecentEntry) -> String { "\(entry.path)|\(entry.revision ?? "-")" }
@@ -58,25 +63,27 @@ final class ModelStore {
         }
     }
 
-    func model(for entry: RecentEntry) -> LoadedModel? {
+    func document(for entry: RecentEntry) -> LoadedDocument? {
         loadedKey == Self.key(entry) ? loaded : nil
     }
 
     func isLoading(_ entry: RecentEntry) -> Bool { loadingKey == Self.key(entry) }
 
-    /// Reads the model of a document unless it is the one in memory. Cancelled when the selection moves on.
+    private static let shown: Set<String> = ["part", "assembly", "drawing"]
+
+    /// Reads a document unless it is the one in memory. Cancelled when the selection moves on.
     func load(_ entry: RecentEntry) async {
         let key = Self.key(entry)
         guard loadedKey != key else { return }
         loaded = nil
         loadedKey = nil
-        guard entry.exists, entry.kind == "part" || entry.kind == "assembly" else { return }
+        guard entry.exists, Self.shown.contains(entry.kind) else { return }
         do { try await Task.sleep(for: Self.settle) } catch { return }
         loadingKey = key
-        let result = await reader.load(entry.url)
+        let result = await reader.load(entry.url, drawing: entry.kind == "drawing")
         if loadingKey == key { loadingKey = nil }
         guard !Task.isCancelled else { return }
-        // Also without a model: nil is the answer for a document that stores no mesh.
+        // Also without a result: nil is the answer for a document that stores nothing to draw.
         loaded = result
         loadedKey = key
     }

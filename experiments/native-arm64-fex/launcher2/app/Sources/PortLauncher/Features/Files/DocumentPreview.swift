@@ -1,12 +1,13 @@
 import PortKit
 import SwiftUI
 #if PORT_BACKEND
+import PDFKit
 import SceneKit
 import SWQuickLook
 #endif
 
-/// The selected document: a model that turns with the mouse, or its picture. The picture also stands in
-/// while the model is read, and stays for documents without a stored mesh.
+/// The selected document: a model that turns with the mouse, the sheets of a drawing, or its
+/// picture. The picture also stands in while the document is read, and stays when it stores nothing to draw.
 struct DocumentPreview: View {
     @Environment(AppModel.self) private var model
     @Environment(Localizer.self) private var t
@@ -15,19 +16,19 @@ struct DocumentPreview: View {
 
     var body: some View {
         #if PORT_BACKEND
-        let loaded = model.models.model(for: entry)
-        ZStack {
-            if let loaded {
-                ModelCanvas(loaded: loaded, language: t.language)
-                    .accessibilityLabel(entry.name)
-            } else {
-                picture
-                    .overlay(alignment: .bottomTrailing) {
-                        if model.models.isLoading(entry) { ProgressView().controlSize(.small).padding(Space.s) }
-                    }
+        Group {
+            switch model.documents.document(for: entry) {
+            case .model(let mesh, let scene):
+                ModelCanvas(model: mesh, scene: scene, language: t.language).accessibilityLabel(entry.name)
+            case .drawing(let sheets):
+                DrawingCanvas(sheets: sheets).accessibilityLabel(entry.name)
+            case nil:
+                picture.overlay(alignment: .bottomTrailing) {
+                    if model.documents.isLoading(entry) { ProgressView().controlSize(.small).padding(Space.s) }
+                }
             }
         }
-        .task(id: "\(ModelStore.key(entry))|\(model.models.generation)") { await model.models.load(entry) }
+        .task(id: "\(DocumentStore.key(entry))|\(model.documents.generation)") { await model.documents.load(entry) }
         #else
         picture
         #endif
@@ -45,16 +46,30 @@ struct DocumentPreview: View {
 #if PORT_BACKEND
 /// The 3D view of the Quick Look preview: drag to turn, scroll or pinch to zoom, double-click to fit.
 private struct ModelCanvas: NSViewRepresentable {
-    let loaded: LoadedModel
+    let model: SWStoredModel
+    let scene: SCNScene
     let language: String
 
     func makeNSView(context: Context) -> SWModelView { SWModelView(frame: .zero) }
 
     func updateNSView(_ view: SWModelView, context: Context) {
-        if view.model !== loaded.model { view.show(loaded.model, scene: loaded.scene) }
+        if view.model !== model { view.show(model, scene: scene) }
         if view.languages != [language] { view.languages = [language] }
     }
 
     static func dismantleNSView(_ view: SWModelView, coordinator: ()) { view.model = nil }
+}
+
+/// The sheets of a drawing: lines and text stay sharp at every zoom.
+private struct DrawingCanvas: NSViewRepresentable {
+    let sheets: PDFDocument
+
+    func makeNSView(context: Context) -> SWDrawingView { SWDrawingView(frame: .zero) }
+
+    func updateNSView(_ view: SWDrawingView, context: Context) {
+        if view.document !== sheets { view.document = sheets }
+    }
+
+    static func dismantleNSView(_ view: SWDrawingView, coordinator: ()) { view.document = nil }
 }
 #endif

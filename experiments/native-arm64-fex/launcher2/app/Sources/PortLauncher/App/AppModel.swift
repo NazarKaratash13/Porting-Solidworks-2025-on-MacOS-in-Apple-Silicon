@@ -17,7 +17,7 @@ final class AppModel {
     let t: Localizer
     let thumbnails = ThumbnailStore()
     #if PORT_BACKEND
-    let models = ModelStore()
+    let documents = DocumentStore()
     #endif
     let files: FilesModel
     let launches: LaunchController

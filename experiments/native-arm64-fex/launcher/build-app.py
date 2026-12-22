@@ -198,10 +198,15 @@ def main():
         # The 3D view is the one of the Quick Look preview.
         quicklook = REPO / "tools/solidworks-quicklook"
         objects = []
-        for name in ("StoredPreview", "StoredModel", "ModelScene", "ModelView"):
+        drawing = ["-DSW_DRAWING=0"]
+        # port-core contains the sw-drawing crate: a second Rust library in the app would repeat its symbols.
+        crate = FEX / "sw-drawing"
+        if (crate / "Cargo.toml").exists():
+            drawing = ["-DSW_DRAWING=1", "-I", crate / "include"]
+        for name in ("StoredPreview", "StoredModel", "ModelScene", "ModelView", "DrawingPages", "DrawingView"):
             objects.append(Path(temp) / f"{name}.o")
             sp.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=14.0", "-fobjc-arc", "-O2",
-                    "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-c", quicklook / f"{name}.m",
+                    "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *drawing, "-c", quicklook / f"{name}.m",
                     "-o", objects[-1]], check=True)
         build_launcher(contents / "MacOS/SOLIDWORKS", Path(temp), quicklook, objects)
         sp.run(["bash", REPO / "tools/solidworks-macos/build-icon.sh", resources / "SOLIDWORKS.icns"], check=True)
