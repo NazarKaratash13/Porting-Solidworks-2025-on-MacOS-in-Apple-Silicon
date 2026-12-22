@@ -11,6 +11,7 @@
 #   sh experiments/native-arm64-fex/try-line-stipple.sh [launch.py options]   (default: --graphics balanced)
 #   sh experiments/native-arm64-fex/try-line-stipple.sh --capture [options]   (also records GL calls of a few frames)
 #   sh experiments/native-arm64-fex/try-line-stipple.sh --build-only          (builds and tests without launching CAD)
+#   sh experiments/native-arm64-fex/try-line-stipple.sh --prepare [options]   (all but the start: writes start.command)
 #   sh experiments/native-arm64-fex/try-line-stipple.sh --remove              (deletes the copy and the build)
 #
 # Needs Xcode command line tools, cmake (brew install cmake) and network access to GitHub.
@@ -20,7 +21,8 @@ set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
 support="$HOME/Library/Application Support/SOLIDWORKS ARM64"
 # try-smooth-view.sh tries more patches in the same way, under a name of its own: TRY_CORE_PATCHES for the core,
-# TRY_BRIDGE_PATCHES for the Wine side. TRY_PREFIX=/path/to/a/copy/of/the/prefix starts SOLIDWORKS in that copy.
+# TRY_BRIDGE_PATCHES for the Wine side. TRY_PREFIX=/path/to/a/copy/of/the/prefix starts SOLIDWORKS in that copy,
+# TRY_SESSION=/path/to/session.json starts it as that session of the app does.
 name=${TRY_CORE_NAME:-line-stipple}
 work=${TRY_CORE_WORK:-${LINE_STIPPLE_WORK:-"$HOME/swlab/$name"}}
 overlay="$support/overlay-$name"
@@ -29,6 +31,9 @@ session="$support/session-$name.json"
 # frame capture, ~/Library/Logs/WineMetalGL/capture-frame) and sum up their line calls in frame-lines.txt.
 capture=0
 if [ "${1:-}" = --capture ]; then capture=1; shift; fi
+prepare=0
+if [ "${1:-}" = --prepare ]; then prepare=1; shift; fi
+app_session=${TRY_SESSION:-"$support/session.json"}
 if [ "${1:-}" = --remove ]; then
     rm -rf "$overlay" "$session" "$work"
     echo "Removed $overlay, $session and $work. The app was not changed."
@@ -37,8 +42,8 @@ fi
 [ "$(uname -m)" = arm64 ] || { echo "Run this on Apple silicon." >&2; exit 1; }
 command -v cmake >/dev/null || { echo "cmake is missing: brew install cmake" >&2; exit 1; }
 if [ "${1:-}" != --build-only ]; then
-    [ -f "$support/session.json" ] || { echo "Start SOLIDWORKS once from the launcher first (no session.json)." >&2; exit 1; }
-    pgrep -qf 'SLDWORKS.exe|sldworks.exe' && { echo "Quit SOLIDWORKS first." >&2; exit 1; }
+    [ -f "$app_session" ] || { echo "Start SOLIDWORKS once from the launcher first (no session.json)." >&2; exit 1; }
+    [ "$prepare" = 1 ] || ! pgrep -qf 'SLDWORKS.exe|sldworks.exe' || { echo "Quit SOLIDWORKS first." >&2; exit 1; }
 fi
 
 base=72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
@@ -97,7 +102,7 @@ if [ "${1:-}" = --build-only ]; then
 fi
 
 # The app's overlay, as its launcher last wrote it, copied with the new core.
-current=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["overlay"])' "$support/session.json")
+current=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["overlay"])' "$app_session")
 engine=$(dirname "$current")
 rm -rf "$overlay"
 cp -R "$current" "$overlay"
@@ -112,7 +117,7 @@ dylib="$overlay/aarch64-unix/libcadmetalgl.dylib"
 cp "$work/core/libwinemetalgl.dylib" "$dylib"
 /usr/bin/install_name_tool -id @rpath/libcadmetalgl.dylib "$dylib"
 /usr/bin/codesign --force --sign - --timestamp=none "$dylib"
-/usr/bin/python3 -I - "$overlay" "$support/session.json" "$session" "${TRY_PREFIX:-}" <<'EOF'
+/usr/bin/python3 -I - "$overlay" "$app_session" "$session" "${TRY_PREFIX:-}" <<'EOF'
 import hashlib, json, sys
 from pathlib import Path
 overlay, source, target = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
@@ -144,6 +149,20 @@ for candidate in "$engine/../python/bin/python3.11" /opt/homebrew/bin/python3 /u
 done
 [ -n "$python" ] || { echo "No arm64 Python 3.11 or later." >&2; exit 1; }
 [ "$#" -gt 0 ] || set -- --graphics balanced
+if [ "$prepare" = 1 ]; then
+    "$python" -I - "$work" "$engine" "$python" "$session" "$@" > "$work/start.command" <<'EOF'
+import shlex, sys
+work, engine, python, session, *options = sys.argv[1:]
+print(f"""#!/bin/sh
+# Starts SOLIDWORKS once with the CADMetalGL in {session}. The app stays as it is.
+if pgrep -qf 'SLDWORKS.exe|sldworks.exe'; then echo "Quit SOLIDWORKS first, then open this file again."; exit 1; fi
+cd {shlex.quote(engine)} || exit 1
+{shlex.join([python, "-E", "-s", "-B", "launch.py", "--config", session, *options])} 2>&1 | tee {shlex.quote(work + "/session.log")}""")
+EOF
+    chmod +x "$work/start.command"
+    echo "Ready. Open this file to start SOLIDWORKS with the $name core: $work/start.command"
+    exit 0
+fi
 echo "Starting SOLIDWORKS with the $name core. To undo: run this script again with --remove."
 if [ "$name" = line-stipple ]; then
     echo "Check: a part with a hole, View > Display > Hidden Lines Visible; a sketch with a centerline or construction"

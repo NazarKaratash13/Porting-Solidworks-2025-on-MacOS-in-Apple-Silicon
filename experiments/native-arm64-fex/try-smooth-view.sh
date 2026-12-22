@@ -24,11 +24,11 @@ set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
 export TRY_CORE_NAME=smooth-view TRY_CORE_PATCHES="cadmetalgl-smooth-present cadmetalgl-still-samples"
 if [ -n "${LLVM_BIN:-}" ] && [ -n "${WINE_HEADERS:-}" ]; then export TRY_BRIDGE_PATCHES=still-frames; fi
-capture=""
+mode=""
 case "${1:-}" in
     --remove|--build-only) exec sh "$guide/try-line-stipple.sh" "$@" ;;
-    --capture) capture=--capture; shift ;;
+    --capture|--prepare) mode=$1; shift ;;
 esac
 # shellcheck disable=SC2086
-exec sh "$guide/try-line-stipple.sh" $capture --graphics balanced --gl-env WINEMETALGL_SMAA=1 \
+exec sh "$guide/try-line-stipple.sh" $mode --graphics balanced --gl-env WINEMETALGL_SMAA=1 \
     --gl-env WINEMETALGL_STILL_SAMPLES=16 "$@"
