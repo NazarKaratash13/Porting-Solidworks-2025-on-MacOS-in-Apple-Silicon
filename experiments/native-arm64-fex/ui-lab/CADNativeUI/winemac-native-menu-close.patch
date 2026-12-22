@@ -1,0 +1,21 @@
+diff --git a/dlls/winemac.drv/native_menu.h b/dlls/winemac.drv/native_menu.h
+index ade6c3e..b2e721e 100644
+--- a/dlls/winemac.drv/native_menu.h
++++ b/dlls/winemac.drv/native_menu.h
+@@ -282,6 +282,16 @@ static BOOL query_native_menu(HWND hwnd, macdrv_query *query)
+         send_message(hwnd, WM_INITMENU, (WPARAM)native_menu_handle, 0);
+     send_message(hwnd, WM_INITMENUPOPUP, (WPARAM)menu, MAKELPARAM(query->native_menu.position, FALSE));
+     query->native_menu.items = native_menu_items(menu, 0, &budget);
++    /* The items are read: close the popup again as Win32 menu tracking does.  SOLIDWORKS makes the
++     * items of a popup owner-drawn, adds "Customize Menu" and keeps the popup in a list until
++     * WM_MENUSELECT says that the menu is closed.  Without it the list lived until exit, where
++     * SOLIDWORKS walked it with the handle of a submenu it had destroyed when the document closed:
++     * GetMenuItemCount gives -1, and the loop over the items never ended (100 % CPU). */
++    if (NtUserIsWindow(hwnd))
++    {
++        send_message(hwnd, WM_UNINITMENUPOPUP, (WPARAM)menu, 0);
++        send_message(hwnd, WM_MENUSELECT, MAKEWPARAM(0, 0xffff), 0);
++    }
+     return query->native_menu.items != NULL;
+ }
+ 

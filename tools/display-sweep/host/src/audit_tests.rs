@@ -53,6 +53,12 @@ fn audit_invisible_popup_is_reported_even_when_owner_window_is_captured() {
     crate::analyze::ui_findings_for_audit(&run, &record(vec![w]), &mut out);
     let kinds: Vec<&str> = out.iter().map(|f| f.kind.as_str()).collect();
     assert_eq!(kinds, ["POPUP_NOT_SHOWN"], "{out:?}");
+    // The same picture of a sheet (System Options): the dialog is on the screen, with its owner.
+    fs::write(dir.join("captures/0001.json"), serde_json::to_string(&CaptureMeta { sheet: true, ..meta }).unwrap()).unwrap();
+    out.clear();
+    let w = window([400, 300, 700, 500], vec![control(1001, [420, 320, 600, 340], "Button", "Reverse direction", Some(40))], Some(1));
+    crate::analyze::ui_findings_for_audit(&run, &record(vec![w]), &mut out);
+    assert!(out.is_empty(), "{out:?}");
     fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -29,6 +29,9 @@ pub struct CaptureMeta {
     /// inside its owner), and the Win32 window is a part of that picture.
     #[serde(default)]
     pub containing: bool,
+    /// It has a Cocoa window of its own, but a sheet: macOS pictures it together with its owner.
+    #[serde(default)]
+    pub sheet: bool,
     /// The Cocoa window was found by its size alone (position did not fit): it may be another
     /// window of the same size, so findings on the picture are only heuristics.
     #[serde(default)]
@@ -261,7 +264,11 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
             .with_key(&[context, command]),
         );
     }
+    // What the tester's provocation broke is said so: its windows carry "[после: …]".
+    let mut since: Option<(usize, &str)> = None;
     for w in &record.windows {
+        after_provocation(out, since.take(), context, command);
+        since = w.title.split_once(" [после: ").map(|(_, what)| (out.len(), what.trim_end_matches(']')));
         let window = if w.title.is_empty() { format!("{place} → [{}]", w.class) } else { format!("{place} → «{}»", short(&w.title)) };
         let wclass = w.class.as_str();
         // A control's identity: its dialog id when it has one, else its class and position.
@@ -299,7 +306,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
         };
         // A new top-level window that macOS shows no window of its own for is not on screen,
         // even when the owner window behind its place was pictured.
-        if meta.as_ref().is_some_and(|m| m.status == "no_cocoa_window" || m.containing) && w.top_level {
+        if meta.as_ref().is_some_and(|m| m.status == "no_cocoa_window" || (m.containing && !m.sheet)) && w.top_level {
             let candidates = popup_candidates(w);
             out.push(Finding::new(
                 "ui",
@@ -367,7 +374,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
         }
         // Heuristics on the picture: empty icons, black holes, faint text; layout of the dialog.
         let seq = w.capture.unwrap_or(0);
-        for c in &w.controls {
+        for (idx, c) in w.controls.iter().enumerate() {
             let Some(px) = mapper.map(c.rect) else { continue };
             if c.has_content && !shows(px) {
                 continue; // NO_GLYPHS or NOT_PRESENTED below
@@ -384,6 +391,16 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                 let crop = save_crop(run, &image, px, &format!("{seq:04}-{:x}-off", c.hwnd & 0xffff_ffff));
                 out.push(
                     Finding::new("ui", "OFF_WINDOW", Severity::Low, format!("{window} → {} «{}»", c.class, short(&c.text)), format!("элемент выходит за окно на {} px; эвристика, проверить глазами", c.outside), "heuristic")
+                        .with_key(&[context, command, wclass, &control_key(c)])
+                        .with_evidence(crop),
+                );
+            }
+            let nested = !(w.top_level && c.parent == w.hwnd);
+            let clip = if nested && crate::checks::scrolled_away(&w.controls, idx) == 0 { crate::checks::ancestor_clip(&w.controls, w.frame, idx) } else { 0 };
+            if clip >= 8 {
+                let crop = save_crop(run, &image, px, &format!("{seq:04}-{:x}-clip", c.hwnd & 0xffff_ffff));
+                out.push(
+                    Finding::new("ui", "CLIPPED_BY_PANEL", Severity::Low, format!("{window} → {} «{}»", c.class, short(&c.text)), format!("элемент обрезан контейнером выше по дереву на {clip} px (панель, вкладка, группа); эвристика, проверить глазами"), "heuristic")
                         .with_key(&[context, command, wclass, &control_key(c)])
                         .with_evidence(crop),
                 );
@@ -409,9 +426,9 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                 out.push(finding);
             }
         }
-        for c in w.controls.iter().filter(|c| c.has_content) {
+        for (idx, c) in w.controls.iter().enumerate().filter(|(_, c)| c.has_content) {
             let Some(px) = mapper.map(c.rect) else { continue };
-            if shows(px) {
+            if shows(px) || crate::checks::scrolled_away(&w.controls, idx) >= 30 {
                 continue;
             }
             // Keep the piece of screen that was judged, enlarged, so a glance confirms it.
@@ -450,6 +467,16 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
             };
             out.push(finding.with_key(&[context, command, wclass, &control_key(c)]).with_evidence(crop_name).with_evidence(evidence.clone()));
         }
+    }
+    after_provocation(out, since, context, command);
+}
+
+/// Findings from a picture taken after a provocation say which one, and how to see it again.
+fn after_provocation(out: &mut [Finding], since: Option<(usize, &str)>, context: &str, command: &str) {
+    let Some((from, what)) = since else { return };
+    let only = if context == "inspect" { String::new() } else { format!(" --contexts {context} --only ={}", command.trim_start_matches("swCommands_")) };
+    for finding in out.iter_mut().skip(from) {
+        finding.detail.push_str(&format!("; после: {what}; повторить: display-sweep night --no-restart -- --stress{only}"));
     }
 }
 
@@ -500,8 +527,21 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
     };
     let loose = mapper.as_ref().is_some_and(|m| m.method == "part-inside");
     let crop = imageops::crop_imm(&screen, px[0], px[1], px[2] - px[0], px[3] - px[1]).to_image();
+    // The reference was rendered at screen resolution so that labels keep their size; both are
+    // compared at the walker's size, which the thresholds were set for.
+    let k = view.scale.max(1);
+    let reference = if k > 1 { imageops::resize(&reference, (reference.width() / k).max(1), (reference.height() / k).max(1), imageops::FilterType::Triangle) } else { reference };
     let scaled = imageops::resize(&crop, reference.width(), reference.height(), imageops::FilterType::Triangle);
-    let result = imagecmp::compare(&reference, &scaled, options);
+    let mut options = options.clone();
+    let (vw, vh) = ((view.view[2] - view.view[0]) as f32, (view.view[3] - view.view[1]) as f32);
+    for c in &view.covered {
+        options.ignore.push([(c[0] - view.view[0]) as f32 / vw, (c[1] - view.view[1]) as f32 / vh, (c[2] - view.view[0]) as f32 / vw, (c[3] - view.view[1]) as f32 / vh]);
+    }
+    if view.scale > 0 {
+        // The top of the model tabs reaches a few pixels into the bottom of the view.
+        options.ignore.push([0.0, 1.0 - 4.0 / vh, 1.0, 1.0]);
+    }
+    let result = imagecmp::compare(&reference, &scaled, &options);
     compared.0 += 1;
     let diff = format!("views/{}-diff.png", name.trim_end_matches(".bmp"));
     let _ = imagecmp::annotate(&scaled, &result).save(run.dir.join(&diff));
@@ -564,6 +604,8 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
                 allowed = *a;
             }
             Event::Command(record) if last_of.get(&(record.context.as_str(), record.name.as_str())) != Some(&index) => {}
+            // The tester's look at the main window: judged like any window, but not a command.
+            Event::Command(record) if record.context == "inspect" && record.name.ends_with(": главное окно") => ui_findings(run, record, &mut findings),
             Event::Command(record) => {
                 saw_commands = true;
                 match record.status.as_str() {
@@ -816,6 +858,8 @@ mod tests {
             frame: [0, 0, 300, 150],
             saved: true,
             note: String::new(),
+            scale: 0,
+            covered: vec![],
         };
         let run = Run { dir: dir.clone(), events: vec![] };
         let mut out = Vec::new();

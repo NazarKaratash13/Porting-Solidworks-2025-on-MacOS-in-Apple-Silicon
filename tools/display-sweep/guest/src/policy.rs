@@ -6,6 +6,8 @@ pub const DENY: &[&str] = &[
     "exit", "close", "save", "quit", "print", "delete", "pack", "send", "mail", "publish", "upload", "web", "help",
     "tutorial", "url", "http", "browser", "forum", "customer", "support", "feedback", "licens", "activat", "update",
     "download", "macro", "addin", "add_in", "toggle", "open", "import", "export", "browse", "recent", "new",
+    // Open the macOS file panel, which the walk cannot see or close (SOLIDWORKS hung on exit, 22.12).
+    "insertcomponent", "insert_component", "insertpart", "insert_part",
     "restart", "reset", "revert", "reload", "login", "logout", "signin", "sign_in", "3dexperience", "cloud", "share",
     "collab", "record", "run", "schedul", "pdm", "vault", "checkin", "checkout", "workgroup", "rx", "edrawings",
     "launch", "partner", "store", "market", "3dcontent", "rename", "replace", "purge", "uninstall", "install",
@@ -126,6 +128,10 @@ pub struct Options {
     /// How long to keep looking for a window after a command has already returned (ms). The host
     /// passes what earlier runs measured; a window that comes later still is caught and the wait grows.
     pub late_ms: u64,
+    /// The tester: provoke every window a command opens and record what does not come back.
+    pub stress: bool,
+    /// Look behind every tab of the windows a command opens.
+    pub deep: bool,
 }
 
 /// The order file: "context<TAB>command<TAB>rank" per line.
@@ -169,7 +175,7 @@ mod tests {
     use super::*;
 
     fn options() -> Options {
-        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true, order: Default::default(), late_ms: 1500 }
+        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true, order: Default::default(), late_ms: 1500, stress: false, deep: false }
     }
 
     #[test]

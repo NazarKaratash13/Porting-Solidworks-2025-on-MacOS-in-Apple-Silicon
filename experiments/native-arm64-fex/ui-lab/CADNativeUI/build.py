@@ -86,6 +86,10 @@ def compile_driver(source, tools, stock, output, provenance=False):
         menu_patch = patch.with_name("winemac-native-menu.patch")
         sp.run(["git", "apply", "--check", menu_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", menu_patch], cwd=source, check=True)
+        # Close every popup the macOS menu bar has asked the application to prepare.
+        close_patch = patch.with_name("winemac-native-menu-close.patch")
+        sp.run(["git", "apply", "--check", close_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", close_patch], cwd=source, check=True)
         # The documents as windows of macOS: the Dock menu, Show All Windows, Command-`.
         documents_patch = patch.with_name("winemac-documents.patch")
         sp.run(["git", "apply", "--check", documents_patch], cwd=source, check=True)

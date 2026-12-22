@@ -7,12 +7,12 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use sweep_core::protocol::{CommandRecord, Event, Rect, ViewRecord, WindowRecord};
-use windows::core::PWSTR;
+use windows::core::{w, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_VALUE_TYPE,
+    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_VALUE_TYPE, RRF_RT_REG_DWORD,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -22,6 +22,9 @@ use windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
 
 use crate::com::{self, Arg, Disp};
 use crate::win;
+
+#[path = "functions.rs"]
+mod functions;
 
 pub use crate::policy::{allowed, fits, Options};
 
@@ -61,6 +64,30 @@ pub fn emit(event: &Event) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
+}
+
+/// One record per broken element, with how to see it again.
+fn report_defects(place: &str, window: &str, defects: &[(&str, sweep_core::stress::Defect)]) {
+    let command = place.split_once(" / ").map_or(place, |(_, c)| c);
+    let context = place.split_once(" / ").map_or("part", |(c, _)| c);
+    // The pages of one window share its frame: a defect of the window is told once, not per page.
+    static TOLD: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    for (what, d) in defects {
+        // "Document Properties - Balloons [страница 3]": the part before " - " is the window itself.
+        let shifted = d.kind == "STRESS_LAYOUT_SHIFTED";
+        let same = if shifted { window.split(" - ").next().unwrap_or(window) } else { window };
+        let key = format!("{place}\n{same}\n{}\n{}", d.kind, d.control);
+        if !TOLD.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            continue;
+        }
+        let again = if command == "главное окно" { String::new() } else { format!(" --only ={command}") };
+        problem(
+            d.kind,
+            d.severity,
+            format!("{place} → «{window}» → {}", d.control),
+            format!("{}; после: {what}; повторить: display-sweep night --no-restart -- --stress --contexts {context}{again}", d.detail),
+        );
+    }
 }
 
 fn problem(kind: &str, severity: &str, subject: impl Into<String>, detail: impl Into<String>) {
@@ -264,6 +291,16 @@ fn settings() -> BTreeMap<(String, String), Value> {
     out
 }
 
+/// Pixels per unit of the walker's coordinates: the prefix's LogPixels over 96 (2 in Retina mode).
+fn pixel_scale() -> i32 {
+    let mut value = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, w!("Control Panel\\Desktop"), w!("LogPixels"), RRF_RT_REG_DWORD, None, Some((&mut value as *mut u32).cast()), Some(&mut size))
+    };
+    if status.0 == 0 { (value as i32 / 96).clamp(1, 3) } else { 1 }
+}
+
 fn sweep_parent(out_dir: &str) -> String {
     match out_dir.trim_end_matches('\\').rfind('\\') {
         Some(cut) => out_dir[..cut].to_string(),
@@ -366,6 +403,11 @@ fn end_sketch(model: &Disp) -> com::Result<()> {
 }
 
 fn extrude(model: &Disp) -> com::Result<()> {
+    extrude_by(model, 0.01)
+}
+
+/// A blind boss of `depth` metres from the last sketch.
+fn extrude_by(model: &Disp, depth: f64) -> com::Result<()> {
     model.object("FeatureByPositionReverse", &[Arg::I(0)])?.call("Select2", &[Arg::B(false), Arg::I(0)])?;
     let features = model.object("FeatureManager", &[])?;
     // The call a recorded macro makes for a 10 mm blind boss.
@@ -373,7 +415,7 @@ fn extrude(model: &Disp) -> com::Result<()> {
     let result = features.call(
         "FeatureExtrusion2",
         &[
-            Arg::B(true), Arg::B(false), Arg::B(false), Arg::I(0), Arg::I(0), Arg::F(0.01), Arg::F(0.01),
+            Arg::B(true), Arg::B(false), Arg::B(false), Arg::I(0), Arg::I(0), Arg::F(depth), Arg::F(depth),
             Arg::B(false), Arg::B(false), Arg::B(false), Arg::B(false), angle, Arg::F(0.0174533),
             Arg::B(false), Arg::B(false), Arg::B(false), Arg::B(false), Arg::B(true), Arg::B(true), Arg::B(true),
             Arg::I(0), Arg::F(0.0), Arg::B(false),
@@ -389,6 +431,8 @@ pub struct Sweep {
     process: Option<Process>,
     options: Options,
     host: Host,
+    /// When to stop walking the pages of the window now recorded.
+    pages_until: Option<std::time::Instant>,
     commands: Vec<(String, i32)>,
     view_count: u32,
     stuck_in_a_row: u32,
@@ -412,6 +456,8 @@ pub struct Sweep {
     /// between two commands came late from the previous one.
     after_last: BTreeSet<u64>,
     last_place: String,
+    /// The command now running, as the tester names it in what it records.
+    place: String,
 }
 
 enum Next {
@@ -499,7 +545,7 @@ impl Sweep {
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        groups.iter().all(|(_, roots)| roots.iter().all(|w| !win::alive(*w)))
+        groups.iter().all(|(top, roots)| roots.iter().all(|w| !win::alive(*w) || (Some(*top) == frame && win::only_canvas(*w))))
     }
 
     /// Run the command once: what it opened (closed again), whether it returned, how.
@@ -515,6 +561,12 @@ impl Sweep {
                 record.capture = self.host.capture(*top, record.frame, &record.title);
             }
             windows.push(record);
+        }
+        if self.options.deep {
+            self.walk_tabs(&groups, view, &mut windows);
+        }
+        if self.options.stress {
+            self.stress_windows(&groups, frame, view, &mut windows);
         }
         // A PropertyManager page (new windows inside the main frame) keeps its command running
         // until cancelled: ask SOLIDWORKS first, then press Escape where the keyboard focus is.
@@ -746,10 +798,169 @@ impl Sweep {
         self.late_ms = (self.late_ms + 500).min(3000);
     }
 
+    /// Every other tab and page of the windows just opened, described and pictured like a window
+    /// of its own; what was selected is selected again, and the window is still closed by Cancel.
+    fn walk_tabs(&mut self, groups: &[(u64, Vec<u64>)], view: Option<Rect>, windows: &mut Vec<WindowRecord>) {
+        for (top, roots) in groups {
+            self.pages_until = Some(std::time::Instant::now() + Duration::from_secs(360));
+            self.walk_pages(*top, roots, view, "", windows);
+            for (control, count, selected) in win::tab_controls(roots) {
+                for index in (0..count).filter(|i| *i != selected) {
+                    if !win::alive(control) {
+                        break;
+                    }
+                    win::select_tab(control, index);
+                    let label = format!("вкладка {}", index + 1);
+                    self.record_page(*top, roots, view, &label, windows);
+                    self.walk_pages(*top, roots, view, &format!("{label}, "), windows);
+                }
+                if win::alive(control) {
+                    win::select_tab(control, selected);
+                }
+            }
+        }
+    }
+
+    /// The pages a dialog lists in a tree (Options). Only windows of their own: the trees inside
+    /// the main window hold features, and selecting those would change what a command works on.
+    fn walk_pages(&mut self, top: u64, roots: &[u64], view: Option<Rect>, label: &str, windows: &mut Vec<WindowRecord>) {
+        if roots != [top] {
+            return;
+        }
+        for (control, selected, items) in win::page_trees(top) {
+            let mut seen = vec![win::page_layout(top, control)];
+            let mut stale = 0;
+            for (number, item) in items.into_iter().enumerate() {
+                if !win::alive(control) {
+                    return;
+                }
+                // Three rows in a row with nothing new beside the tree: a list of data (materials),
+                // not of pages. The time limit is for a window that keeps changing.
+                if stale == 3 || self.pages_until.is_some_and(|t| std::time::Instant::now() > t) {
+                    break;
+                }
+                win::select_page(control, item);
+                self.record_page(top, roots, view, &format!("{label}страница {}", number + 2), windows);
+                let now = win::page_layout(top, control);
+                if seen.contains(&now) {
+                    stale += 1;
+                } else {
+                    stale = 0;
+                    seen.push(now);
+                }
+            }
+            if win::alive(control) {
+                win::select_page(control, selected);
+            }
+        }
+    }
+
+    fn record_page(&mut self, top: u64, roots: &[u64], view: Option<Rect>, label: &str, windows: &mut Vec<WindowRecord>) {
+        std::thread::sleep(Duration::from_millis(600));
+        let mut record = win::describe(top, roots, view);
+        if self.private(&mut record) {
+            record.capture = self.host.capture(top, record.frame, &record.title);
+        }
+        record.title = format!("{} [{label}]", record.title);
+        windows.push(record);
+    }
+
+    /// The tester on the windows just opened (they are still open).
+    fn stress_windows(&mut self, groups: &[(u64, Vec<u64>)], frame: Option<u64>, view: Option<Rect>, windows: &mut Vec<WindowRecord>) {
+        let place = self.place.clone();
+        for (top, roots) in groups {
+            if !win::alive(*top) {
+                continue;
+            }
+            let baseline = win::describe(*top, roots, view);
+            let outcome = crate::stress::torture(&baseline, *top, roots, frame, view, |record| {
+                if self.private(record) {
+                    record.capture = self.host.capture(*top, record.frame, &record.title);
+                }
+            });
+            report_defects(&place, &baseline.title, &outcome.defects);
+            windows.extend(outcome.windows);
+        }
+    }
+
+    /// Open the command a second time: what was there the first time must be there again.
+    fn reopen(&mut self, context: &str, id: i32, frame: Option<u64>, view: Option<Rect>, tried: &[String], first: &mut Attempt) {
+        if let Some(what) = tried.last() {
+            if !self.select(what) {
+                return;
+            }
+        }
+        // The provocations have had their turn: the second opening is only read.
+        self.options.stress = false;
+        let again = self.attempt(id, frame, view, false);
+        self.options.stress = true;
+        if context == "part" {
+            if let Some(model) = self.part.as_ref() {
+                let _ = model.call("ClearSelection2", &[Arg::B(true)]);
+            }
+        }
+        first.stuck |= again.stuck;
+        first.lost |= again.lost;
+        if again.lost || matches!(again.status, "TIMEOUT" | "NO_RETURN") {
+            first.status = again.status;
+            return;
+        }
+        // The same window of the first opening, by class and title (the handle is a new one).
+        for a in first.windows.iter().filter(|w| !w.title.contains(" [после: ")) {
+            let defects: Vec<_> = match again.windows.iter().find(|b| b.class == a.class && b.title == a.title) {
+                Some(b) => sweep_core::stress::compare(a, b).into_iter().map(|d| ("reopen", d)).collect(),
+                None => vec![(
+                    "reopen",
+                    sweep_core::stress::Defect { kind: "STRESS_WINDOW_GONE", severity: "high", control: "окно".into(), detail: "при втором открытии окно не появилось".into() },
+                )],
+            };
+            report_defects(&self.place, &a.title, &defects);
+        }
+    }
+
+    /// The main window itself (ribbon, trees, panels, Task Pane) under the same provocations.
+    fn stress_frame(&mut self, context: &str, frame: Option<u64>, view: Option<Rect>) {
+        let Some(f) = frame.filter(|_| self.options.stress) else { return };
+        self.place = format!("{context} / главное окно");
+        let mut windows = Vec::new();
+        self.stress_windows(&[(f, vec![f])], frame, view, &mut windows);
+        emit(&Event::Command(CommandRecord {
+            context: "inspect".into(),
+            name: format!("{context}: главное окно"),
+            id: 0,
+            status: "OPENED_UI".into(),
+            seconds: 0.0,
+            windows,
+            stuck: false,
+            lost: Vec::new(),
+            tried: Vec::new(),
+            late_ms: None,
+        }));
+    }
+
+    /// An empty assembly or drawing from the default template, for the commands that need one.
+    fn scratch_document(&mut self, context: &str) -> Option<String> {
+        // swUserPreferenceStringValue_e: default template of an assembly (9) and of a drawing (10).
+        let preference = if context == "assembly" { 9 } else { 10 };
+        let template = self.app.call("GetUserPreferenceStringValue", &[Arg::I(preference)]).ok().and_then(|v| v.string()).unwrap_or_default();
+        if template.is_empty() {
+            problem("SETUP", "medium", format!("шаблон ({context})"), "в настройках SOLIDWORKS не задан шаблон по умолчанию: контекст пропущен");
+            return None;
+        }
+        match self.app.object("NewDocument", &[Arg::S(&template), Arg::I(0), Arg::F(0.0), Arg::F(0.0)]) {
+            Ok(model) => Some(model.call("GetTitle", &[]).ok().and_then(|v| v.string()).unwrap_or_default()),
+            Err(e) => {
+                problem("SETUP", "medium", format!("новый документ ({context})"), e);
+                None
+            }
+        }
+    }
+
     fn one(&mut self, context: &str, name: &str, id: i32, frame: Option<u64>, view: Option<Rect>) -> Next {
         self.late_leftovers(frame, view);
         self.last_late = None;
         let started = Instant::now();
+        self.place = format!("{context} / {}", name.trim_start_matches("swCommands_"));
         emit(&Event::Begin { context: context.into(), name: name.into(), id });
         let chrome_before = frame.map(win::frame_parts);
         let interactive = crate::policy::interactive(name);
@@ -781,6 +992,9 @@ impl Sweep {
                     self.restore_part(baseline, &format!("{context} / {name}"), feature);
                 }
             }
+        }
+        if self.options.stress && !interactive && result.status == "OPENED_UI" && !result.stuck && !result.lost {
+            self.reopen(context, id, frame, view, &tried, &mut result);
         }
         let Attempt { status, windows, stuck, modal, lost } = result;
         // The command is closed: the main window should look as it did before it.
@@ -865,7 +1079,11 @@ impl Sweep {
         };
         self.view_count += 1;
         let path = format!("{}\\view-{:02}-{scenario}.bmp", self.options.out_dir.trim_end_matches('\\'), self.view_count);
-        let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+        // SOLIDWORKS draws labels, relation marks and the origin at a fixed size in pixels. On a
+        // Retina screen the view has twice the pixels the walker sees: render the reference so too,
+        // or they look twice as large on it and count as missing on screen (22.12, four views).
+        let scale = pixel_scale();
+        let (w, h) = ((rect[2] - rect[0]) * scale, (rect[3] - rect[1]) * scale);
         let saved = model.call("SaveBMP", &[Arg::S(&path), Arg::I(w), Arg::I(h)]).ok().and_then(|v| v.bool()).unwrap_or(false);
         std::thread::sleep(Duration::from_millis(400));
         let top = win::root(view);
@@ -879,6 +1097,8 @@ impl Sweep {
             frame,
             saved,
             note: if saved { String::new() } else { "SaveBMP вернул false".into() },
+            scale: scale as u32,
+            covered: sweep_core::protocol::covering(rect, &win::panels_beside(top, view)),
         }));
     }
 
@@ -956,6 +1176,7 @@ impl Sweep {
     }
 
     fn walk(&mut self, context: &str, frame: Option<u64>, view: Option<Rect>) -> Next {
+        self.stress_frame(context, frame, view);
         let mut list: Vec<(String, i32)> = self.commands.iter().filter(|(n, _)| allowed(n, &self.options) && fits(n, context)).cloned().collect();
         let limit = if self.options.limit == 0 { list.len() } else { self.options.limit };
         // --limit keeps the first N by id, as before; the order file only reorders what is left.
@@ -1063,21 +1284,25 @@ pub fn run(options: Options) -> i32 {
     let planned: usize = options
         .contexts
         .iter()
-        .filter(|c| ["none", "part", "sketch"].contains(&c.as_str()))
+        .filter(|c| ["none", "part", "sketch", "assembly", "drawing"].contains(&c.as_str()))
         .map(|c| {
             let n = commands.iter().filter(|(name, _)| allowed(name, &options) && fits(name, c)).count();
             if options.limit == 0 { n } else { options.limit.min(n) }
         })
         .sum();
+    let tests: Vec<String> = if options.contexts.iter().any(|c| c == "functions") { functions::wanted(&options) } else { Vec::new() };
+    let planned = planned + tests.len();
     let done_before: usize = options
         .contexts
         .iter()
         .map(|c| {
             let list: Vec<&(String, i32)> = commands.iter().filter(|(name, _)| allowed(name, &options) && fits(name, c)).collect();
             let limit = if options.limit == 0 { list.len() } else { options.limit };
-            list.into_iter().take(limit).filter(|(name, _)| options.skip.contains(&(c.clone(), name.clone()))).count()
+            let commands = if c == "functions" { 0 } else { limit };
+            list.into_iter().take(commands).filter(|(name, _)| options.skip.contains(&(c.clone(), name.clone()))).count()
         })
-        .sum();
+        .sum::<usize>()
+        + tests.iter().filter(|name| options.skip.contains(&("functions".to_string(), (*name).clone()))).count();
     emit(&Event::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
         pid,
@@ -1112,6 +1337,7 @@ pub fn run(options: Options) -> i32 {
         process,
         options,
         host,
+        pages_until: None,
         commands,
         view_count: 0,
         stuck_in_a_row: 0,
@@ -1127,6 +1353,7 @@ pub fn run(options: Options) -> i32 {
         last_late: None,
         after_last: BTreeSet::new(),
         last_place: String::new(),
+        place: String::new(),
     };
     sweep.late_ms = sweep.options.late_ms;
     let frame = frame_of(pid);
@@ -1180,6 +1407,34 @@ pub fn run(options: Options) -> i32 {
                 }
                 Err(e) => problem("SETUP", "medium", "эскиз", e),
             }
+        }
+    }
+    // Assembly and drawing: empty documents, never saved, closed with the part at the end.
+    let mut others: Vec<String> = Vec::new();
+    if !sweep.options.use_open_document {
+        for context in ["assembly", "drawing"] {
+            if !go || !contexts.iter().any(|c| c == context) {
+                continue;
+            }
+            if let Some(title) = sweep.scratch_document(context) {
+                others.push(title);
+                // A new assembly or drawing opens its own insert page: close it first.
+                std::thread::sleep(Duration::from_millis(2000));
+                if let Some(f) = frame {
+                    win::escape_at_focus(f);
+                    std::thread::sleep(Duration::from_millis(1000));
+                }
+                go = matches!(sweep.walk(context, frame, None), Next::Go);
+            }
+        }
+    }
+    if go && !sweep.options.use_open_document && contexts.iter().any(|c| c == "functions") {
+        go = matches!(sweep.functions(frame), Next::Go);
+    }
+    if !sweep.fatal && !sweep.process.as_ref().is_some_and(|p| p.exited()) {
+        for title in others.iter().rev() {
+            let _ = app.call("QuitDoc", &[Arg::S(title)]);
+            std::thread::sleep(Duration::from_millis(1500));
         }
     }
     // After a crash, a hang or a stuck dialog a COM call can block for ever: leave the rest to
