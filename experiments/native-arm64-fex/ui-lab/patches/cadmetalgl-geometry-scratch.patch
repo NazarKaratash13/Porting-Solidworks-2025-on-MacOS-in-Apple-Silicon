@@ -35,7 +35,7 @@ index 3450e62..a3ea078 100644
      GLuint baseInstance_ = 0;
      GLint glBaseVertex_ = 0;  // the command's base vertex (gl_BaseVertex), 0 for array draws
 diff --git a/src/core/draw.mm b/src/core/draw.mm
-index a9487e9..1fda73b 100644
+index a9487e9..7f9e206 100644
 --- a/src/core/draw.mm
 +++ b/src/core/draw.mm
 @@ -3599,10 +3599,12 @@ bool DrawState::runVertexCapture(LinkedProgram& lp, const std::vector<uint32_t>&
@@ -112,7 +112,7 @@ index a9487e9..1fda73b 100644
 +            r.regions.back().barriers = r.barriers;
 +            r.regions.back().open = false;
 +        }
-+    } const captured{*this, input.buffer != nil};
++    } const turn{*this, input.buffer != nil};
 +    if (!input.buffer) input = transient_.allocate(inputBytes, serial, 16);
      if (!input.buffer) return;  // too large for the device (logged)
      TransientAllocation perVertex, expandList, unique;
