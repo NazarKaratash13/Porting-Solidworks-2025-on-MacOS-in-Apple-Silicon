@@ -40,11 +40,12 @@ typedef struct
 @property (readonly) NSArray<SWPlacedMesh *> *parts;
 @property (readonly) NSUInteger triangles; /* drawn: shared meshes count for each use */
 @property (readonly) simd_float3 lower, upper;
-/* SOLIDWORKS stores some faces without triangles. NO if there are so many that the model looks broken. */
+/* SOLIDWORKS stores some faces without triangles, and some components without a mesh. NO if there are so many
+ * that the model looks broken. */
 @property (readonly) BOOL complete;
 
 /* nil when the file holds no mesh (drawings, SOLIDWORKS 2014 and earlier, a document saved without its
- * display data), or when it has more than `limit` different triangles. */
+ * display data), or when it has more than `limit` different triangles or five times as many to draw. */
 + (nullable instancetype)modelWithURL:(NSURL *)url triangleLimit:(NSUInteger)limit;
 @end
 

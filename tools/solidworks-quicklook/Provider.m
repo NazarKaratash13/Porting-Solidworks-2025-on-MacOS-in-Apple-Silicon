@@ -3,7 +3,7 @@
 #import "StoredPreview.h"
 
 /* More triangles than this take too long, or too much memory, for a look at a file. */
-static const NSUInteger maxTriangles = 6000000;
+static const NSUInteger maxTriangles = 8000000;
 
 /* nil if the stored picture shows more than what is left of the model. */
 static SWStoredModel *modelOf(NSURL *url)

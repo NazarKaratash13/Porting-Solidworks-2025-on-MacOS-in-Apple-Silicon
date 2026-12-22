@@ -17,7 +17,7 @@ enum LoadedDocument: @unchecked Sendable {
 /// megabytes, and going through the list quickly must not start several of them.
 private actor DocumentReader {
     /// More triangles than this are too much for a look at a file (the same limit as in Quick Look).
-    private static let limit: UInt = 6_000_000
+    private static let limit: UInt = 8_000_000
 
     func load(_ url: URL, drawing: Bool, fonts: URL?) -> LoadedDocument? {
         guard !Task.isCancelled else { return nil }
