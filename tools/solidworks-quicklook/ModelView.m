@@ -169,6 +169,25 @@ static NSArray<NSString *> *viewNames(NSArray<NSString *> *languages)
     if (_model && !_scene.moved) [self fit];
 }
 
+/* The first drag makes SceneKit look through a camera of its own. The standard views move the camera of the
+ * scene, so it takes over from where the other one is. */
+- (void)takeCameraBack
+{
+    SCNNode *shown = _scene.pointOfView;
+    SCNNode *camera = [_scene.scene.rootNode childNodeWithName:@"camera" recursively:NO];
+    if (!camera || shown == camera) return;
+    [SCNTransaction begin];
+    SCNTransaction.animationDuration = 0;
+    if (shown.camera)
+    {
+        camera.simdWorldTransform = shown.presentationNode.simdWorldTransform;
+        camera.camera.orthographicScale = shown.camera.orthographicScale;
+    }
+    _scene.pointOfView = camera;
+    [SCNTransaction commit];
+    [SCNTransaction flush]; /* the animation to the standard view starts from here */
+}
+
 /* All of the model, above the buttons. */
 - (void)fit
 {
@@ -186,6 +205,7 @@ static NSArray<NSString *> *viewNames(NSArray<NSString *> *languages)
     _standardView = view;
     if (!_model) return;
     [_scene.defaultCameraController stopInertia];
+    [self takeCameraBack];
     _scene.moved = NO;
     [SCNTransaction begin];
     SCNTransaction.animationDuration = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : 0.35;

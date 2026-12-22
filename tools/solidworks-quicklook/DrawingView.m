@@ -36,9 +36,6 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
     self.displaysPageBreaks = YES;
     self.backgroundColor = NSColor.clearColor;
     self.pageShadowsEnabled = YES;
-    NSClickGestureRecognizer *twice = [[NSClickGestureRecognizer alloc] initWithTarget:self action:@selector(fitAgain:)];
-    twice.numberOfClicksRequired = 2;
-    [self addGestureRecognizer:twice];
 
     _note = [NSTextField labelWithString:@""];
     _note.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
@@ -117,8 +114,13 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
     self.scaleFactor = MIN(MAX(self.scaleFactor * exp(event.scrollingDeltaY * step), self.minScaleFactor), self.maxScaleFactor);
 }
 
-- (void)fitAgain:(id)sender
+- (void)mouseDown:(NSEvent *)event
 {
+    if (event.clickCount != 2)
+    {
+        [super mouseDown:event];
+        return;
+    }
     _zoomed = NO;
     [self fit];
 }
