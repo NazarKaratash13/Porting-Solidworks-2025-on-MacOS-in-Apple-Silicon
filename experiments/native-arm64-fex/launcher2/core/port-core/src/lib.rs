@@ -23,6 +23,7 @@ pub mod recents;
 pub mod redact;
 pub mod settings;
 pub mod state;
+pub mod swprops;
 pub mod updates;
 pub mod version;
 
