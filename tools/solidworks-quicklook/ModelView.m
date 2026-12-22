@@ -9,6 +9,10 @@
 {
     return NO; /* also in a window that moves by its background */
 }
+- (BOOL)acceptsFirstResponder
+{
+    return NO; /* the space bar and the arrow keys belong to the window: Quick Look or the list of files */
+}
 - (void)mouseDragged:(NSEvent *)event
 {
     self.moved = YES;
@@ -138,8 +142,13 @@ static NSArray<NSString *> *viewNames(NSArray<NSString *> *languages)
 
 - (void)setModel:(SWStoredModel *)model
 {
+    [self showModel:model scene:model ? SWSceneWithModel(model, YES) : nil];
+}
+
+- (void)showModel:(SWStoredModel *)model scene:(SCNScene *)scene
+{
     _model = model;
-    _scene.scene = model ? SWSceneWithModel(model, YES) : nil;
+    _scene.scene = scene;
     _scene.pointOfView = [_scene.scene.rootNode childNodeWithName:@"camera" recursively:NO];
     _scene.moved = NO;
     self.needsLayout = YES;

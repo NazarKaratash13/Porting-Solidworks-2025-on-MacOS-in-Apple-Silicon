@@ -125,12 +125,11 @@ static SCNGeometry *solidOf(SWMesh *mesh, SWColour colour, float opacity)
     return geometry;
 }
 
-static SCNGeometry *outlineOf(SWMesh *mesh)
+static SCNGeometry *outlineWith(SCNGeometrySource *points, NSData *edges)
 {
-    if (!mesh.edges.length) return nil;
-    SCNGeometry *geometry = [SCNGeometry geometryWithSources:@[sourceOf(mesh.positions, SCNGeometrySourceSemanticVertex)]
-        elements:@[[SCNGeometryElement geometryElementWithData:mesh.edges primitiveType:SCNGeometryPrimitiveTypeLine
-                                                primitiveCount:mesh.edges.length / 8 bytesPerIndex:4]]];
+    SCNGeometry *geometry = [SCNGeometry geometryWithSources:@[points]
+        elements:@[[SCNGeometryElement geometryElementWithData:edges primitiveType:SCNGeometryPrimitiveTypeLine
+                                                primitiveCount:edges.length / 8 bytesPerIndex:4]]];
     static SCNMaterial *ink;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -145,6 +144,120 @@ static SCNGeometry *outlineOf(SWMesh *mesh)
     });
     geometry.materials = @[ink];
     return geometry;
+}
+
+static SCNGeometry *outlineOf(SWMesh *mesh)
+{
+    return mesh.edges.length ? outlineWith(sourceOf(mesh.positions, SCNGeometrySourceSemanticVertex), mesh.edges) : nil;
+}
+
+/* A machine of thousands of components: SceneKit spends its time on the nodes, not on the triangles. Put the
+ * components of the same look into common geometry, in pieces that a view of a detail can leave out. */
+enum { manyParts = 400, mostMerged = 3000000, pieceVertices = 400000 };
+
+@interface SWPiece : NSObject
+{
+@public
+    NSMutableData *points, *directions, *outline;
+    NSMutableDictionary<NSNumber *, NSMutableData *> *indices;
+}
+@end
+@implementation SWPiece
+- (instancetype)init
+{
+    if ((self = [super init]))
+    {
+        points = [NSMutableData data];
+        directions = [NSMutableData data];
+        outline = [NSMutableData data];
+        indices = [NSMutableDictionary dictionary];
+    }
+    return self;
+}
+@end
+
+static void appendShifted(NSMutableData *to, const uint32_t *indices, NSUInteger count, uint32_t shift, BOOL turned)
+{
+    NSUInteger start = to.length;
+    [to increaseLengthBy:4 * count];
+    uint32_t *out = (uint32_t *)((uint8_t *)to.mutableBytes + start);
+    for (NSUInteger i = 0; i < count; ++i) out[i] = indices[turned ? i - i % 3 + 2 - i % 3 : i] + shift;
+}
+
+static void addPart(SWPiece *piece, SWPlacedMesh *part)
+{
+    SWMesh *mesh = part.mesh;
+    NSUInteger count = mesh.positions.length / 12, old = piece->points.length;
+    uint32_t shift = (uint32_t)(old / 12);
+    simd_float4x4 place = part.transform;
+    simd_float3x3 turn = simd_matrix(place.columns[0].xyz, place.columns[1].xyz, place.columns[2].xyz);
+    [piece->points increaseLengthBy:12 * count];
+    [piece->directions increaseLengthBy:12 * count];
+    const float *from = mesh.positions.bytes, *normals = mesh.normals.bytes;
+    float *to = (float *)((uint8_t *)piece->points.mutableBytes + old);
+    float *directions = (float *)((uint8_t *)piece->directions.mutableBytes + old);
+    for (NSUInteger i = 0; i < 3 * count; i += 3)
+    {
+        simd_float4 point = simd_mul(place, simd_make_float4(from[i], from[i + 1], from[i + 2], 1));
+        simd_float3 normal = simd_mul(turn, simd_make_float3(normals[i], normals[i + 1], normals[i + 2]));
+        for (int axis = 0; axis < 3; ++axis) { to[i + axis] = point[axis]; directions[i + axis] = normal[axis]; }
+    }
+    /* A mirrored component keeps its front sides in front. */
+    BOOL turned = simd_determinant(turn) < 0;
+    const SWFace *faces = mesh.faces.bytes;
+    for (NSUInteger i = 0; i < mesh.faces.length / sizeof(*faces); ++i)
+    {
+        SWColour own = part.colour != SWNoColour ? part.colour : faces[i].colour != SWNoColour ? faces[i].colour : mesh.colour;
+        NSMutableData *data = piece->indices[@(own)] ?: (piece->indices[@(own)] = [NSMutableData data]);
+        appendShifted(data, (const uint32_t *)mesh.indices.bytes + faces[i].firstIndex, faces[i].indexCount, shift, turned);
+    }
+    appendShifted(piece->outline, mesh.edges.bytes, mesh.edges.length / 4, shift, NO);
+}
+
+static float opacityOf(SWPlacedMesh *part)
+{
+    return part.colour != SWNoColour ? part.opacity : part.mesh.opacity;
+}
+
+/* Adds the opaque components to `root` and returns the others. */
+static NSArray<SWPlacedMesh *> *mergeParts(NSArray<SWPlacedMesh *> *parts, SCNNode *root, BOOL edges)
+{
+    NSMutableArray<SWPlacedMesh *> *others = [NSMutableArray array];
+    SWPiece *piece = nil;
+    for (NSUInteger i = 0; i <= parts.count; ++i)
+    {
+        SWPlacedMesh *part = i < parts.count ? parts[i] : nil;
+        if (piece && (!part || piece->points.length / 12 >= pieceVertices))
+        {
+            @autoreleasepool
+            {
+                NSMutableArray *elements = [NSMutableArray array], *materials = [NSMutableArray array];
+                [piece->indices enumerateKeysAndObjectsUsingBlock:^(NSNumber *own, NSMutableData *data, BOOL *stop) {
+                    if (!data.length) return;
+                    [elements addObject:[SCNGeometryElement geometryElementWithData:data primitiveType:SCNGeometryPrimitiveTypeTriangles
+                                                                     primitiveCount:data.length / 12 bytesPerIndex:4]];
+                    [materials addObject:materialFor(own.unsignedIntValue, 1)];
+                }];
+                SCNGeometrySource *points = sourceOf(piece->points, SCNGeometrySourceSemanticVertex);
+                SCNGeometry *solid = [SCNGeometry geometryWithSources:@[points, sourceOf(piece->directions, SCNGeometrySourceSemanticNormal)]
+                                                             elements:elements];
+                solid.materials = materials;
+                SCNNode *node = [SCNNode nodeWithGeometry:solid];
+                if (edges && piece->outline.length) [node addChildNode:[SCNNode nodeWithGeometry:outlineWith(points, piece->outline)]];
+                [root addChildNode:node];
+            }
+            piece = nil;
+        }
+        if (!part) break;
+        if (opacityOf(part) < 1)
+        {
+            [others addObject:part];
+            continue;
+        }
+        if (!piece) piece = [SWPiece new];
+        addPart(piece, part);
+    }
+    return others;
 }
 
 static SCNNode *light(SCNLightType type, CGFloat intensity, simd_float3 from)
@@ -163,11 +276,12 @@ SCNScene *SWSceneWithModel(SWStoredModel *model, BOOL edges)
     SCNNode *root = [SCNNode node];
     NSMutableDictionary<NSString *, SCNGeometry *> *solids = [NSMutableDictionary dictionary];
     NSMapTable<SWMesh *, SCNGeometry *> *outlines = [NSMapTable strongToStrongObjectsMapTable];
-    for (SWPlacedMesh *part in model.parts)
+    NSArray<SWPlacedMesh *> *parts = model.parts;
+    if (parts.count > manyParts && model.triangles <= mostMerged) parts = mergeParts(parts, root, edges);
+    for (SWPlacedMesh *part in parts)
     {
-        BOOL own = part.colour != SWNoColour;
         NSString *key = [NSString stringWithFormat:@"%p %x %f", part.mesh, part.colour, part.opacity];
-        SCNGeometry *solid = solids[key] ?: (solids[key] = solidOf(part.mesh, part.colour, own ? part.opacity : part.mesh.opacity));
+        SCNGeometry *solid = solids[key] ?: (solids[key] = solidOf(part.mesh, part.colour, opacityOf(part)));
         SCNNode *node = [SCNNode nodeWithGeometry:solid];
         node.simdTransform = part.transform;
         [root addChildNode:node];

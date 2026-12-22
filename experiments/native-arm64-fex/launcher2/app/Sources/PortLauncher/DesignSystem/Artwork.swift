@@ -93,25 +93,6 @@ struct DocumentOutline: View {
     }
 }
 
-/// The small x/y/z triad under the 3D preview.
-struct AxisTriad: View {
-    var body: some View {
-        Canvas { ctx, size in
-            let o = CGPoint(x: 8, y: size.height - 8)
-            var p = Path()
-            p.move(to: o); p.addLine(to: CGPoint(x: o.x, y: o.y - 20))
-            p.move(to: o); p.addLine(to: CGPoint(x: o.x + 14, y: o.y - 6))
-            p.move(to: o); p.addLine(to: CGPoint(x: o.x + 16, y: o.y + 4))
-            ctx.stroke(p, with: .color(Palette.sub), lineWidth: 1)
-            ctx.draw(Text("Z").font(.system(size: 8)).foregroundStyle(Palette.sub), at: CGPoint(x: o.x, y: o.y - 26))
-            ctx.draw(Text("Y").font(.system(size: 8)).foregroundStyle(Palette.sub), at: CGPoint(x: o.x + 19, y: o.y - 8))
-            ctx.draw(Text("X").font(.system(size: 8)).foregroundStyle(Palette.sub), at: CGPoint(x: o.x + 21, y: o.y + 6))
-        }
-        .frame(width: 34, height: 40)
-        .accessibilityHidden(true)
-    }
-}
-
 /// The technical drawing of a shaft in the installer's sidebar.
 struct BlueprintShaft: View {
     var body: some View {

@@ -94,6 +94,7 @@ static void drawFilling(CGContextRef context, CGImageRef image)
 {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         SWStoredModel *model = modelOf(url);
+        SCNScene *scene = model ? SWSceneWithModel(model, YES) : nil;
         id image = model ? nil : CFBridgingRelease(SWCopyStoredPreview(url));
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!model && !image)
@@ -105,7 +106,7 @@ static void drawFilling(CGContextRef context, CGImageRef image)
             if (model)
             {
                 SWModelView *shown = [[SWModelView alloc] initWithFrame:self.view.bounds];
-                shown.model = model;
+                [shown showModel:model scene:scene];
                 view = shown;
             }
             else
