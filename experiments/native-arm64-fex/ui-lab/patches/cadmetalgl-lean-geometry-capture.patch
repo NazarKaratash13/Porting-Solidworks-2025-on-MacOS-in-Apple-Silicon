@@ -1,0 +1,226 @@
+diff --git a/src/core/shader/geometry.cpp b/src/core/shader/geometry.cpp
+index ceab580..358c177 100644
+--- a/src/core/shader/geometry.cpp
++++ b/src/core/shader/geometry.cpp
+@@ -248,6 +248,7 @@ std::string renameGlIn(const std::string& text, GeometryShaderInfo& info) {
+             info.readsCullDistance = true;
+             out += "wmgl_in_culldistance[" + index + "]";
+         } else {
++            info.readsPosition = true;
+             out += "wmgl_in_position[" + index + "]";
+         }
+         i = j;
+@@ -559,7 +560,10 @@ void matchGeometryInputs(GeometryShaderInfo& info, const std::vector<StageOutput
+ }
+ 
+ std::vector<std::string> geometryCaptureVaryings(const GeometryShaderInfo& info) {
+-    std::vector<std::string> varyings = {"gl_Position"};
++    std::vector<std::string> varyings;
++    // CAD edges often leave it to the geometry shader: 16 bytes less for each of millions of vertices.
++    if (info.readsPosition || (info.inputs.empty() && !info.readsPointSize && !info.readsClipDistance && !info.readsCullDistance))
++        varyings.push_back("gl_Position");
+     if (info.readsPointSize) varyings.push_back("gl_PointSize");
+     if (info.readsClipDistance) varyings.push_back("gl_ClipDistance");
+     if (info.readsCullDistance) varyings.push_back("gl_CullDistance");
+diff --git a/src/core/shader/geometry.h b/src/core/shader/geometry.h
+index b4459cd..ff79052 100644
+--- a/src/core/shader/geometry.h
++++ b/src/core/shader/geometry.h
+@@ -62,7 +62,7 @@ struct GeometryShaderInfo {
+     int invocations = 1;      // GL 4.0 instancing: layout(invocations = N)
+     std::vector<GeometryVar> inputs;   // user inputs (each an array of verticesIn elements)
+     std::vector<GeometryVar> outputs;  // user outputs
+-    bool readsPointSize = false, readsClipDistance = false, readsCullDistance = false;
++    bool readsPosition = false, readsPointSize = false, readsClipDistance = false, readsCullDistance = false;
+     int inputClipDistances = 0, inputCullDistances = 0;
+     bool writesPointSize = false, writesLayer = false, writesPrimitiveId = false, writesViewportIndex = false;
+     int outputClipDistances = 0, outputCullDistances = 0;
+@@ -84,8 +84,8 @@ bool parseGeometryGlsl(const std::string& glsl, GeometryShaderInfo& info, std::s
+ // 4.4.1; SpaceEngine's orbits, issue #35) are captured from that output.
+ void matchGeometryInputs(GeometryShaderInfo& info, const std::vector<StageOutputVar>& vertexOutputs);
+ 
+-// Varyings the capture pass must write: gl_Position, the user inputs and the
+-// built-ins the shader reads, named as transform feedback varyings.
++// Varyings the capture pass must write: the user inputs and the built-ins the
++// shader reads, named as transform feedback varyings.
+ std::vector<std::string> geometryCaptureVaryings(const GeometryShaderInfo& info);
+ 
+ struct GeometrySources {
+diff --git a/tests/gpu/geometry_tests.cpp b/tests/gpu/geometry_tests.cpp
+index 7b80650..9443448 100644
+--- a/tests/gpu/geometry_tests.cpp
++++ b/tests/gpu/geometry_tests.cpp
+@@ -1,5 +1,9 @@
+ // Geometry shader emulation (core/shader/geometry.h).
++#include <algorithm>
++#include <chrono>
++#include <cmath>
+ #include <cstdlib>
++#include <thread>
+ #include <utility>
+ 
+ #include "gpu.h"
+@@ -777,3 +781,131 @@ void main() {
+     glDeleteVertexArrays(1, &vao);
+     CHECK_GL();
+ }
++
++// WMGL_BENCH_EDGES=8400000: a frame of that many edges in 620 draws, each a line that a geometry shader
++// keeps only where the outline of a part is (one face towards the eye, one away), as SOLIDWORKS draws them.
++// Not a check: without the variable it does nothing.
++TEST(gpu_bench_edges) {
++    const char* wanted = std::getenv("WMGL_BENCH_EDGES");
++    const int edges = wanted ? std::atoi(wanted) : 0;
++    if (edges < 1) return;
++    gpu::Fixture fx(3257, 1887, true, 43);
++    CHECK(fx.ok);
++    if (!fx.ok) return;
++    constexpr int kDraws = 620, kParts = 100;
++    const int perDraw = edges / kDraws, vertices = perDraw * 2 * kParts;
++    // position, and the normals of the faces beside the edge.
++    std::vector<float> data(static_cast<size_t>(vertices) * 9);
++    uint32_t seed = 1;
++    const auto random = [&seed] { return static_cast<float>((seed = seed * 1664525u + 1013904223u) >> 8) / 8388608.0f - 1.0f; };
++    for (int e = 0; e < vertices / 2; ++e) {
++        const float at[3] = {random(), random(), random()}, along[2] = {random() * 0.004f, random() * 0.004f};
++        const float n[3] = {random(), random(), random() * 0.05f};
++        for (int v = 0; v < 2; ++v) {
++            float* to = &data[static_cast<size_t>(e * 2 + v) * 9];
++            for (int k = 0; k < 3; ++k) {
++                to[k] = at[k] + (v && k < 2 ? along[k] : 0.0f);
++                to[3 + k] = n[k];
++                to[6 + k] = n[k] + random() * 0.05f;
++            }
++        }
++    }
++    GLuint vao, buffer, texture, texels;
++    glGenVertexArrays(1, &vao);
++    glBindVertexArray(vao);
++    glGenBuffers(1, &buffer);
++    glBindBuffer(GL_ARRAY_BUFFER, buffer);
++    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.size() * 4), data.data(), GL_STATIC_DRAW);
++    for (GLuint a = 0; a < 3; ++a) {
++        glEnableVertexAttribArray(a);
++        glVertexAttribPointer(a, 3, GL_FLOAT, GL_FALSE, 36, reinterpret_cast<const void*>(static_cast<uintptr_t>(a * 12)));
++    }
++    glGenBuffers(1, &texels);
++    glBindBuffer(GL_TEXTURE_BUFFER, texels);
++    glBufferData(GL_TEXTURE_BUFFER, static_cast<GLsizeiptr>(data.size() * 4), data.data(), GL_STATIC_DRAW);
++    glGenTextures(1, &texture);
++    glBindTexture(GL_TEXTURE_BUFFER, texture);
++    glTexBuffer(GL_TEXTURE_BUFFER, GL_R32F, texels);
++
++#define EDGE_VERTEX                                                                                                  \
++    "uniform vec4 turn; vec3 view(vec3 v){ return vec3(v.x*turn.x-v.z*turn.y,v.y,v.x*turn.y+v.z*turn.x); }\n"
++#define EDGE_KEPT "bool kept(vec3 a,vec3 b,vec3 m,vec3 n){ vec3 e=normalize((a+b)*0.5-vec3(0,0,9)); return dot(e,m)*dot(e,n)<=0.0; }\n"
++    const auto build = [](const char* vs, const char* gs) {
++        const GLuint p = glCreateProgram();
++        const std::pair<GLenum, const char*> stages[] = {
++            {GL_VERTEX_SHADER, vs}, {GL_GEOMETRY_SHADER, gs},
++            {GL_FRAGMENT_SHADER, "#version 430\nin vec4 world; out vec4 color; void main(){ color=vec4(world.xyz*0.001,1); }"}};
++        for (const auto& [stage, source] : stages) {
++            if (!source) continue;
++            const GLuint s = glCreateShader(stage);
++            glShaderSource(s, 1, &source, nullptr);
++            glCompileShader(s);
++            glAttachShader(p, s);
++            glDeleteShader(s);
++        }
++        glLinkProgram(p);
++        GLint ok = 0;
++        glGetProgramiv(p, GL_LINK_STATUS, &ok);
++        CHECK(ok);
++        return p;
++    };
++    struct Way { const char* name; GLuint program; int pause; };
++    const char* const vertex = "#version 430\n" EDGE_VERTEX
++        "layout(location=0) in vec3 position; layout(location=1) in vec3 normal; layout(location=2) in vec3 tangent;\n"
++        "out vec4 face, place, model, other;\n"
++        "void main(){ face=vec4(view(tangent),0); place=vec4(view(position),1); model=vec4(position,1); other=vec4(view(normal),0); }";
++    const GLuint geometry = build(vertex,
++        "#version 430\n" EDGE_KEPT
++        "layout(lines) in; layout(line_strip,max_vertices=2) out; in vec4 face[],place[],model[],other[]; out vec4 world;\n"
++        "void main(){ if(!kept(place[0].xyz,place[1].xyz,face[0].xyz,other[0].xyz)) return;\n"
++        " for(int i=0;i<2;++i){ world=model[i]; gl_Position=vec4(place[i].xy*0.9,place[i].z*0.1,1); EmitVertex(); } EndPrimitive(); }");
++    // The same with a gl_Position that is captured for it.
++    const GLuint positioned = build(vertex,
++        "#version 430\n" EDGE_KEPT
++        "layout(lines) in; layout(line_strip,max_vertices=2) out; in vec4 face[],place[],model[],other[]; out vec4 world;\n"
++        "uniform vec4 turn; void main(){ if(!kept(place[0].xyz,place[1].xyz,face[0].xyz,other[0].xyz)) return;\n"
++        " for(int i=0;i<2;++i){ world=model[i]; gl_Position=vec4(place[i].xy*0.9,place[i].z*0.1,1)+gl_in[i].gl_Position*turn.z;"
++        " EmitVertex(); } EndPrimitive(); }");
++    // What it could cost: each of an edge's two vertices reads both and decides, with nothing stored between.
++    const GLuint pulled = build(
++        "#version 430\n" EDGE_VERTEX EDGE_KEPT
++        "uniform samplerBuffer edges; out vec4 world;\n"
++        "vec3 at(int i,int k){ i=i*9+k; return vec3(texelFetch(edges,i).r,texelFetch(edges,i+1).r,texelFetch(edges,i+2).r); }\n"
++        "void main(){ int e=gl_VertexID/2*2; vec3 a=at(e,0),b=at(e+1,0); world=vec4(0); gl_Position=vec4(2,2,2,1);\n"
++        " vec3 p=view(a),q=view(b); if(!kept(p,q,view(at(e,6)),view(at(e,3)))) return;\n"
++        " bool second=gl_VertexID!=e; world=vec4(second?b:a,1); vec3 c=second?q:p; gl_Position=vec4(c.xy*0.9,c.z*0.1,1); }", nullptr);
++    const GLuint plain = build(
++        "#version 430\n" EDGE_VERTEX "layout(location=0) in vec3 position; out vec4 world;\n"
++        "void main(){ vec3 p=view(position); world=vec4(position,1); gl_Position=vec4(p.xy*0.9,p.z*0.1,1); }", nullptr);
++    glEnable(GL_DEPTH_TEST);
++    glDepthFunc(GL_LEQUAL);
++    glClearColor(1, 1, 1, 1);
++    glClearDepth(1);
++    for (const Way& way : {Way{"geometry shader", geometry, 0}, Way{"geometry shader that reads gl_Position", positioned, 0}, Way{"geometry shader after 1.5 s of rest", geometry, 1500},
++                           Way{"vertices read both ends", pulled, 0}, Way{"every edge, no shader", plain, 0}}) {
++        glUseProgram(way.program);
++        glUniform1i(glGetUniformLocation(way.program, "edges"), 0);
++        std::vector<double> ms;
++        for (int frame = 0; frame < (way.pause ? 6 : 24); ++frame) {
++            if (way.pause) std::this_thread::sleep_for(std::chrono::milliseconds(way.pause));
++            const auto start = std::chrono::steady_clock::now();
++            glUniform4f(glGetUniformLocation(way.program, "turn"), std::cos(frame * 0.01f), std::sin(frame * 0.01f), 0, 0);
++            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++            for (int d = 0; d < kDraws; ++d) glDrawArrays(GL_LINES, d % kParts * perDraw * 2, perDraw * 2);
++            glFinish();
++            const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
++            if (frame > 1) ms.push_back(took.count());
++        }
++        std::sort(ms.begin(), ms.end());
++        std::printf("%d edges, %s: median %.1f ms, best %.1f, worst %.1f\n", perDraw * kDraws, way.name, ms[ms.size() / 2],
++                    ms.front(), ms.back());
++        CHECK_GL();
++    }
++#undef EDGE_VERTEX
++#undef EDGE_KEPT
++    for (const GLuint p : {geometry, positioned, pulled, plain}) glDeleteProgram(p);
++    glDeleteTextures(1, &texture);
++    glDeleteBuffers(1, &buffer);
++    glDeleteBuffers(1, &texels);
++    glDeleteVertexArrays(1, &vao);
++}
+diff --git a/tests/host/shader_tests.cpp b/tests/host/shader_tests.cpp
+index 2309877..24c5142 100644
+--- a/tests/host/shader_tests.cpp
++++ b/tests/host/shader_tests.cpp
+@@ -362,6 +362,27 @@ TEST(shader_geometry_emulation) {
+     CHECK(r.stages[static_cast<int>(Stage::Vertex)].mslNoRaster.find("[[buffer(16)]]") != std::string::npos);
+ }
+ 
++// Only what the geometry shader reads is captured: these edges have no gl_Position until it gives them one.
++TEST(shader_geometry_captures_what_is_read) {
++    const auto stride = [](const char* geometry) {
++        LinkInput in;
++        in.shaders.push_back({Stage::Vertex, "#version 330 core\nin vec4 pos; out vec3 view; void main() { view = pos.xyz; }\n"});
++        in.shaders.push_back({Stage::Geometry, geometry});
++        in.shaders.push_back({Stage::Fragment, "#version 330 core\nout vec4 color; void main() { color = vec4(1.0); }\n"});
++        LinkResult r = link(in);
++        if (!r.ok) std::fprintf(stderr, "%s\n", r.log.c_str());
++        CHECK(r.ok && r.geometry.active && r.geometry.inlineVertices == 2);
++        return r.geometry.inputStride;
++    };
++    CHECK_EQ(stride("#version 330 core\nlayout(lines) in; layout(line_strip, max_vertices = 2) out; in vec3 view[];\n"
++                    "void main() { if (view[0].z * view[1].z > 0.0) return;\n"
++                    "    for (int i = 0; i < 2; ++i) { gl_Position = vec4(view[i], 1.0); EmitVertex(); } }\n"), 3u);
++    CHECK_EQ(stride("#version 330 core\nlayout(lines) in; layout(line_strip, max_vertices = 2) out; in vec3 view[];\n"
++                    "void main() { for (int i = 0; i < 2; ++i) { gl_Position = gl_in[i].gl_Position + vec4(view[i], 1.0); EmitVertex(); } }\n"), 7u);
++    CHECK_EQ(stride("#version 330 core\nlayout(lines) in; layout(line_strip, max_vertices = 2) out;\n"
++                    "void main() { for (int i = 0; i < 2; ++i) { gl_Position = vec4(float(i)); EmitVertex(); } }\n"), 4u);
++}
++
+ TEST(shader_fragment_point_coord_and_flat) {
+     LinkInput in;
+     in.shaders.push_back({Stage::Vertex, "#version 330 core\nin vec4 pos; flat out int id; void main() { id = 1; gl_Position = pos; }\n"});

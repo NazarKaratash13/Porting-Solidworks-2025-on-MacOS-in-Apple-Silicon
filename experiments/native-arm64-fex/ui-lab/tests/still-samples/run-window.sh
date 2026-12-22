@@ -15,7 +15,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 cp "$overlay/aarch64-windows/opengl32.dll" "$overlay/aarch64-windows/cadmetalgl.dll" "$work/"
 export WINEPREFIX="$work/prefix" WINEDLLPATH="$overlay" WINEDLLOVERRIDES="opengl32=n,b;cadmetalgl=n,b;mscoree=;mshtml=" \
     WINEDEBUG=-all WINEMETALGL_SMAA=1 WINEMETALGL_STILL_SAMPLES="${WINEMETALGL_STILL_SAMPLES:-16}" \
-    WINEMETALGL_LOG=wine:3,surface:3
+    WINEMETALGL_LOG=wine:3,pe:3,surface:3
 [ -d "$WINEPREFIX" ] || "$WINE" wineboot -i > "$work/wineboot.log" 2>&1
 status=0
 "$WINE" "$work/still_window.exe" > "$work/still_window.log" 2>&1 || status=$?

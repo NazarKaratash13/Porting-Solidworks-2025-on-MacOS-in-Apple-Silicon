@@ -281,7 +281,7 @@ index 14596de..0dbff93 100644
      if (!dlsym( handle, "wmgl_log_write" ))
          WMGL_ERR( "this WineMetalGL core is older than the module (it has no log): messages go to stderr\n" );
 diff --git a/src/wine/unix/unix_wgl.c b/src/wine/unix/unix_wgl.c
-index efc821e..a7804eb 100644
+index efc821e..6e01168 100644
 --- a/src/wine/unix/unix_wgl.c
 +++ b/src/wine/unix/unix_wgl.c
 @@ -719,6 +719,7 @@ NTSTATUS wmgl_unix_swap_buffers( void *args )
@@ -313,6 +313,15 @@ index efc821e..a7804eb 100644
  NTSTATUS wmgl_unix_swap_interval( void *args )
  {
      struct wmgl_swap_interval_params *params = args;
+@@ -737,6 +752,8 @@ NTSTATUS wmgl_unix_swap_interval( void *args )
+     params->ret = FALSE;
+     if (current_context && (window = find_window( current_draw_hwnd, FALSE )) && window->surface)
+     {
++        if (window->interval != params->interval)
++            WMGL_TRACE( "window %#llx: swap interval %d\n", (unsigned long long)params->window.hwnd, params->interval );
+         window->interval = params->interval;
+         wmgl.surface_flush( window->surface, WMGL_FLUSH_INTERVAL, window->width, window->height, window->interval );
+         params->ret = TRUE;
 diff --git a/src/wine/unix/wmgl_unix.h b/src/wine/unix/wmgl_unix.h
 index d9480f4..b23b01e 100644
 --- a/src/wine/unix/wmgl_unix.h
