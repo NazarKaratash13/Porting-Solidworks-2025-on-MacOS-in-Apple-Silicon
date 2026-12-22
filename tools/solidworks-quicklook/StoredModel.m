@@ -43,7 +43,7 @@ typedef struct { size_t mapped, unused; } SWBlock;
 
 static void *pagedAllocate(CFIndex size, CFOptionFlags hint, void *info)
 {
-    enum { least = 65536 };
+    enum { least = 16384 };
     if (size <= 0 || (size_t)size > SIZE_MAX / 2) return NULL;
     size_t whole = (size_t)size + sizeof(SWBlock);
     SWBlock *block;
