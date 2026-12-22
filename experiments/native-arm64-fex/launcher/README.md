@@ -48,7 +48,7 @@ In `config.json` the main installation stays at the top level, where earlier lau
 
 You need Xcode command-line tools and Python 3.11 or later, plus three prepared inputs:
 
-1. **The CADMetalGL overlay.** Check out [WineMetalGL `72df1b5`](https://github.com/MetalSharp/WineMetalGL/tree/72df1b5d59ec6d7e4e8eb0514c2f3779a8170321) and apply `../patches/winemetalgl-4.1.0-cadmetalgl.patch`, then `../patches/cadmetalgl-gl4-realview-core.patch`. Build the core with CMake (target `winemetalgl_core`). Concatenate the bridge patches in order: `cadmetalgl-window-shape-holes.patch`, `cadmetalgl-swap-copy.patch`, `cadmetalgl-choose-swap-copy.patch`, `cadmetalgl-moving-holes.patch`, `cadmetalgl-four-samples.patch`, `cadmetalgl-sharp-reflections.patch`, `cadmetalgl-window-size.patch`, `cadmetalgl-ancestor-regions.patch`. Then run:
+1. **The CADMetalGL overlay.** Check out [WineMetalGL `72df1b5`](https://github.com/MetalSharp/WineMetalGL/tree/72df1b5d59ec6d7e4e8eb0514c2f3779a8170321) and apply `../patches/winemetalgl-4.1.0-cadmetalgl.patch`, then `../patches/cadmetalgl-gl4-realview-core.patch`. Build the core with CMake (target `winemetalgl_core`). Concatenate the bridge patches in order: `cadmetalgl-window-shape-holes.patch`, `cadmetalgl-swap-copy.patch`, `cadmetalgl-choose-swap-copy.patch`, `cadmetalgl-moving-holes.patch`, `cadmetalgl-four-samples.patch`, `cadmetalgl-sharp-reflections.patch`, `cadmetalgl-window-size.patch`. Then run:
    ```sh
    python3 ../build-overlay.py /path/to/wine-headers/ --llvm-bin /path/to/llvm-mingw/bin \
      --core build/libwinemetalgl.dylib --source /path/to/patched/WineMetalGL \
