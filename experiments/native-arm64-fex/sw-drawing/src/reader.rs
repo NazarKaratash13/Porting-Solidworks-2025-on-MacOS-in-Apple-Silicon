@@ -120,8 +120,10 @@ impl<'a> Reader<'a> {
         let n = self.count(n.min(u32::MAX as usize) as u32, 2, "string too long")?;
         let units: Vec<u16> = self
             .bytes(2 * n)?
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
             .collect();
         Ok(String::from_utf16_lossy(&units))
     }

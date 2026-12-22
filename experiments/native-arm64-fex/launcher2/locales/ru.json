@@ -1,6 +1,11 @@
 {
   "drawing.print": "Напечатать чертёж…",
-  "drawing.export_pdf": "Экспортировать чертёж в PDF…",
+  "drawing.export_pdf": "Экспортировать открытый чертёж в PDF…",
+  "drawing.save_pdf": "Сохранить в PDF…",
+  "drawing.finder": "Сохранить чертёж в PDF",
+  "drawing.saved": "PDF сохранён: {name}",
+  "drawing.saved_incomplete": "PDF сохранён: {name}. Часть чертежа без SOLIDWORKS получить не удалось: проверьте его перед печатью.",
+  "error.drawing_no_data": "В этом чертеже нет листов, которые можно прочитать без SOLIDWORKS. Откройте его там и сохраните заново.",
   "installer.trial": "Пробная установка…",
  "_meta": {"name": "Русский", "english": "Russian", "dir": "ltr", "fallback": "en"},
 

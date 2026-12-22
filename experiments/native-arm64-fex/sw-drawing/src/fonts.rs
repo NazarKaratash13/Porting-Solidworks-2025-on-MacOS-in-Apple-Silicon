@@ -117,7 +117,9 @@ fn names(path: &Path, out: &mut Vec<Entry>) -> Option<()> {
         let tables = part(start + 12, 16 * count)?;
         let table = |tag: &[u8; 4]| {
             tables
-                .chunks_exact(16)
+                .as_chunks::<16>()
+                .0
+                .iter()
                 .find(|t| &t[..4] == tag)
                 .and_then(|t| Some((be32(t, 8)?, be32(t, 12)?)))
         };
@@ -152,8 +154,10 @@ fn names(path: &Path, out: &mut Vec<Entry>) -> Option<()> {
                 raw.iter().map(|&b| b as char).collect()
             } else {
                 String::from_utf16_lossy(
-                    &raw.chunks_exact(2)
-                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    &raw.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_be_bytes(*c))
                         .collect::<Vec<_>>(),
                 )
             };

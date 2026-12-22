@@ -12,6 +12,7 @@ pub mod activity;
 pub mod api;
 pub mod catalog;
 pub mod dates;
+pub mod drawings;
 pub mod error;
 pub mod ffi;
 pub mod fsx;

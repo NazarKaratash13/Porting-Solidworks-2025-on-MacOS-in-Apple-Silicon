@@ -7,7 +7,8 @@ that display data; it never rebuilds a view from the model. So the PDF shows the
 
     cargo run --release -- [--fonts DIR]... [--sheets N] drawing.slddrw out.pdf
 
-Other languages use the static library and `include/sw_drawing.h`.
+Other languages use the static library and `include/sw_drawing.h`. In the app the crate is part of `port-core`: the
+launcher's "Save as PDF…" and the service "Save Drawing as PDF" of Finder's right click call `drawing.save_pdf`.
 
 ## What is in the file
 
@@ -23,6 +24,8 @@ the file; an unknown record stops it, and the caller is told that the drawing ca
 
 ## Limits
 
+- Shaded views are drawn as lines. A shaded section or shaded detail stores no outline at all, only its hatch: the PDF
+  lacks that outline and `skipped` counts the view. The shading itself is in `VBLists` as triangles and is not read yet.
 - Files saved by SOLIDWORKS 2014 or older use another container and are refused.
 - Fields such as the property links of the title block show the value of the last save.
 - A font that is not on the computer is replaced by a similar one, stretched to the stored width of the text. Give the
