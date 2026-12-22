@@ -367,7 +367,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
         }
         // Heuristics on the picture: empty icons, black holes, faint text; layout of the dialog.
         let seq = w.capture.unwrap_or(0);
-        for c in &w.controls {
+        for (idx, c) in w.controls.iter().enumerate() {
             let Some(px) = mapper.map(c.rect) else { continue };
             if c.has_content && !shows(px) {
                 continue; // NO_GLYPHS or NOT_PRESENTED below
@@ -384,6 +384,16 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                 let crop = save_crop(run, &image, px, &format!("{seq:04}-{:x}-off", c.hwnd & 0xffff_ffff));
                 out.push(
                     Finding::new("ui", "OFF_WINDOW", Severity::Low, format!("{window} → {} «{}»", c.class, short(&c.text)), format!("элемент выходит за окно на {} px; эвристика, проверить глазами", c.outside), "heuristic")
+                        .with_key(&[context, command, wclass, &control_key(c)])
+                        .with_evidence(crop),
+                );
+            }
+            let nested = !(w.top_level && c.parent == w.hwnd);
+            let clip = if nested { crate::checks::ancestor_clip(&w.controls, w.frame, idx) } else { 0 };
+            if clip >= 8 {
+                let crop = save_crop(run, &image, px, &format!("{seq:04}-{:x}-clip", c.hwnd & 0xffff_ffff));
+                out.push(
+                    Finding::new("ui", "CLIPPED_BY_PANEL", Severity::Low, format!("{window} → {} «{}»", c.class, short(&c.text)), format!("элемент обрезан контейнером выше по дереву на {clip} px (панель, вкладка, группа); эвристика, проверить глазами"), "heuristic")
                         .with_key(&[context, command, wclass, &control_key(c)])
                         .with_evidence(crop),
                 );
