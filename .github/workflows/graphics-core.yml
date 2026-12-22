@@ -1,0 +1,32 @@
+name: graphics core
+# CADMetalGL's core with every core patch, built and tested on the runner's Apple silicon GPU (no Wine, no CAD).
+on:
+  push:
+    paths:
+      - .github/workflows/graphics-core.yml
+      - experiments/native-arm64-fex/patches/*.patch
+      - experiments/native-arm64-fex/ui-lab/patches/cadmetalgl-*.patch
+      - experiments/native-arm64-fex/try-*.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the core and run its tests
+        env:
+          TRY_CORE_WORK: ${{ runner.temp }}/core
+        run: |
+          sh experiments/native-arm64-fex/try-smooth-view.sh --build-only
+          tail -1 "$TRY_CORE_WORK/gpu-tests.log"
+          ! grep -E '^FAIL' "$TRY_CORE_WORK/gpu-tests.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: graphics-core-logs
+          path: ${{ runner.temp }}/core/*.log

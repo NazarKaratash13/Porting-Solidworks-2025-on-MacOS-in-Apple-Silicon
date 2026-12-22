@@ -19,9 +19,11 @@
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
 support="$HOME/Library/Application Support/SOLIDWORKS ARM64"
-work=${LINE_STIPPLE_WORK:-"$HOME/swlab/line-stipple"}
-overlay="$support/overlay-line-stipple"
-session="$support/session-line-stipple.json"
+# try-smooth-view.sh tries more core patches in the same way, under a name of its own.
+name=${TRY_CORE_NAME:-line-stipple}
+work=${TRY_CORE_WORK:-${LINE_STIPPLE_WORK:-"$HOME/swlab/$name"}}
+overlay="$support/overlay-$name"
+session="$support/session-$name.json"
 # --capture (first option): also record a few frames of GL calls once SOLIDWORKS is up (CADMetalGL's
 # frame capture, ~/Library/Logs/WineMetalGL/capture-frame) and sum up their line calls in frame-lines.txt.
 capture=0
@@ -50,7 +52,7 @@ git -C "$work/source" reset -q --hard "$base"
 git -C "$work/source" clean -qfdx
 for patch in winemetalgl-4.1.0-cadmetalgl cadmetalgl-gl4-realview-core cadmetalgl-transient-memory \
              cadmetalgl-inline-geometry-shader cadmetalgl-gpu-texture-clear cadmetalgl-gpu-draw-count \
-             cadmetalgl-line-stipple; do
+             cadmetalgl-line-stipple ${TRY_CORE_PATCHES:-}; do
     # The core patches of the release inputs, in order (ui-lab/patches holds unreleased experiments).
     file="$guide/patches/$patch.patch"
     [ -f "$file" ] || file="$guide/ui-lab/patches/$patch.patch"
@@ -114,9 +116,11 @@ for candidate in "$engine/../python/bin/python3.11" /opt/homebrew/bin/python3 /u
 done
 [ -n "$python" ] || { echo "No arm64 Python 3.11 or later." >&2; exit 1; }
 [ "$#" -gt 0 ] || set -- --graphics balanced
-echo "Starting SOLIDWORKS with the dashed-line core. Check: a part with a hole, View > Display > Hidden Lines Visible;"
-echo "a sketch with a centerline or construction line. With --gl-log draw:2 the summary after SOLIDWORKS quits says"
-echo "which path its lines took. To undo: sh $0 --remove"
+echo "Starting SOLIDWORKS with the $name core. To undo: run this script again with --remove."
+if [ "$name" = line-stipple ]; then
+    echo "Check: a part with a hole, View > Display > Hidden Lines Visible; a sketch with a centerline or construction"
+    echo "line. With --gl-log draw:2 the summary after SOLIDWORKS quits says which path its lines took."
+fi
 cd "$engine"
 frames_dir="$HOME/Library/Logs/WineMetalGL"
 capturer=""
