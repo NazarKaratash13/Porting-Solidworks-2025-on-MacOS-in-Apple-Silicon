@@ -159,6 +159,26 @@ pub struct ViewRecord {
     pub saved: bool,
     #[serde(default)]
     pub note: String,
+    /// Pixels of the reference per unit of `view` (2 on Retina); 0 in runs recorded before it.
+    #[serde(default)]
+    pub scale: u32,
+    /// Panels lying over the view (FeatureManager, PropertyManager): not compared.
+    #[serde(default)]
+    pub covered: Vec<Rect>,
+}
+
+/// The parts of the view that other windows cover. A window over half the view or more is what
+/// holds the view (or lies behind it), not a panel on top.
+pub fn covering(view: Rect, others: &[Rect]) -> Vec<Rect> {
+    let area = |r: Rect| i64::from((r[2] - r[0]).max(0)) * i64::from((r[3] - r[1]).max(0));
+    let mut out: Vec<Rect> = others
+        .iter()
+        .map(|o| [o[0].max(view[0]), o[1].max(view[1]), o[2].min(view[2]), o[3].min(view[3])])
+        .filter(|c| area(*c) > 0 && area(*c) * 2 < area(view))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub fn parse_line(line: &str) -> Option<Event> {
@@ -242,9 +262,42 @@ pub fn ack(seq: u32, ok: bool) -> String {
     format!("ack {seq} {}\n", if ok { "ok" } else { "fail" })
 }
 
+/// Undo a Wine DPI-mapping artefact in a screen coordinate. For a process that is not DPI aware on a
+/// Retina Mac, a slightly negative physical coordinate comes back as (2^32 + 96 * p) / dpi: the
+/// graphics view at x = -1 was reported as 22369620 (22.12, DPI 192), so no view could be found on
+/// the screen picture. Real coordinates are never near these values; anything else is unchanged.
+pub fn unwrap_coordinate(v: i32) -> i32 {
+    for dpi in [96i64, 120, 144, 168, 192, 240, 288] {
+        let wrap = ((1i64 << 32) + dpi / 2) / dpi;
+        if (i64::from(v) - wrap).abs() <= 65_536 {
+            return (i64::from(v) - wrap) as i32;
+        }
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapped_negative_coordinate_is_restored() {
+        // The view of the run of 22.12: left 22369620, right 22371249, true position -1..1628.
+        assert_eq!(unwrap_coordinate(22_369_620), -1);
+        assert_eq!(unwrap_coordinate(22_369_620) + 1629, 1628);
+        assert_eq!(unwrap_coordinate(29_826_161), -1);
+        for v in [-32_000, -1, 0, 39, 1800, 10_000] {
+            assert_eq!(unwrap_coordinate(v), v);
+        }
+    }
+
+    #[test]
+    fn panels_over_the_view_are_found_and_its_containers_are_not() {
+        // The view and the windows of the Mac run of 22.12: the tree panel lies over its left edge.
+        let view = [-1, 144, 1628, 1088];
+        let found = covering(view, &[[0, 212, 178, 1085], [0, 39, 1800, 1120], [1700, 0, 1800, 100]]);
+        assert_eq!(found, [[0, 212, 178, 1085]]);
+    }
 
     #[test]
     fn events_round_trip_as_tagged_json_lines() {

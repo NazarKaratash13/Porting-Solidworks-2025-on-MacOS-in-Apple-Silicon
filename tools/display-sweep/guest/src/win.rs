@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use sweep_core::protocol::{ControlRecord, Rect, WindowRecord};
+use sweep_core::protocol::{unwrap_coordinate, ControlRecord, Rect, WindowRecord};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -35,7 +35,7 @@ pub fn rect_of(h: HWND) -> Rect {
     unsafe {
         let _ = GetWindowRect(h, &mut r);
     }
-    [r.left, r.top, r.right, r.bottom]
+    [r.left, r.top, r.right, r.bottom].map(unwrap_coordinate)
 }
 
 /// Screen rectangle of the client area: the graphics view of SOLIDWORKS is a client area.
@@ -46,7 +46,8 @@ pub fn client_on_screen(h: HWND) -> Rect {
         let _ = GetClientRect(h, &mut r);
         let _ = ClientToScreen(h, &mut origin);
     }
-    [origin.x, origin.y, origin.x + r.right, origin.y + r.bottom]
+    let (x, y) = (unwrap_coordinate(origin.x), unwrap_coordinate(origin.y));
+    [x, y, x + r.right, y + r.bottom]
 }
 
 pub fn class_of(h: HWND) -> String {
@@ -147,6 +148,10 @@ pub fn new_groups(before: &BTreeSet<u64>, after: &BTreeSet<u64>) -> Vec<(u64, Ve
     let mut groups: Vec<(u64, Vec<u64>)> = Vec::new();
     for &h in &fresh {
         let top = root(h);
+        // A tooltip comes and goes by itself: it is not what the command opened.
+        if class_of(hwnd(top)) == "tooltips_class32" {
+            continue;
+        }
         // Only the highest new window of each branch starts a group.
         let mut p = parent(h);
         let mut nested = false;
@@ -166,6 +171,13 @@ pub fn new_groups(before: &BTreeSet<u64>, after: &BTreeSet<u64>) -> Vec<(u64, Ve
         }
     }
     groups
+}
+
+/// Only drawing surfaces of SOLIDWORKS (split graphics views), no dialog and no controls: a new
+/// layout of the document that stays, not a page left open.
+pub fn only_canvas(h: u64) -> bool {
+    let canvas = |h: HWND| class_of(h).starts_with("Afx:");
+    canvas(hwnd(h)) && descendants(hwnd(h)).into_iter().all(canvas)
 }
 
 /// What the main window shows around the document: every visible child of the frame with some
@@ -315,6 +327,92 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
+/// The visible standard tab controls under these roots: (control, tabs, selected).
+pub fn tab_controls(roots: &[u64]) -> Vec<(u64, usize, usize)> {
+    const TCM_GETITEMCOUNT: u32 = 0x1304;
+    const TCM_GETCURSEL: u32 = 0x130B;
+    let mut out: Vec<(u64, usize, usize)> = Vec::new();
+    for &r in roots {
+        let mut list = vec![hwnd(r)];
+        list.extend(descendants(hwnd(r)));
+        for h in list {
+            if class_of(h).eq_ignore_ascii_case("SysTabControl32") && unsafe { IsWindowVisible(h) }.as_bool() {
+                let count = send(h, TCM_GETITEMCOUNT);
+                let selected = send(h, TCM_GETCURSEL);
+                if (2..=40).contains(&count) && selected < count && !out.iter().any(|(t, ..)| *t == handle(h)) {
+                    out.push((handle(h), count, selected));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn tree_message(control: u64, message: u32, code: usize, item: isize) -> isize {
+    let mut out = 0usize;
+    unsafe {
+        let _ = SendMessageTimeoutW(hwnd(control), message, WPARAM(code), LPARAM(item), SMTO_ABORTIFHUNG, 3000, Some(&mut out));
+    }
+    out as isize
+}
+
+/// The page lists of a dialog (the tree at the left of Options): each visible tree with its
+/// selected item and all the others, top to bottom. Item handles are plain values that hold
+/// in this process too. A tree without a selection is a list of data, not of pages.
+pub fn page_trees(top: u64) -> Vec<(u64, isize, Vec<isize>)> {
+    const TVM_GETNEXTITEM: u32 = 0x110A;
+    const NEXT: usize = 1;
+    const CHILD: usize = 4;
+    const CARET: usize = 9;
+    fn walk(control: u64, mut item: isize, depth: u32, out: &mut Vec<isize>) {
+        while item != 0 && out.len() < 80 {
+            out.push(item);
+            if depth > 0 {
+                walk(control, tree_message(control, TVM_GETNEXTITEM, CHILD, item), depth - 1, out);
+            }
+            item = tree_message(control, TVM_GETNEXTITEM, NEXT, item);
+        }
+    }
+    let mut out = Vec::new();
+    for h in descendants(hwnd(top)) {
+        if class_of(h).eq_ignore_ascii_case("SysTreeView32") && unsafe { IsWindowVisible(h) }.as_bool() {
+            let control = handle(h);
+            let selected = tree_message(control, TVM_GETNEXTITEM, CARET, 0);
+            let mut items = Vec::new();
+            walk(control, tree_message(control, TVM_GETNEXTITEM, 0, 0), 3, &mut items);
+            items.retain(|i| *i != selected);
+            if selected != 0 && !items.is_empty() {
+                out.push((control, selected, items));
+            }
+        }
+    }
+    out
+}
+
+/// Select an item of a tree, as a click on it does.
+/// What a window shows beside the tree `control`: its visible controls and their places, no texts.
+/// A list of data (the materials) leaves this alone; a tree of pages (Options) changes it.
+pub fn page_layout(top: u64, control: u64) -> Vec<(u64, Rect)> {
+    descendants(hwnd(top))
+        .into_iter()
+        .filter(|h| handle(*h) != control && unsafe { IsWindowVisible(*h) }.as_bool())
+        .map(|h| (handle(h), rect_of(h)))
+        .collect()
+}
+
+pub fn select_page(control: u64, item: isize) {
+    tree_message(control, 0x110B, 9, item);
+}
+
+/// Turn to a tab the way the keyboard does, so the dialog hears of it (TCM_SETCURFOCUS).
+pub fn select_tab(control: u64, index: usize) {
+    const TCM_SETCURFOCUS: u32 = 0x1330;
+    let mut out = 0usize;
+    unsafe {
+        let _ = SendMessageTimeoutW(hwnd(control), TCM_SETCURFOCUS, WPARAM(index), LPARAM(0), SMTO_ABORTIFHUNG, 3000, Some(&mut out));
+    }
+}
+
 /// Describe one group: the window (or new subtree) and the controls inside it.
 /// The text as a control shows it: "&&" is "&", a single "&" marks the access key.
 pub fn shown_text(text: &str) -> String {
@@ -383,6 +481,21 @@ fn outside_parent(h: HWND, rect: Rect) -> i32 {
         return 0;
     }
     [p[0] - rect[0], rect[2] - p[2], p[1] - rect[1], rect[3] - p[3]].into_iter().max().unwrap_or(0).max(0)
+}
+
+/// Rectangles of the visible windows of `top` that are neither the view, nor inside it, nor hold it.
+pub fn panels_beside(top: u64, view: u64) -> Vec<Rect> {
+    let mut family = BTreeSet::from([view]);
+    family.extend(descendants(hwnd(view)).into_iter().map(handle));
+    let mut up = parent(view);
+    while up != 0 && family.insert(up) {
+        up = parent(up);
+    }
+    descendants(hwnd(top))
+        .into_iter()
+        .filter(|h| !family.contains(&handle(*h)) && unsafe { IsWindowVisible(*h) }.as_bool())
+        .map(rect_of)
+        .collect()
 }
 
 pub fn describe(top: u64, roots: &[u64], view: Option<Rect>) -> WindowRecord {

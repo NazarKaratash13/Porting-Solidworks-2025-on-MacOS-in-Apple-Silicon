@@ -17,3 +17,5 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 sha2 = "0.10"
 base64 = "0.22"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+# Drawings as PDF. In this library because an app must not link two Rust static libraries.
+sw-drawing = { path = "../../../sw-drawing" }

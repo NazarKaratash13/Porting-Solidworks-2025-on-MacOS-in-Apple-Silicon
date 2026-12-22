@@ -42,7 +42,9 @@ pub fn match_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4
             let b = window.bounds.map(|v| v * scale);
             let error = (0..4).map(|i| (b[i] - target[i]).abs()).fold(0.0, f64::max);
             let tolerance = 4.0 * scale + 0.01 * tw.max(th);
-            if error <= tolerance && best.as_ref().is_none_or(|(e, ..)| error < *e) {
+            // WineMac keeps a window of the same size behind the main one for every document (the
+            // Dock menu): of equals take the oldest, which is the window itself.
+            if error <= tolerance && best.as_ref().is_none_or(|(e, id, ..)| error < *e || (error == *e && window.id < *id)) {
                 best = Some((error, window.id, window.bounds, scale));
             }
         }
@@ -67,6 +69,21 @@ pub fn match_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4
     None
 }
 
+/// `screencapture -l` of a sheet gives the picture of the window it hangs from. The bounds of that
+/// window, when the picture is not the size of the window asked for.
+fn sheet_owner(picture: (u32, u32), bounds: [f64; 4], windows: &[CocoaWindow]) -> Option<[f64; 4]> {
+    let fits = |b: [f64; 4]| {
+        [1.0, 2.0].iter().any(|d| {
+            let (w, h) = ((b[2] - b[0]) * d, (b[3] - b[1]) * d);
+            (f64::from(picture.0) - w).abs() <= 0.03 * w && (f64::from(picture.1) - h).abs() <= 0.03 * h
+        })
+    };
+    if fits(bounds) {
+        return None;
+    }
+    windows.iter().filter(|w| w.on_screen && fits(w.bounds)).min_by_key(|w| w.id).map(|w| w.bounds)
+}
+
 /// When WineMac shows no window of its own for a Win32 window: the smallest on-screen Cocoa
 /// window that holds its rectangle (its owner, usually the SOLIDWORKS main window).
 pub fn containing_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4], f64)> {
@@ -82,7 +99,7 @@ pub fn containing_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f
         })
         .min_by(|(a, sa), (b, sb)| {
             let area = |w: &CocoaWindow, s: f64| (w.bounds[2] - w.bounds[0]) * (w.bounds[3] - w.bounds[1]) * s * s;
-            area(a, *sa).total_cmp(&area(b, *sb))
+            area(a, *sa).total_cmp(&area(b, *sb)).then(a.id.cmp(&b.id))
         })
         .map(|(w, s)| (w.id, w.bounds, s))
 }
@@ -223,9 +240,14 @@ impl Screens {
         match output {
             Ok(o) if o.status.success() && file.is_file() => {
                 meta.status = "ok".into();
+                if let Some(owner) = image::image_dimensions(&file).ok().and_then(|size| sheet_owner(size, bounds, &windows)) {
+                    meta.cocoa_bounds = Some(owner);
+                    meta.containing = true;
+                    meta.sheet = true;
+                }
                 // A second picture a moment later: a control empty on the first may only not
                 // have been drawn yet. Only the window that holds it (not the owner) is retaken.
-                if !meta.containing {
+                if !meta.containing || meta.sheet {
                     std::thread::sleep(Duration::from_millis(1200));
                     let _ = Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-l", &id.to_string()]).arg(self.dir.join(format!("captures/{seq:04}-b.png"))).output();
                 }
@@ -264,6 +286,20 @@ impl Screens {
             .status()
             .is_ok_and(|s| s.success())
             && file.is_file()
+    }
+
+    /// Every on-screen window of SOLIDWORKS, one picture each (a message box over a hang).
+    fn all_windows(&mut self, into: &Path) {
+        if matches!(self.permission, Some(Err(_))) {
+            return;
+        }
+        let Some(pid) = self.pid() else { return };
+        for window in self.inventory(pid).iter().filter(|w| w.on_screen).take(12) {
+            let _ = Command::new("/usr/sbin/screencapture")
+                .args(["-x", "-o", "-l", &window.id.to_string()])
+                .arg(into.join(format!("window-{}.png", window.id)))
+                .status();
+        }
     }
 
     /// ReplayHost asks macOS (CGPreflightScreenCaptureAccess) whether this process may record
@@ -330,6 +366,49 @@ pub fn launcher_from_command(line: &str) -> Option<PathBuf> {
     app.ends_with(".app").then(|| PathBuf::from(app))
 }
 
+/// A part of Wine or a Windows service, which Wine stops itself once the last program is gone.
+fn is_service(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    ["services", "winedevice", "plugplay", "svchost", "rpcss", "explorer", "lsass", "fnplicensingservice", "fnplicensingservice64"]
+        .iter()
+        .any(|n| lower.contains(&format!("\\{n}.exe")))
+}
+
+/// Pids whose folder in `lsof -Fpn` output lies inside `root`. lsof writes bytes outside ASCII
+/// as \xNN unless the locale is UTF-8.
+fn folders_inside(listing: &[u8], root: &Path) -> std::collections::BTreeSet<u32> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut found = std::collections::BTreeSet::new();
+    let mut pid = None;
+    for line in listing.split(|b| *b == b'\n') {
+        match line.split_first() {
+            Some((b'p', rest)) => pid = std::str::from_utf8(rest).ok().and_then(|t| t.parse::<u32>().ok()),
+            Some((b'n', rest)) => {
+                let mut path = Vec::with_capacity(rest.len());
+                let mut i = 0;
+                while i < rest.len() {
+                    let code = (rest[i..].starts_with(b"\\x")).then(|| rest.get(i + 2..i + 4)).flatten();
+                    match code.and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                        Some(byte) => {
+                            path.push(byte);
+                            i += 4;
+                        }
+                        None => {
+                            path.push(rest[i]);
+                            i += 1;
+                        }
+                    }
+                }
+                if PathBuf::from(std::ffi::OsString::from_vec(path)).starts_with(root) {
+                    found.extend(pid);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 fn signal(pids: &[u32], name: &str) {
     if !pids.is_empty() {
         let _ = Command::new("/bin/kill").arg(format!("-{name}")).args(pids.iter().map(u32::to_string)).status();
@@ -368,8 +447,31 @@ impl Restarter {
             .collect()
     }
 
-    /// Stop every Wine process of the prefix: a hung SOLIDWORKS, a crash dialog, the guest.
+    /// Wine processes that run inside this prefix, by their current folder: pid and command.
+    fn inside_prefix(&self) -> Vec<(u32, String)> {
+        let all: Vec<(u32, String)> = processes().into_iter().filter(|(_, c)| c.to_ascii_lowercase().contains(".exe")).collect();
+        if all.is_empty() {
+            return all;
+        }
+        let list = all.iter().map(|(p, _)| p.to_string()).collect::<Vec<_>>().join(",");
+        let Ok(out) = Command::new("/usr/sbin/lsof").args(["-a", "-d", "cwd", "-Fpn", "-p", &list]).output() else { return Vec::new() };
+        let root = fs::canonicalize(&self.prefix).unwrap_or_else(|_| self.prefix.clone());
+        let mine = folders_inside(&out.stdout, &root);
+        all.into_iter().filter(|(p, _)| mine.contains(p)).collect()
+    }
+
+    /// Stop SOLIDWORKS and everything else in the prefix. Programs go first; Wine then ends its
+    /// services itself, among them the FlexNet one that writes the licence storage. Killing them
+    /// all at once (`wineserver -k`) is only for what is left after that.
     fn stop_wine(&self) {
+        let programs: Vec<u32> = self.inside_prefix().into_iter().filter(|(_, c)| !is_service(c)).map(|(p, _)| p).collect();
+        signal(&programs, "KILL");
+        for _ in 0..40 {
+            if self.inside_prefix().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
         let _ = Command::new(&self.wine_server).arg("-k").env("WINEPREFIX", &self.prefix).env_remove("WINESERVER").status();
         for _ in 0..30 {
             if !sldworks_running() {
@@ -385,6 +487,10 @@ impl Restarter {
             std::thread::sleep(Duration::from_secs(1));
         }
         signal(&self.engine_pids(), "TERM");
+        // Processes whose wineserver is gone are not reached by it (eight were found on 22.12).
+        let orphans: Vec<u32> = self.inside_prefix().into_iter().map(|(p, _)| p).collect();
+        signal(&orphans, "TERM");
+        std::thread::sleep(Duration::from_secs(if orphans.is_empty() { 0 } else { 3 }));
     }
 
     fn start(&self) -> Result<(), String> {
@@ -410,6 +516,50 @@ impl Restarter {
     }
 }
 
+/// Everything there is to see of a crash or a hang, taken before Wine is stopped. Answers the
+/// folder, relative to the run.
+fn diagnose(dir: &Path, number: usize, kind: &str, screens: &mut Screens, prefix: &Path, since: std::time::SystemTime) -> Option<String> {
+    let name = format!("diag/{number:02}-{kind}");
+    let into = dir.join(&name);
+    fs::create_dir_all(&into).ok()?;
+    let listed: String = processes()
+        .iter()
+        .filter(|(_, c)| [".exe", "wine", ENGINE].iter().any(|p| c.to_ascii_lowercase().contains(p)))
+        .map(|(pid, c)| format!("{pid} {c}\n"))
+        .collect();
+    let _ = fs::write(into.join("processes.txt"), listed);
+    if sldworks_running() {
+        screens.pid = None;
+        screens.all_windows(&into);
+        if let Some(pid) = screens.pid() {
+            // Where each thread stands: three seconds of the macOS sampler.
+            let _ = Command::new("/usr/bin/sample").args([&pid.to_string(), "3", "-file"]).arg(into.join("sample.txt")).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    }
+    let logs = crate::home().join("Library/Logs/SOLIDWORKS-ARM64");
+    crate::diag::collect_files(&into, prefix, &logs, dir, since);
+    Some(name)
+}
+
+/// The SOLIDWORKS activation wizards are programs of their own: SOLIDWORKS starts swactwiz.exe
+/// itself when its licence check asks for it, and a click there can move the licence.
+const LICENSE_PROGRAMS: [&str; 3] = ["swactwiz", "swactwiz_s", "copyoptwiz"];
+
+fn is_license_program(command: &str) -> bool {
+    // Only the program itself, not its arguments or a text that mentions it.
+    let lower = command.to_ascii_lowercase();
+    let Some(end) = lower.find(".exe") else { return false };
+    let path = lower[..end].split(" /").next().unwrap_or("");
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+    path.len() == end && LICENSE_PROGRAMS.contains(&name)
+}
+
+fn license_window() -> bool {
+    processes().iter().any(|(_, c)| is_license_program(c))
+}
+
+const LICENSE_NOTE: &str = "SOLIDWORKS открыл мастер активации лицензии; обход остановлен, в окне ничего не нажато, SOLIDWORKS не перезапускается. Закройте окно кнопкой «Отмена»";
+
 fn sldworks_running() -> bool {
     Command::new("/usr/bin/pgrep").args(["-i", "-f", "sldworks\\.exe"]).output().is_ok_and(|o| !o.stdout.is_empty())
 }
@@ -417,14 +567,25 @@ fn sldworks_running() -> bool {
 /// Wait until SOLIDWORKS shows its main window, then a little longer for it to finish starting.
 fn wait_for_solidworks(screens: &mut Screens, deadline: Instant) -> bool {
     let give_up = (Instant::now() + Duration::from_secs(600)).min(deadline);
+    let mut big_since: Option<Instant> = None;
     while Instant::now() < give_up {
+        if license_window() {
+            return false;
+        }
+        // The licence check starts its wizard some seconds after the splash screen is up.
+        if let Some(since) = big_since {
+            if since.elapsed() >= Duration::from_secs(25) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         screens.pid = None;
         if let Some(pid) = screens.pid() {
             let big = screens.inventory(pid).iter().any(|w| w.on_screen && w.bounds[2] - w.bounds[0] >= 600.0 && w.bounds[3] - w.bounds[1] >= 400.0);
             if big {
                 // The guest itself waits until SOLIDWORKS has been calm for a while.
-                std::thread::sleep(Duration::from_secs(5));
-                return true;
+                big_since = Some(Instant::now());
             }
         }
         std::thread::sleep(Duration::from_secs(2));
@@ -590,6 +751,8 @@ enum Ended {
     OutOfTime,
     /// The run folder reached --max-gb.
     Full,
+    /// The activation wizard of SOLIDWORKS is open: hands off.
+    License,
 }
 
 fn folder_size(dir: &Path) -> u64 {
@@ -621,7 +784,7 @@ struct Plan {
     command_seconds: Option<u64>,
 }
 
-fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event]) -> Plan {
+fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event], guest_args: &[std::ffi::OsString]) -> Plan {
     let done = protocol::progress(history);
     // --retry-no-ui: part commands that opened nothing before selections were tried run again.
     let mut again = std::collections::HashSet::new();
@@ -639,7 +802,10 @@ fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event]) 
     learner.add_run(history);
     let known = learner.knowledge();
     let mut cached: Vec<(&(String, String), &str)> = Vec::new();
-    if !options.all_commands {
+    // A walk limited by --limit or --only asks for those commands: leaving out the quiet ones would
+    // silently shrink it (a --quick check ran 7 of 15 on 22.12). The tester (--stress) takes all.
+    let limited = guest_args.iter().any(|a| a == "--limit" || a == "--only" || a == "--stress");
+    if !options.all_commands && !limited {
         cached.extend(known.quiet.iter().filter(|k| !done.done.contains(*k)).map(|k| (k, "quiet")));
         if options.budget_hours.is_some() {
             cached.extend(known.trouble.iter().filter(|k| !done.done.contains(*k)).map(|k| (k, "trouble")));
@@ -673,7 +839,7 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
     }
     let history = read_events(env.dir);
     let done = protocol::progress(&history);
-    let plan = plan(options, past, &history);
+    let plan = plan(options, past, &history, guest_args);
     fs::write(guest_dir.join("skip.txt"), &plan.skip).map_err(|e| e.to_string())?;
     fs::write(guest_dir.join("order.txt"), &plan.order).map_err(|e| e.to_string())?;
     // Which commands this run leaves to earlier ones, for the report.
@@ -731,10 +897,17 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
     let silence = Duration::from_secs(options.hang_seconds.max(30));
     let mut heard = Instant::now();
     let mut commands_seen = 0u32;
+    let mut license_checked = Instant::now() - Duration::from_secs(2);
     let mut current = ("view".to_string(), "setup".to_string());
     let ended = loop {
         if Instant::now() >= deadline {
             break Ended::OutOfTime;
+        }
+        if license_checked.elapsed() >= Duration::from_secs(1) {
+            license_checked = Instant::now();
+            if license_window() {
+                break Ended::License;
+            }
         }
         let line = match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(line) => line,
@@ -792,8 +965,25 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
             _ => {}
         }
     };
-    drop(events);
+    // Closing its stdin asks the guest to finish the command and put the registry settings back.
+    // Not with the activation wizard open: nothing more may be done in SOLIDWORKS then.
     drop(stdin);
+    let patience = match ended {
+        Ended::OutOfTime | Ended::Full => 180,
+        Ended::Silent => 20,
+        Ended::License | Ended::Exited(_) => 0,
+    };
+    let until = Instant::now() + Duration::from_secs(patience);
+    while patience > 0 && Instant::now() < until && !license_window() {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(line) => {
+                let _ = events.write_all(format!("{line}\n").as_bytes());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    drop(events);
     let ended = match ended {
         Ended::Exited(_) => {
             let code = child.wait().ok().and_then(|s| s.code());
@@ -820,6 +1010,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         return Err(format!("нет {}", wine.display()));
     }
     let started = Instant::now();
+    let wall_start = std::time::SystemTime::now();
     let deadline = started + Duration::from_secs_f64(options.max_hours.max(0.05) * 3600.0);
     let (dir, created) = match &options.resume {
         Some(dir) => {
@@ -866,7 +1057,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         let _ = std::io::stdout().flush();
         restarter.start()?;
         if !wait_for_solidworks(&mut screens, deadline) {
-            return Err("SOLIDWORKS не показал главное окно за 10 минут".into());
+            return Err(if license_window() { LICENSE_NOTE.into() } else { "SOLIDWORKS не показал главное окно за 10 минут".into() });
         }
     }
 
@@ -924,6 +1115,11 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 notes.push(format!("прогон остановлен по --max-hours ({} ч)", options.max_hours));
                 break;
             }
+            Ended::License => {
+                notes.push(LICENSE_NOTE.into());
+                append(&dir, &Event::Problem { kind: "LICENSE_WINDOW".into(), severity: "critical".into(), subject: "мастер активации".into(), detail: LICENSE_NOTE.into() });
+                break;
+            }
             Ended::Full => {
                 notes.push(format!("папка прогона заняла больше {} ГБ (--max-gb); место на диске бережётся", options.max_gb));
                 break;
@@ -968,7 +1164,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                             break;
                         }
                         if !wait_for_solidworks(&mut screens, deadline) {
-                            notes.push("после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into());
+                            notes.push(if license_window() { LICENSE_NOTE.into() } else { "после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into() });
                             break;
                         }
                         continue;
@@ -1011,6 +1207,11 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 _ => None,
             })
             .unwrap_or((reason.into(), String::new()));
+        let number = read_events(&dir).iter().filter(|e| matches!(e, Event::Problem { kind, .. } if kind == "DIAGNOSTICS")).count() + 1;
+        if let Some(folder) = diagnose(&dir, number, &last.0, &mut screens, &config.prefix, wall_start) {
+            let note = Event::Problem { kind: "DIAGNOSTICS".into(), severity: "info".into(), subject: last.1.clone(), detail: format!("{}: журнал, стеки и снимки окон в {folder}/", last.0) };
+            append(&dir, &note);
+        }
         // Progress is any new command record (a retried command counts too); the command that
         // hung is recorded and never run again. Stop only after three restarts in a row with none.
         let records = read_events(&dir).iter().filter(|e| matches!(e, Event::Command(_))).count();
@@ -1050,7 +1251,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             break;
         }
         if !wait_for_solidworks(&mut screens, deadline) {
-            notes.push("после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into());
+            notes.push(if license_window() { LICENSE_NOTE.into() } else { "после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into() });
             break;
         }
         screens.permission = None;
@@ -1204,6 +1405,23 @@ mod tests {
     }
 
     #[test]
+    fn only_processes_of_this_prefix_are_stopped_and_services_last() {
+        let listing = b"p10\nfcwd\nn/a/\\xd0\\xa0/copy/drive_c/windows\np11\nfcwd\nn/a/\\xd0\\xa0/copy-2/drive_c\np12\nfcwd\nn/a/other\n";
+        assert_eq!(folders_inside(listing, Path::new("/a/Р/copy")).into_iter().collect::<Vec<_>>(), [10]);
+        assert!(is_service("C:\\windows\\system32\\services.exe"));
+        assert!(is_service("C:\\Program Files\\Common Files\\Macrovision Shared\\FlexNet Publisher\\FNPLicensingService64.exe"));
+        assert!(!is_service("C:\\Program Files\\SOLIDWORKS\\SLDWORKS.exe"));
+    }
+
+    #[test]
+    fn the_activation_wizard_is_recognised_by_its_program() {
+        assert!(is_license_program(r"C:\Program Files\SOLIDWORKS\setup\i386\swactwiz.exe /primprod:solidworks /auto /expirycheck"));
+        assert!(!is_license_program(r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe"));
+        assert!(!is_license_program("/usr/bin/grep swactwiz.exe"));
+        assert!(!is_license_program("grep /swactwiz.exe"));
+    }
+
+    #[test]
     fn a_run_of_the_older_version_continues_with_what_earlier_runs_know() {
         // Lines as the 19.12 version (71e640c) wrote them: no late_ms.
         let old = [
@@ -1223,7 +1441,7 @@ mod tests {
         .filter_map(|l| protocol::parse_line(l))
         .collect();
         past.add_run(&earlier);
-        let plan = plan(&options(None, false), &past, &history);
+        let plan = plan(&options(None, false), &past, &history, &[]);
         // Done in this run: skipped; Rebuild opened nothing without a selection: run again.
         assert!(plan.skip.contains("part\tswCommands_Fillet\n") && !plan.skip.contains("swCommands_Rebuild"));
         // Quiet in an earlier run, even with selections: not run again, and listed for the report.
@@ -1233,16 +1451,30 @@ mod tests {
         assert!(!plan.skip.contains("swCommands_Loft"));
         assert_eq!(plan.late_ms, 1000);
         // --budget-hours leaves known hangs out; --all-commands runs everything again.
+        // A limited walk runs what it asks for: only what this run already did is skipped.
+        let quick = super::plan(&options(None, false), &past, &history, &["--limit".into(), "15".into()]);
+        assert!(quick.skip.contains("part\tswCommands_Fillet\n") && !quick.skip.contains("swCommands_ZoomIn") && quick.cached.is_empty());
         assert!(plan_skips(&options(Some(4.0), false), &past, &history, "swCommands_Loft"));
         assert!(!plan_skips(&options(None, true), &past, &history, "swCommands_ZoomIn"));
     }
 
     fn plan_skips(o: &Options, past: &crate::knowledge::Learner, history: &[Event], name: &str) -> bool {
-        plan(o, past, history).skip.contains(name)
+        plan(o, past, history, &[]).skip.contains(name)
     }
 
     fn w(id: u32, bounds: [f64; 4]) -> CocoaWindow {
         CocoaWindow { id, bounds, on_screen: true }
+    }
+
+    #[test]
+    fn document_stand_ins_and_sheets_are_not_mistaken() {
+        // The Mac run of 22.12: two stand-in windows with the main window's bounds, listed first.
+        let main = [0.0, 39.0, 1800.0, 1120.0];
+        let windows = [w(64867, main), w(64895, main), w(64753, main), w(64900, [721.0, 524.0, 1078.0, 632.0])];
+        assert_eq!(match_window([0, 39, 1800, 1120], &windows).map(|m| m.0), Some(64753));
+        // A sheet's picture is the whole main window.
+        assert_eq!(super::sheet_owner((3600, 2162), windows[3].bounds, &windows), Some(main));
+        assert_eq!(super::sheet_owner((714, 216), windows[3].bounds, &windows), None);
     }
 
     #[test]

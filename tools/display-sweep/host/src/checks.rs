@@ -196,6 +196,51 @@ pub fn overlaps(controls: &[ControlRecord]) -> Vec<(usize, usize, i32)> {
     out
 }
 
+/// How many pixels of a leaf control lie outside every container above it (its panels, group
+/// boxes, tab pages, up to the top-level frame). The guest measures only against the direct parent,
+/// so a button inside a panel that is itself pushed past the window edge was not caught before.
+/// Ancestor rectangles include their borders, so this underestimates the clipping: it never
+/// reports a control that is fully visible.
+pub fn ancestor_clip(controls: &[ControlRecord], frame: Rect, index: usize) -> i32 {
+    let c = &controls[index];
+    if !leaf(c) {
+        return 0;
+    }
+    let mut visible = frame;
+    let mut parent = c.parent;
+    for _ in 0..32 {
+        let Some(p) = controls.iter().find(|p| p.hwnd == parent && p.hwnd != c.hwnd) else { break };
+        // Not yet at the top: the parent's own rectangle clips too.
+        visible = [visible[0].max(p.rect[0]), visible[1].max(p.rect[1]), visible[2].min(p.rect[2]), visible[3].min(p.rect[3])];
+        parent = p.parent;
+    }
+    let r = c.rect;
+    [visible[0] - r[0], visible[1] - r[1], r[2] - visible[2], r[3] - visible[3]].into_iter().max().unwrap_or(0).max(0)
+}
+
+/// The part of a control (percent) that a scrolling page above it hides: that far down the page is
+/// not a defect, the user scrolls to it (the pages of System Options). 0 without such a page.
+pub fn scrolled_away(controls: &[ControlRecord], index: usize) -> i64 {
+    const WS_VSCROLL: u32 = 0x0020_0000;
+    const WS_HSCROLL: u32 = 0x0010_0000;
+    const BAR: i32 = 17; // the bar lies inside the rectangle of the page
+    let c = &controls[index];
+    let r = c.rect;
+    let mut visible = r;
+    let mut parent = c.parent;
+    for _ in 0..32 {
+        let Some(p) = controls.iter().find(|p| p.hwnd == parent && p.hwnd != c.hwnd) else { break };
+        if p.style & (WS_VSCROLL | WS_HSCROLL) != 0 {
+            let right = p.rect[2] - if p.style & WS_VSCROLL != 0 { BAR } else { 0 };
+            let bottom = p.rect[3] - if p.style & WS_HSCROLL != 0 { BAR } else { 0 };
+            visible = [visible[0].max(p.rect[0]), visible[1].max(p.rect[1]), visible[2].min(right), visible[3].min(bottom)];
+        }
+        parent = p.parent;
+    }
+    let area = |r: Rect| i64::from((r[2] - r[0]).max(0)) * i64::from((r[3] - r[1]).max(0));
+    100 - area(visible) * 100 / area(r).max(1)
+}
+
 /// Leaf controls that stick out of their window's client area by 8 px or more.
 pub fn off_window(c: &ControlRecord) -> bool {
     leaf(c) && c.outside >= 8
@@ -250,6 +295,51 @@ mod tests {
         let disabled = control("Static", WS_DISABLED, [0, 0, 60, 20], None);
         assert!(picture_problem(&disabled, &faint, [0, 0, 60, 20]).is_none());
         assert!((contrast([0, 0, 0], [255, 255, 255]) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_control_clipped_by_a_panel_above_its_parent_is_found() {
+        let frame = [0, 0, 400, 300];
+        let mut panel = control("Static", 0x7, [0, 0, 200, 300], None);
+        panel.hwnd = 7;
+        panel.parent = 0;
+        // Its own parent (the tab page, hwnd 5) ends at x=200, but the page sits inside the panel.
+        let mut page = control("Static", 0x7, [0, 0, 300, 200], None);
+        page.hwnd = 5;
+        page.parent = 7;
+        // Button at x 150..230: inside the page's frame, past the panel's right edge at x=200.
+        let mut button = control("Button", 0x0, [150, 40, 230, 60], Some([40, 16]));
+        button.hwnd = 9;
+        button.parent = 5;
+        button.outside = 0;
+        let list = vec![panel, page, button];
+        assert_eq!(ancestor_clip(&list, frame, 2), 30);
+        // Fully inside every container: nothing.
+        let mut inside = list[2].clone();
+        inside.rect = [20, 40, 120, 60];
+        assert_eq!(ancestor_clip(&[list[0].clone(), list[1].clone(), inside], frame, 2), 0);
+        // Panels are not leaves: they are not judged on their own.
+        assert_eq!(ancestor_clip(&list, frame, 0), 0);
+    }
+
+    #[test]
+    fn what_a_page_scrolls_away_is_no_defect() {
+        let mut page = control("#32770", 0x5020_0444, [877, 594, 1212, 902], None);
+        page.hwnd = 5;
+        page.parent = 1;
+        let mut below = control("Button", 0x3, [886, 969, 1138, 984], None);
+        below.hwnd = 9;
+        below.parent = 5;
+        let mut half = below.clone();
+        half.rect = [886, 892, 1138, 912];
+        let mut list = vec![page, below, half];
+        assert_eq!([scrolled_away(&list, 1), scrolled_away(&list, 2)], [100, 50]);
+        // A bar along the bottom covers the last line of the page.
+        list[0].style = 0x5030_0444;
+        assert_eq!(scrolled_away(&list, 2), 100);
+        // The same panel without a scroll bar really cuts the control off.
+        list[0].style = 0x5000_0444;
+        assert_eq!([scrolled_away(&list, 1), scrolled_away(&list, 2)], [0, 0]);
     }
 
     #[test]
