@@ -8,6 +8,8 @@ use crate::protocol::{ControlRecord, Rect, WindowRecord};
 
 /// Pixels a control may differ by in place or size after a provocation was undone.
 const TOLERANCE: i32 = 8;
+/// From this many moved controls on, the window's layout moved: one defect, not one per control.
+const TOGETHER: usize = 4;
 /// Defects reported from one comparison: a window that redraws from scratch is one bug, not 400.
 const MOST: usize = 12;
 
@@ -113,6 +115,13 @@ pub fn compare(before: &WindowRecord, after: &WindowRecord) -> Vec<Defect> {
             out.push(defect("STRESS_CONTROL_APPEARED_LATE", "medium", name(b, key), "элемента не было при открытии, он появился только потом".into()));
         }
     }
+    let moved: Vec<usize> = (0..out.len()).filter(|i| out[*i].kind == "STRESS_LAYOUT_SHIFTED").collect();
+    if moved.len() >= TOGETHER {
+        let first = &out[moved[0]];
+        let detail = format!("не вернулись на место элементов: {}; например {}: {}", moved.len(), first.control, first.detail);
+        out.retain(|d| d.kind != "STRESS_LAYOUT_SHIFTED");
+        out.push(defect("STRESS_LAYOUT_SHIFTED", "medium", "раскладка окна".into(), detail));
+    }
     // The worst first, so that what is cut off matters least.
     out.sort_by_key(|d| d.severity != "high");
     let more = out.len().saturating_sub(MOST);
@@ -173,6 +182,16 @@ mod tests {
         assert_eq!(kinds(&base, &window(vec![])), ["STRESS_WINDOW_GONE"]);
         // PrintWindow could not tell: no verdict.
         assert!(compare(&base, &change(&|c| c[2].guest_ink = None)).is_empty());
+    }
+
+    #[test]
+    fn a_layout_that_moved_as_a_whole_is_one_defect() {
+        let row = |x: i32, n: i32| window((0..n).map(|i| control("Button", 200 + i, "x", [x, i * 30, x + 50, i * 30 + 20])).collect());
+        let found = compare(&row(10, 9), &row(65, 9));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].detail.contains("элементов: 9"), "{}", found[0].detail);
+        // A few moved controls are still named one by one.
+        assert_eq!(compare(&row(10, 3), &row(65, 3)).len(), 3);
     }
 
     #[test]

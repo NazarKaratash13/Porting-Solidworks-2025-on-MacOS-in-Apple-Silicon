@@ -243,10 +243,11 @@ impl Screens {
                 if let Some(owner) = image::image_dimensions(&file).ok().and_then(|size| sheet_owner(size, bounds, &windows)) {
                     meta.cocoa_bounds = Some(owner);
                     meta.containing = true;
+                    meta.sheet = true;
                 }
                 // A second picture a moment later: a control empty on the first may only not
                 // have been drawn yet. Only the window that holds it (not the owner) is retaken.
-                if !meta.containing {
+                if !meta.containing || meta.sheet {
                     std::thread::sleep(Duration::from_millis(1200));
                     let _ = Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-l", &id.to_string()]).arg(self.dir.join(format!("captures/{seq:04}-b.png"))).output();
                 }
@@ -365,6 +366,49 @@ pub fn launcher_from_command(line: &str) -> Option<PathBuf> {
     app.ends_with(".app").then(|| PathBuf::from(app))
 }
 
+/// A part of Wine or a Windows service, which Wine stops itself once the last program is gone.
+fn is_service(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    ["services", "winedevice", "plugplay", "svchost", "rpcss", "explorer", "lsass", "fnplicensingservice", "fnplicensingservice64"]
+        .iter()
+        .any(|n| lower.contains(&format!("\\{n}.exe")))
+}
+
+/// Pids whose folder in `lsof -Fpn` output lies inside `root`. lsof writes bytes outside ASCII
+/// as \xNN unless the locale is UTF-8.
+fn folders_inside(listing: &[u8], root: &Path) -> std::collections::BTreeSet<u32> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut found = std::collections::BTreeSet::new();
+    let mut pid = None;
+    for line in listing.split(|b| *b == b'\n') {
+        match line.split_first() {
+            Some((b'p', rest)) => pid = std::str::from_utf8(rest).ok().and_then(|t| t.parse::<u32>().ok()),
+            Some((b'n', rest)) => {
+                let mut path = Vec::with_capacity(rest.len());
+                let mut i = 0;
+                while i < rest.len() {
+                    let code = (rest[i..].starts_with(b"\\x")).then(|| rest.get(i + 2..i + 4)).flatten();
+                    match code.and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                        Some(byte) => {
+                            path.push(byte);
+                            i += 4;
+                        }
+                        None => {
+                            path.push(rest[i]);
+                            i += 1;
+                        }
+                    }
+                }
+                if PathBuf::from(std::ffi::OsString::from_vec(path)).starts_with(root) {
+                    found.extend(pid);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 fn signal(pids: &[u32], name: &str) {
     if !pids.is_empty() {
         let _ = Command::new("/bin/kill").arg(format!("-{name}")).args(pids.iter().map(u32::to_string)).status();
@@ -403,8 +447,31 @@ impl Restarter {
             .collect()
     }
 
-    /// Stop every Wine process of the prefix: a hung SOLIDWORKS, a crash dialog, the guest.
+    /// Wine processes that run inside this prefix, by their current folder: pid and command.
+    fn inside_prefix(&self) -> Vec<(u32, String)> {
+        let all: Vec<(u32, String)> = processes().into_iter().filter(|(_, c)| c.to_ascii_lowercase().contains(".exe")).collect();
+        if all.is_empty() {
+            return all;
+        }
+        let list = all.iter().map(|(p, _)| p.to_string()).collect::<Vec<_>>().join(",");
+        let Ok(out) = Command::new("/usr/sbin/lsof").args(["-a", "-d", "cwd", "-Fpn", "-p", &list]).output() else { return Vec::new() };
+        let root = fs::canonicalize(&self.prefix).unwrap_or_else(|_| self.prefix.clone());
+        let mine = folders_inside(&out.stdout, &root);
+        all.into_iter().filter(|(p, _)| mine.contains(p)).collect()
+    }
+
+    /// Stop SOLIDWORKS and everything else in the prefix. Programs go first; Wine then ends its
+    /// services itself, among them the FlexNet one that writes the licence storage. Killing them
+    /// all at once (`wineserver -k`) is only for what is left after that.
     fn stop_wine(&self) {
+        let programs: Vec<u32> = self.inside_prefix().into_iter().filter(|(_, c)| !is_service(c)).map(|(p, _)| p).collect();
+        signal(&programs, "KILL");
+        for _ in 0..40 {
+            if self.inside_prefix().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
         let _ = Command::new(&self.wine_server).arg("-k").env("WINEPREFIX", &self.prefix).env_remove("WINESERVER").status();
         for _ in 0..30 {
             if !sldworks_running() {
@@ -420,6 +487,10 @@ impl Restarter {
             std::thread::sleep(Duration::from_secs(1));
         }
         signal(&self.engine_pids(), "TERM");
+        // Processes whose wineserver is gone are not reached by it (eight were found on 22.12).
+        let orphans: Vec<u32> = self.inside_prefix().into_iter().map(|(p, _)| p).collect();
+        signal(&orphans, "TERM");
+        std::thread::sleep(Duration::from_secs(if orphans.is_empty() { 0 } else { 3 }));
     }
 
     fn start(&self) -> Result<(), String> {
@@ -470,6 +541,25 @@ fn diagnose(dir: &Path, number: usize, kind: &str, screens: &mut Screens, prefix
     Some(name)
 }
 
+/// The SOLIDWORKS activation wizards are programs of their own: SOLIDWORKS starts swactwiz.exe
+/// itself when its licence check asks for it, and a click there can move the licence.
+const LICENSE_PROGRAMS: [&str; 3] = ["swactwiz", "swactwiz_s", "copyoptwiz"];
+
+fn is_license_program(command: &str) -> bool {
+    // Only the program itself, not its arguments or a text that mentions it.
+    let lower = command.to_ascii_lowercase();
+    let Some(end) = lower.find(".exe") else { return false };
+    let path = lower[..end].split(" /").next().unwrap_or("");
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+    path.len() == end && LICENSE_PROGRAMS.contains(&name)
+}
+
+fn license_window() -> bool {
+    processes().iter().any(|(_, c)| is_license_program(c))
+}
+
+const LICENSE_NOTE: &str = "SOLIDWORKS открыл мастер активации лицензии; обход остановлен, в окне ничего не нажато, SOLIDWORKS не перезапускается. Закройте окно кнопкой «Отмена»";
+
 fn sldworks_running() -> bool {
     Command::new("/usr/bin/pgrep").args(["-i", "-f", "sldworks\\.exe"]).output().is_ok_and(|o| !o.stdout.is_empty())
 }
@@ -477,14 +567,25 @@ fn sldworks_running() -> bool {
 /// Wait until SOLIDWORKS shows its main window, then a little longer for it to finish starting.
 fn wait_for_solidworks(screens: &mut Screens, deadline: Instant) -> bool {
     let give_up = (Instant::now() + Duration::from_secs(600)).min(deadline);
+    let mut big_since: Option<Instant> = None;
     while Instant::now() < give_up {
+        if license_window() {
+            return false;
+        }
+        // The licence check starts its wizard some seconds after the splash screen is up.
+        if let Some(since) = big_since {
+            if since.elapsed() >= Duration::from_secs(25) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         screens.pid = None;
         if let Some(pid) = screens.pid() {
             let big = screens.inventory(pid).iter().any(|w| w.on_screen && w.bounds[2] - w.bounds[0] >= 600.0 && w.bounds[3] - w.bounds[1] >= 400.0);
             if big {
                 // The guest itself waits until SOLIDWORKS has been calm for a while.
-                std::thread::sleep(Duration::from_secs(5));
-                return true;
+                big_since = Some(Instant::now());
             }
         }
         std::thread::sleep(Duration::from_secs(2));
@@ -650,6 +751,8 @@ enum Ended {
     OutOfTime,
     /// The run folder reached --max-gb.
     Full,
+    /// The activation wizard of SOLIDWORKS is open: hands off.
+    License,
 }
 
 fn folder_size(dir: &Path) -> u64 {
@@ -794,10 +897,17 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
     let silence = Duration::from_secs(options.hang_seconds.max(30));
     let mut heard = Instant::now();
     let mut commands_seen = 0u32;
+    let mut license_checked = Instant::now() - Duration::from_secs(2);
     let mut current = ("view".to_string(), "setup".to_string());
     let ended = loop {
         if Instant::now() >= deadline {
             break Ended::OutOfTime;
+        }
+        if license_checked.elapsed() >= Duration::from_secs(1) {
+            license_checked = Instant::now();
+            if license_window() {
+                break Ended::License;
+            }
         }
         let line = match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(line) => line,
@@ -855,8 +965,25 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
             _ => {}
         }
     };
-    drop(events);
+    // Closing its stdin asks the guest to finish the command and put the registry settings back.
+    // Not with the activation wizard open: nothing more may be done in SOLIDWORKS then.
     drop(stdin);
+    let patience = match ended {
+        Ended::OutOfTime | Ended::Full => 180,
+        Ended::Silent => 20,
+        Ended::License | Ended::Exited(_) => 0,
+    };
+    let until = Instant::now() + Duration::from_secs(patience);
+    while patience > 0 && Instant::now() < until && !license_window() {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(line) => {
+                let _ = events.write_all(format!("{line}\n").as_bytes());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    drop(events);
     let ended = match ended {
         Ended::Exited(_) => {
             let code = child.wait().ok().and_then(|s| s.code());
@@ -930,7 +1057,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         let _ = std::io::stdout().flush();
         restarter.start()?;
         if !wait_for_solidworks(&mut screens, deadline) {
-            return Err("SOLIDWORKS не показал главное окно за 10 минут".into());
+            return Err(if license_window() { LICENSE_NOTE.into() } else { "SOLIDWORKS не показал главное окно за 10 минут".into() });
         }
     }
 
@@ -988,6 +1115,11 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 notes.push(format!("прогон остановлен по --max-hours ({} ч)", options.max_hours));
                 break;
             }
+            Ended::License => {
+                notes.push(LICENSE_NOTE.into());
+                append(&dir, &Event::Problem { kind: "LICENSE_WINDOW".into(), severity: "critical".into(), subject: "мастер активации".into(), detail: LICENSE_NOTE.into() });
+                break;
+            }
             Ended::Full => {
                 notes.push(format!("папка прогона заняла больше {} ГБ (--max-gb); место на диске бережётся", options.max_gb));
                 break;
@@ -1032,7 +1164,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                             break;
                         }
                         if !wait_for_solidworks(&mut screens, deadline) {
-                            notes.push("после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into());
+                            notes.push(if license_window() { LICENSE_NOTE.into() } else { "после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into() });
                             break;
                         }
                         continue;
@@ -1119,7 +1251,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             break;
         }
         if !wait_for_solidworks(&mut screens, deadline) {
-            notes.push("после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into());
+            notes.push(if license_window() { LICENSE_NOTE.into() } else { "после перезапуска SOLIDWORKS не показал главное окно за 10 минут".into() });
             break;
         }
         screens.permission = None;
@@ -1270,6 +1402,23 @@ mod tests {
             budget_hours: budget,
             max_gb: 4,
         }
+    }
+
+    #[test]
+    fn only_processes_of_this_prefix_are_stopped_and_services_last() {
+        let listing = b"p10\nfcwd\nn/a/\\xd0\\xa0/copy/drive_c/windows\np11\nfcwd\nn/a/\\xd0\\xa0/copy-2/drive_c\np12\nfcwd\nn/a/other\n";
+        assert_eq!(folders_inside(listing, Path::new("/a/Р/copy")).into_iter().collect::<Vec<_>>(), [10]);
+        assert!(is_service("C:\\windows\\system32\\services.exe"));
+        assert!(is_service("C:\\Program Files\\Common Files\\Macrovision Shared\\FlexNet Publisher\\FNPLicensingService64.exe"));
+        assert!(!is_service("C:\\Program Files\\SOLIDWORKS\\SLDWORKS.exe"));
+    }
+
+    #[test]
+    fn the_activation_wizard_is_recognised_by_its_program() {
+        assert!(is_license_program(r"C:\Program Files\SOLIDWORKS\setup\i386\swactwiz.exe /primprod:solidworks /auto /expirycheck"));
+        assert!(!is_license_program(r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe"));
+        assert!(!is_license_program("/usr/bin/grep swactwiz.exe"));
+        assert!(!is_license_program("grep /swactwiz.exe"));
     }
 
     #[test]

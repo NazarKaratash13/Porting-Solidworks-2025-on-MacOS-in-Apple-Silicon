@@ -29,6 +29,9 @@ pub struct CaptureMeta {
     /// inside its owner), and the Win32 window is a part of that picture.
     #[serde(default)]
     pub containing: bool,
+    /// It has a Cocoa window of its own, but a sheet: macOS pictures it together with its owner.
+    #[serde(default)]
+    pub sheet: bool,
     /// The Cocoa window was found by its size alone (position did not fit): it may be another
     /// window of the same size, so findings on the picture are only heuristics.
     #[serde(default)]
@@ -303,7 +306,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
         };
         // A new top-level window that macOS shows no window of its own for is not on screen,
         // even when the owner window behind its place was pictured.
-        if meta.as_ref().is_some_and(|m| m.status == "no_cocoa_window" || m.containing) && w.top_level {
+        if meta.as_ref().is_some_and(|m| m.status == "no_cocoa_window" || (m.containing && !m.sheet)) && w.top_level {
             let candidates = popup_candidates(w);
             out.push(Finding::new(
                 "ui",
@@ -393,7 +396,7 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                 );
             }
             let nested = !(w.top_level && c.parent == w.hwnd);
-            let clip = if nested { crate::checks::ancestor_clip(&w.controls, w.frame, idx) } else { 0 };
+            let clip = if nested && crate::checks::scrolled_away(&w.controls, idx) == 0 { crate::checks::ancestor_clip(&w.controls, w.frame, idx) } else { 0 };
             if clip >= 8 {
                 let crop = save_crop(run, &image, px, &format!("{seq:04}-{:x}-clip", c.hwnd & 0xffff_ffff));
                 out.push(
@@ -423,9 +426,9 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
                 out.push(finding);
             }
         }
-        for c in w.controls.iter().filter(|c| c.has_content) {
+        for (idx, c) in w.controls.iter().enumerate().filter(|(_, c)| c.has_content) {
             let Some(px) = mapper.map(c.rect) else { continue };
-            if shows(px) {
+            if shows(px) || crate::checks::scrolled_away(&w.controls, idx) >= 30 {
                 continue;
             }
             // Keep the piece of screen that was judged, enlarged, so a glance confirms it.

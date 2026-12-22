@@ -279,7 +279,11 @@ fn test_dimension(b: &mut Bench) -> Outcome {
 
 fn test_equation(b: &mut Bench) -> Outcome {
     let model = b.block()?;
-    let equation = format!("\"{}\" = 15mm", depth_name(&model)?);
+    let name = depth_name(&model)?;
+    // The unit word ("mm", «мм») and the decimal sign follow the interface language, so the new
+    // depth is a ratio of whole numbers in the units of the document.
+    let now = model.object("Parameter", &[Arg::S(&name)])?.get("Value")?.f64().unwrap_or(0.0);
+    let equation = format!("\"{name}\" = {} / 1000000", (now * 1.5e6).round() as i64);
     let index = model.object("GetEquationMgr", &[])?.call("Add2", &[Arg::I(-1), Arg::S(&equation), Arg::B(true)])?.i64().unwrap_or(-1);
     if index < 0 {
         return Err(Fail::Api(format!("уравнение {equation} не добавлено")));
@@ -356,8 +360,10 @@ fn test_assembly(b: &mut Bench) -> Outcome {
 fn test_drawing(b: &mut Bench) -> Outcome {
     let part = b.block()?;
     let path = b.save(&part, "sweep-drawn.sldprt")?;
+    // The view names follow the interface language; "*Normal To" comes first, then "*Front".
+    let front = part.call("GetModelViewNames", &[])?.string_array().into_iter().nth(1).ok_or_else(|| Fail::Api("GetModelViewNames не вернул виды".into()))?;
     let drawing = b.document(10)?;
-    drawing.object("CreateDrawViewFromModelView3", &[Arg::S(&path), Arg::S("*Front"), Arg::F(0.08), Arg::F(0.08), Arg::F(0.0)])?;
+    drawing.object("CreateDrawViewFromModelView3", &[Arg::S(&path), Arg::S(&front), Arg::F(0.08), Arg::F(0.08), Arg::F(0.0)])?;
     if drawing.call("Create3rdAngleViews2", &[Arg::S(&path)])?.bool() != Some(true) {
         return Err(Fail::Api("Create3rdAngleViews2 не создал три вида".into()));
     }

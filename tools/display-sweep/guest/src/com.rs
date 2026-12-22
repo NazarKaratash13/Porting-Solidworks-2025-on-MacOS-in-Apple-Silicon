@@ -90,6 +90,11 @@ impl Value {
         Some(unsafe { v.Anonymous.Anonymous.Anonymous.llVal })
     }
 
+    pub fn f64(&self) -> Option<f64> {
+        let v = self.changed(VT_R8)?;
+        Some(unsafe { v.Anonymous.Anonymous.Anonymous.dblVal })
+    }
+
     pub fn bool(&self) -> Option<bool> {
         let v = self.changed(VT_BOOL)?;
         Some(unsafe { v.Anonymous.Anonymous.Anonymous.boolVal.0 != 0 })
@@ -127,6 +132,35 @@ impl Value {
             (Ok(low), Ok(high)) if high >= low => (high - low + 1) as usize,
             _ => 0,
         }
+    }
+
+    /// The texts of a returned array (the view names of a part).
+    pub fn string_array(&self) -> Vec<String> {
+        let vt = self.vt();
+        let mut out = Vec::new();
+        if vt.0 & VT_ARRAY.0 == 0 {
+            return out;
+        }
+        let element = VARENUM(vt.0 & !VT_ARRAY.0);
+        let array = unsafe { self.0.Anonymous.Anonymous.Anonymous.parray };
+        if array.is_null() {
+            return out;
+        }
+        let (Ok(low), Ok(high)) = (unsafe { (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1)) }) else { return out };
+        for i in low..=high.min(low + 4096) {
+            if element == VT_BSTR {
+                let mut item = BSTR::default();
+                if unsafe { SafeArrayGetElement(array, &i, &mut item as *mut BSTR as *mut _) }.is_ok() {
+                    out.push(item.to_string());
+                }
+            } else if element == VT_VARIANT {
+                let mut item = VARIANT::default();
+                if unsafe { SafeArrayGetElement(array, &i, &mut item as *mut VARIANT as *mut _) }.is_ok() {
+                    out.extend(Value(item).string());
+                }
+            }
+        }
+        out
     }
 
     /// The objects of a returned array (the bodies of a part).

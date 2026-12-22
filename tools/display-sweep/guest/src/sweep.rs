@@ -70,7 +70,16 @@ pub fn emit(event: &Event) {
 fn report_defects(place: &str, window: &str, defects: &[(&str, sweep_core::stress::Defect)]) {
     let command = place.split_once(" / ").map_or(place, |(_, c)| c);
     let context = place.split_once(" / ").map_or("part", |(c, _)| c);
+    // The pages of one window share its frame: a defect of the window is told once, not per page.
+    static TOLD: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
     for (what, d) in defects {
+        // "Document Properties - Balloons [страница 3]": the part before " - " is the window itself.
+        let shifted = d.kind == "STRESS_LAYOUT_SHIFTED";
+        let same = if shifted { window.split(" - ").next().unwrap_or(window) } else { window };
+        let key = format!("{place}\n{same}\n{}\n{}", d.kind, d.control);
+        if !TOLD.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            continue;
+        }
         let again = if command == "главное окно" { String::new() } else { format!(" --only ={command}") };
         problem(
             d.kind,
@@ -422,6 +431,8 @@ pub struct Sweep {
     process: Option<Process>,
     options: Options,
     host: Host,
+    /// When to stop walking the pages of the window now recorded.
+    pages_until: Option<std::time::Instant>,
     commands: Vec<(String, i32)>,
     view_count: u32,
     stuck_in_a_row: u32,
@@ -534,7 +545,7 @@ impl Sweep {
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        groups.iter().all(|(_, roots)| roots.iter().all(|w| !win::alive(*w)))
+        groups.iter().all(|(top, roots)| roots.iter().all(|w| !win::alive(*w) || (Some(*top) == frame && win::only_canvas(*w))))
     }
 
     /// Run the command once: what it opened (closed again), whether it returned, how.
@@ -787,29 +798,71 @@ impl Sweep {
         self.late_ms = (self.late_ms + 500).min(3000);
     }
 
-    /// Every other tab of the windows just opened, described and pictured like a window of its
-    /// own; the tab that was selected is selected again, and the window is still closed by Cancel.
+    /// Every other tab and page of the windows just opened, described and pictured like a window
+    /// of its own; what was selected is selected again, and the window is still closed by Cancel.
     fn walk_tabs(&mut self, groups: &[(u64, Vec<u64>)], view: Option<Rect>, windows: &mut Vec<WindowRecord>) {
         for (top, roots) in groups {
+            self.pages_until = Some(std::time::Instant::now() + Duration::from_secs(360));
+            self.walk_pages(*top, roots, view, "", windows);
             for (control, count, selected) in win::tab_controls(roots) {
                 for index in (0..count).filter(|i| *i != selected) {
                     if !win::alive(control) {
                         break;
                     }
                     win::select_tab(control, index);
-                    std::thread::sleep(Duration::from_millis(600));
-                    let mut record = win::describe(*top, roots, view);
-                    if self.private(&mut record) {
-                        record.capture = self.host.capture(*top, record.frame, &record.title);
-                    }
-                    record.title = format!("{} [вкладка {}]", record.title, index + 1);
-                    windows.push(record);
+                    let label = format!("вкладка {}", index + 1);
+                    self.record_page(*top, roots, view, &label, windows);
+                    self.walk_pages(*top, roots, view, &format!("{label}, "), windows);
                 }
                 if win::alive(control) {
                     win::select_tab(control, selected);
                 }
             }
         }
+    }
+
+    /// The pages a dialog lists in a tree (Options). Only windows of their own: the trees inside
+    /// the main window hold features, and selecting those would change what a command works on.
+    fn walk_pages(&mut self, top: u64, roots: &[u64], view: Option<Rect>, label: &str, windows: &mut Vec<WindowRecord>) {
+        if roots != [top] {
+            return;
+        }
+        for (control, selected, items) in win::page_trees(top) {
+            let mut seen = vec![win::page_layout(top, control)];
+            let mut stale = 0;
+            for (number, item) in items.into_iter().enumerate() {
+                if !win::alive(control) {
+                    return;
+                }
+                // Three rows in a row with nothing new beside the tree: a list of data (materials),
+                // not of pages. The time limit is for a window that keeps changing.
+                if stale == 3 || self.pages_until.is_some_and(|t| std::time::Instant::now() > t) {
+                    break;
+                }
+                win::select_page(control, item);
+                self.record_page(top, roots, view, &format!("{label}страница {}", number + 2), windows);
+                let now = win::page_layout(top, control);
+                if seen.contains(&now) {
+                    stale += 1;
+                } else {
+                    stale = 0;
+                    seen.push(now);
+                }
+            }
+            if win::alive(control) {
+                win::select_page(control, selected);
+            }
+        }
+    }
+
+    fn record_page(&mut self, top: u64, roots: &[u64], view: Option<Rect>, label: &str, windows: &mut Vec<WindowRecord>) {
+        std::thread::sleep(Duration::from_millis(600));
+        let mut record = win::describe(top, roots, view);
+        if self.private(&mut record) {
+            record.capture = self.host.capture(top, record.frame, &record.title);
+        }
+        record.title = format!("{} [{label}]", record.title);
+        windows.push(record);
     }
 
     /// The tester on the windows just opened (they are still open).
@@ -1284,6 +1337,7 @@ pub fn run(options: Options) -> i32 {
         process,
         options,
         host,
+        pages_until: None,
         commands,
         view_count: 0,
         stuck_in_a_row: 0,

@@ -9,8 +9,8 @@ use sweep_core::stress::{compare, Defect};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, GetWindowRect, IsHungAppWindow, IsIconic, IsZoomed, SetWindowPos, ShowWindowAsync, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    GetSystemMetrics, GetWindowLongW, GetWindowRect, IsHungAppWindow, IsIconic, IsZoomed, SetWindowPos, ShowWindowAsync, GWL_STYLE, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WS_THICKFRAME,
 };
 
 use crate::win;
@@ -38,6 +38,11 @@ pub fn provoke(top: u64, frame: Option<u64>, what: &str) -> bool {
             pause(500);
         },
         "resize" => unsafe {
+            // A user cannot resize a window with a fixed border, and such a dialog does not lay
+            // itself out again: what breaks there would be our own doing.
+            if Some(top) != frame && GetWindowLongW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0 {
+                return false;
+            }
             // A maximised window is restored first, and goes back to its normal size before it is
             // maximised again, so that the size SOLIDWORKS remembers does not change.
             let (mut r, mut w, mut high) = (r, w, high);
