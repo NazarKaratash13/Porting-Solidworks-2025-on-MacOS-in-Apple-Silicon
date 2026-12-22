@@ -510,8 +510,21 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
     };
     let loose = mapper.as_ref().is_some_and(|m| m.method == "part-inside");
     let crop = imageops::crop_imm(&screen, px[0], px[1], px[2] - px[0], px[3] - px[1]).to_image();
+    // The reference was rendered at screen resolution so that labels keep their size; both are
+    // compared at the walker's size, which the thresholds were set for.
+    let k = view.scale.max(1);
+    let reference = if k > 1 { imageops::resize(&reference, (reference.width() / k).max(1), (reference.height() / k).max(1), imageops::FilterType::Triangle) } else { reference };
     let scaled = imageops::resize(&crop, reference.width(), reference.height(), imageops::FilterType::Triangle);
-    let result = imagecmp::compare(&reference, &scaled, options);
+    let mut options = options.clone();
+    let (vw, vh) = ((view.view[2] - view.view[0]) as f32, (view.view[3] - view.view[1]) as f32);
+    for c in &view.covered {
+        options.ignore.push([(c[0] - view.view[0]) as f32 / vw, (c[1] - view.view[1]) as f32 / vh, (c[2] - view.view[0]) as f32 / vw, (c[3] - view.view[1]) as f32 / vh]);
+    }
+    if view.scale > 0 {
+        // The top of the model tabs reaches a few pixels into the bottom of the view.
+        options.ignore.push([0.0, 1.0 - 4.0 / vh, 1.0, 1.0]);
+    }
+    let result = imagecmp::compare(&reference, &scaled, &options);
     compared.0 += 1;
     let diff = format!("views/{}-diff.png", name.trim_end_matches(".bmp"));
     let _ = imagecmp::annotate(&scaled, &result).save(run.dir.join(&diff));
@@ -574,6 +587,8 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
                 allowed = *a;
             }
             Event::Command(record) if last_of.get(&(record.context.as_str(), record.name.as_str())) != Some(&index) => {}
+            // The tester's look at the main window: judged like any window, but not a command.
+            Event::Command(record) if record.context == "inspect" && record.name.ends_with(": главное окно") => ui_findings(run, record, &mut findings),
             Event::Command(record) => {
                 saw_commands = true;
                 match record.status.as_str() {
@@ -826,6 +841,8 @@ mod tests {
             frame: [0, 0, 300, 150],
             saved: true,
             note: String::new(),
+            scale: 0,
+            covered: vec![],
         };
         let run = Run { dir: dir.clone(), events: vec![] };
         let mut out = Vec::new();

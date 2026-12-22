@@ -159,6 +159,26 @@ pub struct ViewRecord {
     pub saved: bool,
     #[serde(default)]
     pub note: String,
+    /// Pixels of the reference per unit of `view` (2 on Retina); 0 in runs recorded before it.
+    #[serde(default)]
+    pub scale: u32,
+    /// Panels lying over the view (FeatureManager, PropertyManager): not compared.
+    #[serde(default)]
+    pub covered: Vec<Rect>,
+}
+
+/// The parts of the view that other windows cover. A window over half the view or more is what
+/// holds the view (or lies behind it), not a panel on top.
+pub fn covering(view: Rect, others: &[Rect]) -> Vec<Rect> {
+    let area = |r: Rect| i64::from((r[2] - r[0]).max(0)) * i64::from((r[3] - r[1]).max(0));
+    let mut out: Vec<Rect> = others
+        .iter()
+        .map(|o| [o[0].max(view[0]), o[1].max(view[1]), o[2].min(view[2]), o[3].min(view[3])])
+        .filter(|c| area(*c) > 0 && area(*c) * 2 < area(view))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 pub fn parse_line(line: &str) -> Option<Event> {
@@ -269,6 +289,14 @@ mod tests {
         for v in [-32_000, -1, 0, 39, 1800, 10_000] {
             assert_eq!(unwrap_coordinate(v), v);
         }
+    }
+
+    #[test]
+    fn panels_over_the_view_are_found_and_its_containers_are_not() {
+        // The view and the windows of the Mac run of 22.12: the tree panel lies over its left edge.
+        let view = [-1, 144, 1628, 1088];
+        let found = covering(view, &[[0, 212, 178, 1085], [0, 39, 1800, 1120], [1700, 0, 1800, 100]]);
+        assert_eq!(found, [[0, 212, 178, 1085]]);
     }
 
     #[test]

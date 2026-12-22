@@ -640,8 +640,8 @@ fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event], 
     let known = learner.knowledge();
     let mut cached: Vec<(&(String, String), &str)> = Vec::new();
     // A walk limited by --limit or --only asks for those commands: leaving out the quiet ones would
-    // silently shrink it (a --quick check ran 7 of 15 on 22.12).
-    let limited = guest_args.iter().any(|a| a == "--limit" || a == "--only");
+    // silently shrink it (a --quick check ran 7 of 15 on 22.12). The tester (--stress) takes all.
+    let limited = guest_args.iter().any(|a| a == "--limit" || a == "--only" || a == "--stress");
     if !options.all_commands && !limited {
         cached.extend(known.quiet.iter().filter(|k| !done.done.contains(*k)).map(|k| (k, "quiet")));
         if options.budget_hours.is_some() {

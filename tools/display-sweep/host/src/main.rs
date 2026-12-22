@@ -127,6 +127,10 @@ fn night(mut args: Args) -> Result<i32, String> {
     if open_document {
         guest_args.push("--use-open-document".into());
     }
+    let stress = args.flag("--stress");
+    if stress {
+        guest_args.push("--stress".into());
+    }
     let no_restart = args.flag("--no-restart");
     let budget: Option<f64> = args.number("--budget-hours");
     let options = night::Options {
@@ -143,7 +147,7 @@ fn night(mut args: Args) -> Result<i32, String> {
         max_hours: budget.or(args.number("--max-hours")).unwrap_or(if quick { 0.25 } else { 6.0 }),
         budget_hours: budget,
         all_commands: args.flag("--all-commands"),
-        guest_args_given: explicit || quick || open_document,
+        guest_args_given: explicit || quick || open_document || stress,
         resume: args.path("--resume"),
         max_restarts: if no_restart { 0 } else { args.number("--max-restarts").unwrap_or(60) },
         hang_seconds: args.number("--hang-seconds").unwrap_or(180),

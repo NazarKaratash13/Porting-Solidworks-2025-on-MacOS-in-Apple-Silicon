@@ -6,5 +6,6 @@ pub mod pe;
 pub mod protocol;
 pub mod report;
 pub mod risks;
+pub mod stress;
 pub mod wine;
 pub mod zipstore;

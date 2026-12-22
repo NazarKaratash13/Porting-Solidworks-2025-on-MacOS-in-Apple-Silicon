@@ -386,6 +386,21 @@ fn outside_parent(h: HWND, rect: Rect) -> i32 {
     [p[0] - rect[0], rect[2] - p[2], p[1] - rect[1], rect[3] - p[3]].into_iter().max().unwrap_or(0).max(0)
 }
 
+/// Rectangles of the visible windows of `top` that are neither the view, nor inside it, nor hold it.
+pub fn panels_beside(top: u64, view: u64) -> Vec<Rect> {
+    let mut family = BTreeSet::from([view]);
+    family.extend(descendants(hwnd(view)).into_iter().map(handle));
+    let mut up = parent(view);
+    while up != 0 && family.insert(up) {
+        up = parent(up);
+    }
+    descendants(hwnd(top))
+        .into_iter()
+        .filter(|h| !family.contains(&handle(*h)) && unsafe { IsWindowVisible(*h) }.as_bool())
+        .map(rect_of)
+        .collect()
+}
+
 pub fn describe(top: u64, roots: &[u64], view: Option<Rect>) -> WindowRecord {
     let frame = rect_of(hwnd(top));
     let is_new_top = roots == [top];
