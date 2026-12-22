@@ -72,14 +72,6 @@ grep -E "compat_line_stipple" "$work/gpu-stipple.log"
 if "$work/core/wmgl_gpu_tests" > "$work/gpu-tests.log" 2>&1; then tail -1 "$work/gpu-tests.log"
 else echo "Some GPU tests failed ($work/gpu-tests.log):"; grep -E "^FAIL" "$work/gpu-tests.log" | head -20; fi
 
-if [ "${1:-}" = --build-only ]; then
-    printf '%s\n' "$work/core/libwinemetalgl.dylib"
-    exit 0
-fi
-
-# The app's overlay, as its launcher last wrote it, copied with the new core.
-current=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["overlay"])' "$support/session.json")
-engine=$(dirname "$current")
 if [ -n "${TRY_BRIDGE_PATCHES:-}" ]; then
     # The Wine side of CADMetalGL as the release builds it (launcher/README.md), and these patches.
     : "${LLVM_BIN:?the bin folder of llvm-mingw}" "${WINE_HEADERS:?a MetalSharp Wine folder with include/wine/windows}"
@@ -97,6 +89,16 @@ if [ -n "${TRY_BRIDGE_PATCHES:-}" ]; then
     "$builder" "$guide/build-overlay.py" "$WINE_HEADERS" --llvm-bin "$LLVM_BIN" --core "$work/core/libwinemetalgl.dylib" \
         --source "$work/bridge" --output "$work/overlay" > "$work/bridge.log" 2>&1 || { tail -40 "$work/bridge.log"; exit 1; }
 fi
+
+if [ "${1:-}" = --build-only ]; then
+    printf '%s\n' "$work/core/libwinemetalgl.dylib"
+    if [ -n "${TRY_BRIDGE_PATCHES:-}" ]; then printf '%s\n' "$work/overlay"; fi
+    exit 0
+fi
+
+# The app's overlay, as its launcher last wrote it, copied with the new core.
+current=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["overlay"])' "$support/session.json")
+engine=$(dirname "$current")
 rm -rf "$overlay"
 cp -R "$current" "$overlay"
 chmod -R u+w "$overlay"
