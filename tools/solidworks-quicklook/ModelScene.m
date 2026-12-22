@@ -4,6 +4,7 @@
 #import <objc/runtime.h>
 
 static NSString *const cameraName = @"camera";
+static NSString *const lightsName = @"lights";
 static const SWColour plainColour = 0xeed1ca; /* what SOLIDWORKS gives a part nobody coloured */
 
 /* From the right, above and in front: +X to the right, +Y up, +Z towards the viewer. */
@@ -268,12 +269,21 @@ SCNScene *SWSceneWithModel(SWStoredModel *model, BOOL edges)
     camera.camera.usesOrthographicProjection = YES;
     camera.camera.zNear = 0.01;
     camera.camera.zFar = 20;
-    /* The lights turn with the viewer: no side of the model is ever in the dark. */
-    [camera addChildNode:light(SCNLightTypeDirectional, 330, simd_make_float3(-0.45, 0.9, 1))];
-    [camera addChildNode:light(SCNLightTypeDirectional, 110, simd_make_float3(0.9, -0.2, 0.6))];
+    SCNNode *lights = [SCNNode node];
+    lights.name = lightsName;
+    [lights addChildNode:light(SCNLightTypeDirectional, 330, simd_make_float3(-0.45, 0.9, 1))];
+    [lights addChildNode:light(SCNLightTypeDirectional, 110, simd_make_float3(0.9, -0.2, 0.6))];
+    [scene.rootNode addChildNode:lights];
     [scene.rootNode addChildNode:camera];
     SWShowAll(scene, model, SWViewIsometric, CGSizeMake(1, 1));
     return scene;
+}
+
+void SWTurnLights(SCNScene *scene, SCNNode *camera)
+{
+    SCNNode *lights = [scene.rootNode childNodeWithName:lightsName recursively:NO];
+    simd_quatf turn = camera.presentationNode.simdOrientation;
+    if (fabsf(simd_dot(turn.vector, lights.simdOrientation.vector)) < 0.999999f) lights.simdOrientation = turn;
 }
 
 void SWShowAll(SCNScene *scene, SWStoredModel *model, SWView view, CGSize size)
@@ -288,6 +298,7 @@ void SWShowAll(SCNScene *scene, SWStoredModel *model, SWView view, CGSize size)
     simd_float3 place = axes.columns[0] * centre.x + axes.columns[1] * centre.y + axes.columns[2] * 5;
     camera.simdTransform = (simd_float4x4){{simd_make_float4(axes.columns[0], 0), simd_make_float4(axes.columns[1], 0),
                                             simd_make_float4(axes.columns[2], 0), simd_make_float4(place, 1)}};
+    [scene.rootNode childNodeWithName:lightsName recursively:NO].simdOrientation = camera.simdOrientation;
 }
 
 CGImageRef SWCopyModelImage(SWStoredModel *model, CGSize pixels)

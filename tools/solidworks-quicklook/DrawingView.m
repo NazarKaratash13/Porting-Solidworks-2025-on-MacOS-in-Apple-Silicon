@@ -26,6 +26,8 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
 @implementation SWDrawingView
 {
     BOOL _zoomed;
+    CGFloat _fitted; /* the scale that shows a whole sheet; 0 until it is known */
+    id _wheel;
     NSTextField *_note;
 }
 
@@ -36,6 +38,8 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
     self.displaysPageBreaks = YES;
     self.backgroundColor = NSColor.clearColor;
     self.pageShadowsEnabled = YES;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scaleChanged:)
+                                               name:PDFViewScaleChangedNotification object:self];
 
     _note = [NSTextField labelWithString:@""];
     _note.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
@@ -65,6 +69,36 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
     _note.stringValue = incompleteNote(_languages);
 }
 
+- (void)dealloc
+{
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    if (_wheel) [NSEvent removeMonitor:_wheel];
+}
+
+/* The scroll view inside PDFView takes the wheel first, so a scroll with Command is caught before it. */
+- (void)viewDidMoveToWindow
+{
+    [super viewDidMoveToWindow];
+    if (_wheel) [NSEvent removeMonitor:_wheel];
+    _wheel = nil;
+    if (!self.window) return;
+    __weak SWDrawingView *weak = self;
+    _wheel = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *event) {
+        SWDrawingView *view = weak;
+        if (!view || !(event.modifierFlags & NSEventModifierFlagCommand) || event.window != view.window) return event;
+        NSView *under = [view.window.contentView hitTest:[view.window.contentView.superview convertPoint:event.locationInWindow fromView:nil]];
+        if (![under isDescendantOf:view]) return event;
+        CGFloat step = event.hasPreciseScrollingDeltas ? 0.004 : 0.06;
+        view.scaleFactor = MIN(MAX(view.scaleFactor * exp(event.scrollingDeltaY * step), view.minScaleFactor), view.maxScaleFactor);
+        return nil;
+    }];
+}
+
+- (void)scaleChanged:(NSNotification *)change
+{
+    if (_fitted > 0) _zoomed = fabs(self.scaleFactor - _fitted) > 1e-3 * _fitted;
+}
+
 - (BOOL)mouseDownCanMoveWindow
 {
     return NO;
@@ -72,6 +106,7 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
 
 - (void)setDocument:(PDFDocument *)document
 {
+    _fitted = 0;
     [super setDocument:document];
     _zoomed = NO;
     self.needsLayout = YES;
@@ -88,30 +123,16 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
 {
     PDFPage *page = self.currentPage ?: [self.document pageAtIndex:0];
     if (!page || self.bounds.size.width < 1 || self.bounds.size.height < 1) return;
+    /* Scroll bars that take room would cover the edges of the sheet. */
+    self.documentView.enclosingScrollView.scrollerStyle = NSScrollerStyleOverlay;
     NSSize paper = [self rowSizeForPage:page];
     CGFloat now = self.scaleFactor;
     CGFloat scale = MIN(self.bounds.size.width * now / MAX(paper.width, 1), self.bounds.size.height * now / MAX(paper.height, 1));
     self.minScaleFactor = scale / 4;
     self.maxScaleFactor = MAX(scale * 40, 8);
+    _fitted = scale;
     if (fabs(scale - now) > 1e-4 * now) self.scaleFactor = scale;
-}
-
-- (void)magnifyWithEvent:(NSEvent *)event
-{
-    _zoomed = YES;
-    [super magnifyWithEvent:event];
-}
-
-- (void)scrollWheel:(NSEvent *)event
-{
-    if (!(event.modifierFlags & NSEventModifierFlagCommand))
-    {
-        [super scrollWheel:event];
-        return;
-    }
-    _zoomed = YES;
-    CGFloat step = event.hasPreciseScrollingDeltas ? 0.004 : 0.06;
-    self.scaleFactor = MIN(MAX(self.scaleFactor * exp(event.scrollingDeltaY * step), self.minScaleFactor), self.maxScaleFactor);
+    _zoomed = NO;
 }
 
 - (void)mouseDown:(NSEvent *)event
@@ -121,7 +142,6 @@ static NSString *incompleteNote(NSArray<NSString *> *languages)
         [super mouseDown:event];
         return;
     }
-    _zoomed = NO;
     [self fit];
 }
 @end

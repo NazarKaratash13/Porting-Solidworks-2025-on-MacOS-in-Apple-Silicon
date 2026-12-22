@@ -1,7 +1,11 @@
 #import "ModelView.h"
 
+static NSString *const turning = @"turning"; /* the way to a standard view */
+static const NSTimeInterval turningTime = 0.35;
+
 @interface SWSceneView : SCNView
 @property BOOL moved;
+- (void)stopTurning;
 @end
 
 @implementation SWSceneView
@@ -13,6 +17,15 @@
 {
     return NO; /* the space bar and the arrow keys belong to the window: Quick Look or the list of files */
 }
+- (void)stopTurning
+{
+    [self.pointOfView removeActionForKey:turning];
+}
+- (void)mouseDown:(NSEvent *)event
+{
+    [self stopTurning];
+    [super mouseDown:event];
+}
 - (void)mouseDragged:(NSEvent *)event
 {
     self.moved = YES;
@@ -20,11 +33,13 @@
 }
 - (void)magnifyWithEvent:(NSEvent *)event
 {
+    [self stopTurning];
     self.moved = YES;
     [super magnifyWithEvent:event];
 }
 - (void)scrollWheel:(NSEvent *)event
 {
+    [self stopTurning];
     self.moved = YES;
     if (event.hasPreciseScrollingDeltas)
     {
@@ -89,6 +104,9 @@ static NSArray<NSString *> *viewNames(NSArray<NSString *> *languages)
     return names[language] ?: names[@"en"];
 }
 
+@interface SWModelView () <SCNSceneRendererDelegate>
+@end
+
 @implementation SWModelView
 {
     SWSceneView *_scene;
@@ -105,6 +123,7 @@ static NSArray<NSString *> *viewNames(NSArray<NSString *> *languages)
     _scene.backgroundColor = NSColor.clearColor;
     _scene.antialiasingMode = SCNAntialiasingModeMultisampling4X;
     _scene.allowsCameraControl = YES;
+    _scene.delegate = self;
     _scene.defaultCameraController.interactionMode = SCNInteractionModeOrbitArcball;
     _scene.defaultCameraController.inertiaEnabled = YES;
     [self addSubview:_scene];
@@ -166,7 +185,9 @@ static NSArray<NSString *> *viewNames(NSArray<NSString *> *languages)
     NSSize bar = _bar.frame.size;
     _bar.hidden = !_model || !_showsControls || self.bounds.size.width < bar.width + 60 || self.bounds.size.height < 4 * bar.height;
     _bar.frameOrigin = NSMakePoint(round((self.bounds.size.width - bar.width) / 2), 14);
-    if (_model && !_scene.moved) [self fit];
+    if (!_model || _scene.moved) return;
+    [_scene stopTurning];
+    [self fit];
 }
 
 /* The first drag makes SceneKit look through a camera of its own. The standard views move the camera of the
@@ -176,16 +197,17 @@ static NSArray<NSString *> *viewNames(NSArray<NSString *> *languages)
     SCNNode *shown = _scene.pointOfView;
     SCNNode *camera = [_scene.scene.rootNode childNodeWithName:@"camera" recursively:NO];
     if (!camera || shown == camera) return;
-    [SCNTransaction begin];
-    SCNTransaction.animationDuration = 0;
     if (shown.camera)
     {
         camera.simdWorldTransform = shown.presentationNode.simdWorldTransform;
         camera.camera.orthographicScale = shown.camera.orthographicScale;
     }
     _scene.pointOfView = camera;
-    [SCNTransaction commit];
-    [SCNTransaction flush]; /* the animation to the standard view starts from here */
+}
+
+- (void)renderer:(id<SCNSceneRenderer>)renderer updateAtTime:(NSTimeInterval)time
+{
+    if (renderer.scene && renderer.pointOfView) SWTurnLights(renderer.scene, renderer.pointOfView);
 }
 
 /* All of the model, above the buttons. */
@@ -205,11 +227,35 @@ static NSArray<NSString *> *viewNames(NSArray<NSString *> *languages)
     _standardView = view;
     if (!_model) return;
     [_scene.defaultCameraController stopInertia];
+    [_scene stopTurning];
+    [SCNTransaction begin];
+    SCNTransaction.animationDuration = 0;
     [self takeCameraBack];
     _scene.moved = NO;
-    [SCNTransaction begin];
-    SCNTransaction.animationDuration = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 0 : 0.35;
+    SCNNode *camera = _scene.pointOfView;
+    simd_quatf from = camera.simdOrientation;
+    simd_float3 start = simd_act(simd_inverse(from), camera.simdPosition);
+    double scale = camera.camera.orthographicScale;
     [self fit];
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)
+    {
+        /* The model is around the origin. Turn the camera about it: a straight way between the two places would
+         * lead past the model, which leaves the view for a moment. */
+        simd_quatf to = camera.simdOrientation;
+        simd_float3 end = simd_act(simd_inverse(to), camera.simdPosition);
+        double last = camera.camera.orthographicScale;
+        void (^place)(SCNNode *, CGFloat) = ^(SCNNode *node, CGFloat part) {
+            float t = (float)(part * part * (3 - 2 * part));
+            simd_quatf turn = simd_slerp(from, to, t);
+            node.simdOrientation = turn;
+            node.simdPosition = simd_act(turn, simd_mix(start, end, simd_make_float3(t, t, t)));
+            node.camera.orthographicScale = scale * pow(last / scale, t);
+        };
+        place(camera, 0);
+        [camera runAction:[SCNAction customActionWithDuration:turningTime actionBlock:^(SCNNode *node, CGFloat elapsed) {
+            place(node, MIN(elapsed / turningTime, 1));
+        }] forKey:turning];
+    }
     [SCNTransaction commit];
 }
 
