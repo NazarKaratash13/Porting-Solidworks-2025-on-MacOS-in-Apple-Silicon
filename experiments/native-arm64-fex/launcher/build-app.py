@@ -70,6 +70,31 @@ def digest(path):
 
 
 TEST_SUFFIX = ".test"
+LOCALES = FEX / "launcher2/locales"
+
+
+def drawing_service(test=False):
+    """Finder's right click on a drawing: save it as PDF without SOLIDWORKS (launcher2 DrawingPDF.swift)."""
+    title = json.loads((LOCALES / "en.json").read_text())["drawing.finder"]
+    return {
+        "NSMenuItem": {"default": title + (" (Test)" if test else "")},
+        "NSMessage": "saveDrawingPDF",
+        # The provider registers under this name, which must be its own for each build.
+        "NSPortName": "SOLIDWORKS-Drawing-PDF" + ("-Test" if test else ""),
+        "NSSendFileTypes": ["com.solidworks.slddrw", "com.shapr3d.solidworks.slddrw"],
+        "NSRequiredContext": {},
+        "NSTimeout": "60000",
+    }
+
+
+def write_service_titles(resources, test=False):
+    """The menu item in every language of the launcher; macOS picks the one of the system."""
+    key = drawing_service(test)["NSMenuItem"]["default"]
+    for path in sorted(LOCALES.glob("*.json")):
+        title = json.loads(path.read_text())["drawing.finder"] + (" (Test)" if test else "")
+        folder = resources / f"{path.stem}.lproj"
+        folder.mkdir(exist_ok=True)
+        (folder / "ServicesMenu.strings").write_bytes(plistlib.dumps({key: title}))
 
 
 def info_plist(version, test=False):
@@ -88,7 +113,7 @@ def info_plist(version, test=False):
     owned += [f"com.shapr3d.solidworks.{ext}" for ext in ("sldprt", "sldasm", "slddrw")]
     plist = {
         "CFBundleDevelopmentRegion": "en",
-        "CFBundleLocalizations": sorted(path.stem for path in (FEX / "launcher2/locales").glob("*.json")),
+        "CFBundleLocalizations": sorted(path.stem for path in LOCALES.glob("*.json")),
         "CFBundleDisplayName": "SOLIDWORKS 2025",
         "CFBundleName": "SOLIDWORKS 2025",
         "CFBundleExecutable": "SOLIDWORKS",
@@ -114,6 +139,7 @@ def info_plist(version, test=False):
              "LSHandlerRank": "Alternate", "LSItemContentTypes": list(EXCHANGE)},
         ],
         "UTImportedTypeDeclarations": imported,
+        "NSServices": [drawing_service(test)],
         "PortPreview": False,
         "PortRepository": PROJECT.removeprefix("https://github.com/"),
         "SWProjectURL": PROJECT,
@@ -130,12 +156,12 @@ def info_plist(version, test=False):
     return plist
 
 
-def build_launcher(output, staging, quicklook, objects):
+def build_launcher(output, staging, quicklook, objects, jobs):
     """Compile the existing runtime and setup views as a library for the SwiftUI launcher."""
     backend = staging / "backend"
     backend.mkdir()
     sources = sorted(source for source in (HERE / "Sources").glob("*.swift") if source.name != "main.swift")
-    sp.run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-swift-version", "5",
+    sp.run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-j", str(jobs), "-swift-version", "5",
             "-target", "arm64-apple-macos14.0", "-module-name", "SWPortBackend",
             "-emit-module-path", backend / "SWPortBackend.swiftmodule", "-emit-library", "-static",
             *sources, *objects, "-Xcc", f"-I{quicklook}",
@@ -148,7 +174,7 @@ def build_launcher(output, staging, quicklook, objects):
     env = os.environ | {"PORT_RUST_LIBRARY_DIR": str(rust / "release"), "PORT_BACKEND_DIR": str(backend),
                         "PORT_QUICKLOOK_HEADERS": str(quicklook)}
     build = ["swift", "build", "--package-path", launcher / "app", "--scratch-path", staging / "swift",
-             "--arch", "arm64", "--jobs", "4", "-c", "release"]
+             "--arch", "arm64", "--jobs", str(jobs), "-c", "release"]
     sp.run(build, env=env, check=True)
     bin_path = Path(sp.check_output([*build, "--show-bin-path"], env=env, text=True).strip())
     shutil.copy2(bin_path / "PortLauncher", output)
@@ -169,13 +195,14 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.8.6")
+    parser.add_argument("--version", default="0.9.0")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     parser.add_argument("--identity", help="code-signing identity; ad hoc without it")
     parser.add_argument("--keychain", type=Path, help="the keychain that holds --identity")
     parser.add_argument("--python-archive", type=Path, help="Cached copy of the exact pinned CPython archive")
     parser.add_argument("--without-bundled-python", action="store_true", help="For local developer builds using system Python")
     parser.add_argument("--developer-id", action="store_true", help="Use hardened runtime and a secure timestamp")
+    parser.add_argument("--jobs", type=int, default=4, help="Swift compiler jobs (Cargo: CARGO_BUILD_JOBS)")
     parser.add_argument("--test-build", action="store_true",
                         help='"SOLIDWORKS 2025 Test": installs beside the launcher, with its own settings and no updates')
     args = parser.parse_args()
@@ -194,16 +221,22 @@ def main():
         engine.mkdir(parents=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(args.version, args.test_build)))
         (contents / "PkgInfo").write_text("APPL????")
+        write_service_titles(resources, args.test_build)
 
         # The 3D view is the one of the Quick Look preview.
         quicklook = REPO / "tools/solidworks-quicklook"
         objects = []
-        for name in ("StoredPreview", "StoredModel", "ModelScene", "ModelView"):
+        drawing = ["-DSW_DRAWING=0"]
+        # port-core contains the sw-drawing crate: a second Rust library in the app would repeat its symbols.
+        crate = FEX / "sw-drawing"
+        if (crate / "Cargo.toml").exists():
+            drawing = ["-DSW_DRAWING=1", "-I", crate / "include"]
+        for name in ("StoredPreview", "StoredModel", "ModelScene", "ModelView", "DrawingPages", "DrawingView"):
             objects.append(Path(temp) / f"{name}.o")
             sp.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=14.0", "-fobjc-arc", "-O2",
-                    "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-c", quicklook / f"{name}.m",
+                    "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *drawing, "-c", quicklook / f"{name}.m",
                     "-o", objects[-1]], check=True)
-        build_launcher(contents / "MacOS/SOLIDWORKS", Path(temp), quicklook, objects)
+        build_launcher(contents / "MacOS/SOLIDWORKS", Path(temp), quicklook, objects, args.jobs)
         sp.run(["bash", REPO / "tools/solidworks-macos/build-icon.sh", resources / "SOLIDWORKS.icns"], check=True)
 
         plugins = Path(temp) / "plugins"

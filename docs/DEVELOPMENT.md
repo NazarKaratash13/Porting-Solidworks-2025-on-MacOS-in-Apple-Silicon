@@ -8,6 +8,7 @@ The desktop port and the ahead-of-time recompiler are separate projects in this 
 | Private desktop and preview app assembly | [tools/solidworks-macos](../tools/solidworks-macos) |
 | Wine window, COM and graphics compatibility | [docs/patches](patches) |
 | Compatibility Laboratory, evidence and visual inspection | [tools/compat_lab](../tools/compat_lab) |
+| AI-assisted static analysis of Windows modules (REA and Ghidra) | [tools/reverse](../tools/reverse), [guide](REVERSE_ENGINEERING_RU.md) |
 | ScreenCaptureKit frame tracking and isolated CAD automation | [tools/solidworks-bench](../tools/solidworks-bench) |
 | x86-64 PE analysis, LLVM IR lifting and ARM64 linking | [recompiler](../recompiler) |
 

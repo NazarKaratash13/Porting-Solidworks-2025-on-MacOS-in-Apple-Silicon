@@ -59,6 +59,16 @@ for name, point, provider in (("Preview", "preview", "SWPreviewController"),
 }))
 PY
 
+# The drawings' sheets come from the sw-drawing crate.
+crate="$source_dir/../../experiments/native-arm64-fex/sw-drawing"
+drawing=(-DSW_DRAWING=0)
+if [[ -f "$crate/Cargo.toml" ]]; then
+    target=${CARGO_TARGET_DIR:-"$output/.rust"}
+    MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --locked --release --target aarch64-apple-darwin \
+        --manifest-path "$crate/Cargo.toml" --target-dir "$target"
+    drawing=(-DSW_DRAWING=1 -I "$crate/include" "$target/aarch64-apple-darwin/release/libsw_drawing.a")
+fi
+
 for type in Preview Thumbnail; do
     extension="$output/SOLIDWORKS$type.appex"
     if [[ "$type" = Thumbnail ]]; then
@@ -68,11 +78,12 @@ for type in Preview Thumbnail; do
     else
         definition=0
         framework=QuickLookUI
-        sources=("$source_dir/ModelView.m")
+        sources=("$source_dir/ModelView.m" "$source_dir/DrawingView.m" -framework PDFKit)
     fi
     xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc \
         -fapplication-extension -O2 -Wall -Wextra -Werror -Wno-unused-parameter \
         -DSW_THUMBNAIL="$definition" "$source_dir/StoredPreview.m" "$source_dir/StoredModel.m" "$source_dir/ModelScene.m" \
+        "$source_dir/DrawingPages.m" "${drawing[@]}" \
         ${sources[@]+"${sources[@]}"} "$source_dir/Provider.m" \
         -framework Foundation -framework CoreGraphics -framework ImageIO -framework AppKit -framework SceneKit \
         -framework Metal -framework "$framework" -lz \
@@ -80,3 +91,4 @@ for type in Preview Thumbnail; do
     codesign --force --sign - --entitlements "$output/QuickLook.entitlements" "$extension"
     codesign --verify --strict "$extension"
 done
+if [[ -z "${CARGO_TARGET_DIR:-}" ]]; then rm -rf -- "$output/.rust"; fi

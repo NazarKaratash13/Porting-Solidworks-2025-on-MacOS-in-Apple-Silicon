@@ -210,6 +210,7 @@ fn part_name(part: &str) -> &'static str {
     match part {
         "ui" => "Интерфейс",
         "view" => "Картинка",
+        "cached" => "Пропущено по прошлым прогонам",
         "stubs" => "Заглушки Wine",
         "restarts" => "Перезапуски SOLIDWORKS",
         "shots" => "Снимки для просмотра",
@@ -281,7 +282,7 @@ pub fn summary(report: &Report, top: usize) -> String {
         }
         out.push('\n');
     }
-    let coverage: Vec<String> = ["ui", "view", "restarts", "shots", "reference", "stubs"]
+    let coverage: Vec<String> = ["ui", "cached", "view", "restarts", "shots", "reference", "stubs"]
         .iter()
         .filter_map(|p| report.coverage.get(*p).map(|v| format!("- {}: {}", part_name(p), coverage_line(v))))
         .collect();
