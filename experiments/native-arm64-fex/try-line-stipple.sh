@@ -22,7 +22,8 @@ guide=$(cd "$(dirname "$0")" && pwd -P)
 support="$HOME/Library/Application Support/SOLIDWORKS ARM64"
 # try-smooth-view.sh tries more patches in the same way, under a name of its own: TRY_CORE_PATCHES for the core,
 # TRY_BRIDGE_PATCHES for the Wine side. TRY_PREFIX=/path/to/a/copy/of/the/prefix starts SOLIDWORKS in that copy,
-# TRY_SESSION=/path/to/session.json starts it as that session of the app does.
+# TRY_SESSION=/path/to/session.json starts it as that session of the app does. TRY_REUSE_CORE=1 keeps the core of
+# the last build and its tests, for a change to the Wine side only.
 name=${TRY_CORE_NAME:-line-stipple}
 work=${TRY_CORE_WORK:-${LINE_STIPPLE_WORK:-"$HOME/swlab/$name"}}
 overlay="$support/overlay-$name"
@@ -46,36 +47,38 @@ if [ "${1:-}" != --build-only ]; then
     [ "$prepare" = 1 ] || ! pgrep -qf 'SLDWORKS.exe|sldworks.exe' || { echo "Quit SOLIDWORKS first." >&2; exit 1; }
 fi
 
-base=72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
-mkdir -p "$work"
-if [ "$(git -C "$work/source" rev-parse HEAD 2>/dev/null)" != "$base" ]; then
-    rm -rf "$work/source"
-    git init -q "$work/source"
-    git -C "$work/source" fetch -q --depth 1 https://github.com/MetalSharp/WineMetalGL "$base"
-    git -C "$work/source" checkout -q FETCH_HEAD
+if [ -z "${TRY_REUSE_CORE:-}" ] || [ ! -f "$work/core/libwinemetalgl.dylib" ]; then
+    base=72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
+    mkdir -p "$work"
+    if [ "$(git -C "$work/source" rev-parse HEAD 2>/dev/null)" != "$base" ]; then
+        rm -rf "$work/source"
+        git init -q "$work/source"
+        git -C "$work/source" fetch -q --depth 1 https://github.com/MetalSharp/WineMetalGL "$base"
+        git -C "$work/source" checkout -q FETCH_HEAD
+    fi
+    git -C "$work/source" reset -q --hard "$base"
+    git -C "$work/source" clean -qfdx
+    for patch in winemetalgl-4.1.0-cadmetalgl cadmetalgl-gl4-realview-core cadmetalgl-transient-memory \
+                 cadmetalgl-inline-geometry-shader cadmetalgl-gpu-texture-clear cadmetalgl-gpu-draw-count \
+                 cadmetalgl-line-stipple ${TRY_CORE_PATCHES:-}; do
+        # The core patches of the release inputs, in order (ui-lab/patches holds unreleased experiments).
+        file="$guide/patches/$patch.patch"
+        [ -f "$file" ] || file="$guide/ui-lab/patches/$patch.patch"
+        git -C "$work/source" apply "$file"
+    done
+    echo "Building the CADMetalGL core (log: $work/build.log)..."
+    cmake -S "$work/source" -B "$work/core" -DWMGL_HOST_ONLY=ON -DWMGL_LTO=ON -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_OSX_ARCHITECTURES=arm64 > "$work/build.log" 2>&1 || { tail -30 "$work/build.log"; exit 1; }
+    cmake --build "$work/core" --parallel "${CADMETALGL_BUILD_JOBS:-4}" \
+        --target winemetalgl_core wmgl_host_tests wmgl_gpu_tests >> "$work/build.log" 2>&1 || { tail -40 "$work/build.log"; exit 1; }
+    "$work/core/wmgl_host_tests" > "$work/host-tests.log" 2>&1 || { grep -E "FAIL|failed" "$work/host-tests.log"; exit 1; }
+    tail -1 "$work/host-tests.log"
+    "$work/core/wmgl_gpu_tests" compat_line_stipple > "$work/gpu-stipple.log" 2>&1 || { cat "$work/gpu-stipple.log"; exit 1; }
+    grep -E "compat_line_stipple" "$work/gpu-stipple.log"
+    # Every GPU test, for regressions (their failures are reported, not fatal).
+    if "$work/core/wmgl_gpu_tests" > "$work/gpu-tests.log" 2>&1; then tail -1 "$work/gpu-tests.log"
+    else echo "Some GPU tests failed ($work/gpu-tests.log):"; grep -E "^FAIL" "$work/gpu-tests.log" | head -20; fi
 fi
-git -C "$work/source" reset -q --hard "$base"
-git -C "$work/source" clean -qfdx
-for patch in winemetalgl-4.1.0-cadmetalgl cadmetalgl-gl4-realview-core cadmetalgl-transient-memory \
-             cadmetalgl-inline-geometry-shader cadmetalgl-gpu-texture-clear cadmetalgl-gpu-draw-count \
-             cadmetalgl-line-stipple ${TRY_CORE_PATCHES:-}; do
-    # The core patches of the release inputs, in order (ui-lab/patches holds unreleased experiments).
-    file="$guide/patches/$patch.patch"
-    [ -f "$file" ] || file="$guide/ui-lab/patches/$patch.patch"
-    git -C "$work/source" apply "$file"
-done
-echo "Building the CADMetalGL core (log: $work/build.log)..."
-cmake -S "$work/source" -B "$work/core" -DWMGL_HOST_ONLY=ON -DWMGL_LTO=ON -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_OSX_ARCHITECTURES=arm64 > "$work/build.log" 2>&1 || { tail -30 "$work/build.log"; exit 1; }
-cmake --build "$work/core" --parallel "${CADMETALGL_BUILD_JOBS:-4}" \
-    --target winemetalgl_core wmgl_host_tests wmgl_gpu_tests >> "$work/build.log" 2>&1 || { tail -40 "$work/build.log"; exit 1; }
-"$work/core/wmgl_host_tests" > "$work/host-tests.log" 2>&1 || { grep -E "FAIL|failed" "$work/host-tests.log"; exit 1; }
-tail -1 "$work/host-tests.log"
-"$work/core/wmgl_gpu_tests" compat_line_stipple > "$work/gpu-stipple.log" 2>&1 || { cat "$work/gpu-stipple.log"; exit 1; }
-grep -E "compat_line_stipple" "$work/gpu-stipple.log"
-# Every GPU test, for regressions (their failures are reported, not fatal).
-if "$work/core/wmgl_gpu_tests" > "$work/gpu-tests.log" 2>&1; then tail -1 "$work/gpu-tests.log"
-else echo "Some GPU tests failed ($work/gpu-tests.log):"; grep -E "^FAIL" "$work/gpu-tests.log" | head -20; fi
 
 if [ -n "${TRY_BRIDGE_PATCHES:-}" ]; then
     # The Wine side of CADMetalGL as the release builds it (launcher/README.md), and these patches.

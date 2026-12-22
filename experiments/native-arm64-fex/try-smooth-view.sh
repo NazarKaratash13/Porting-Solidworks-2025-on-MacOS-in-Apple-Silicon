@@ -23,7 +23,9 @@
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
 export TRY_CORE_NAME=smooth-view TRY_CORE_PATCHES="cadmetalgl-smooth-present cadmetalgl-still-samples"
-if [ -n "${LLVM_BIN:-}" ] && [ -n "${WINE_HEADERS:-}" ]; then export TRY_BRIDGE_PATCHES=still-frames; fi
+if [ -n "${LLVM_BIN:-}" ] && [ -n "${WINE_HEADERS:-}" ]; then
+    export TRY_BRIDGE_PATCHES="${TRY_BRIDGE_PATCHES:-} still-frames"  # after others to try with it
+fi
 mode=""
 case "${1:-}" in
     --remove|--build-only) exec sh "$guide/try-line-stipple.sh" "$@" ;;
