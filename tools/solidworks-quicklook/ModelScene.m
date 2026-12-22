@@ -183,7 +183,7 @@ SCNScene *SWSceneWithModel(SWStoredModel *model, BOOL edges)
     [scene.rootNode addChildNode:root];
 
     scene.lightingEnvironment.contents = studio();
-    scene.lightingEnvironment.intensity = 0.9;
+    scene.lightingEnvironment.intensity = 0.8;
     SCNNode *camera = [SCNNode node];
     camera.name = cameraName;
     camera.camera = [SCNCamera camera];
@@ -191,8 +191,8 @@ SCNScene *SWSceneWithModel(SWStoredModel *model, BOOL edges)
     camera.camera.zNear = 0.01;
     camera.camera.zFar = 20;
     /* The lights turn with the viewer: no side of the model is ever in the dark. */
-    [camera addChildNode:light(SCNLightTypeDirectional, 520, simd_make_float3(-0.45, 0.9, 1))];
-    [camera addChildNode:light(SCNLightTypeDirectional, 180, simd_make_float3(0.9, -0.2, 0.6))];
+    [camera addChildNode:light(SCNLightTypeDirectional, 330, simd_make_float3(-0.45, 0.9, 1))];
+    [camera addChildNode:light(SCNLightTypeDirectional, 110, simd_make_float3(0.9, -0.2, 0.6))];
     [scene.rootNode addChildNode:camera];
     SWShowAll(scene, model, SWViewIsometric, CGSizeMake(1, 1));
     return scene;
