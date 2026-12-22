@@ -16,6 +16,9 @@ final class AppModel {
     let simulated: SimulatedEngine?
     let t: Localizer
     let thumbnails = ThumbnailStore()
+    #if PORT_BACKEND
+    let documents = DocumentStore()
+    #endif
     let files: FilesModel
     let launches: LaunchController
     let updates: UpdateController

@@ -1,6 +1,11 @@
 {
   "drawing.print": "Print drawing…",
-  "drawing.export_pdf": "Export drawing to PDF…",
+  "drawing.export_pdf": "Export open drawing to PDF…",
+  "drawing.save_pdf": "Save as PDF…",
+  "drawing.finder": "Save Drawing as PDF",
+  "drawing.saved": "PDF saved: {name}",
+  "drawing.saved_incomplete": "PDF saved: {name}. Some parts of the drawing are not in the file without SOLIDWORKS: check it before printing.",
+  "error.drawing_no_data": "This drawing stores no sheets that can be read without SOLIDWORKS. Open it there and save it again.",
   "installer.trial": "Trial installation…",
  "_meta": {"name": "English", "english": "English", "dir": "ltr"},
 

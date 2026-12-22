@@ -2,7 +2,7 @@
 //! [`dispatch`], add a Swift wrapper in `PortKit/CoreAPI.swift`. Arguments and results are JSON.
 
 use crate::state::{self, Roots};
-use crate::{activity, catalog, fsx, i18n, kit, launchlog, legacy, recents, redact, settings, updates};
+use crate::{activity, catalog, drawings, fsx, i18n, kit, launchlog, legacy, recents, redact, settings, updates};
 use crate::{CoreError, CoreResult, CORE_VERSION};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
@@ -155,6 +155,12 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             to(true)
         }
         "updates.previous" => to(legacy::previous_versions(&state::roots()?)),
+
+        "drawing.save_pdf" => to(drawings::save_pdf(
+            Path::new(&arg::<String>(args, "input")?),
+            opt::<String>(args, "output").as_deref().map(Path::new),
+            &opt::<Vec<PathBuf>>(args, "fonts").unwrap_or_default(),
+        )?),
 
         "kit.inspect" => to(kit::inspect(&arg::<String>(args, "path")?)?),
         "fs.disk_usage" => to(fsx::disk_usage(Path::new(&arg::<String>(args, "path")?))),

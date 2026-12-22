@@ -276,6 +276,10 @@ struct FileContextMenu: View {
             NSPasteboard.general.setString(entry.path, forType: .string)
             model.show(notice: t("notice.copied"))
         }
+        if entry.kind == "drawing" {
+            Divider()
+            Button(t("drawing.save_pdf")) { model.savePDF(of: entry) }.disabled(!entry.exists)
+        }
         Divider()
         Button(t("files.remove_from_list")) { model.forget(entry) }
     }
