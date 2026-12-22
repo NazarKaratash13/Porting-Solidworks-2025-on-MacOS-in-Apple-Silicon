@@ -39,8 +39,9 @@ fn keyed(window: &WindowRecord) -> BTreeMap<Key, &ControlRecord> {
         .collect()
 }
 
+/// No dialog id, or one that is really an address and differs from run to run.
 fn anonymous(id: i32) -> bool {
-    matches!(id, 0 | -1 | 0xffff)
+    !(1..0xffff).contains(&id)
 }
 
 fn name(c: &ControlRecord, key: &Key) -> String {
@@ -95,8 +96,9 @@ pub fn compare(before: &WindowRecord, after: &WindowRecord) -> Vec<Defect> {
         } else if !empty(a.rect) {
             let (p, q, s, t) = (inside(a, before), inside(b, after), size(a.rect), size(b.rect));
             let moved = (p.0 - q.0).abs().max((p.1 - q.1).abs());
-            let resized = (s.0 - t.0).abs().max((s.1 - t.1).abs());
-            if moved > TOLERANCE || resized > TOLERANCE {
+            // Growing where it stands is a list or a fly-out tree fitting its content.
+            let shrunk = (s.0 - t.0).max(s.1 - t.1);
+            if moved > TOLERANCE || shrunk > TOLERANCE {
                 out.push(defect(
                     "STRESS_LAYOUT_SHIFTED",
                     "medium",

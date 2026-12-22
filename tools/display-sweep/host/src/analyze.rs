@@ -261,7 +261,11 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
             .with_key(&[context, command]),
         );
     }
+    // What the tester's provocation broke is said so: its windows carry "[после: …]".
+    let mut since: Option<(usize, &str)> = None;
     for w in &record.windows {
+        after_provocation(out, since.take(), context, command);
+        since = w.title.split_once(" [после: ").map(|(_, what)| (out.len(), what.trim_end_matches(']')));
         let window = if w.title.is_empty() { format!("{place} → [{}]", w.class) } else { format!("{place} → «{}»", short(&w.title)) };
         let wclass = w.class.as_str();
         // A control's identity: its dialog id when it has one, else its class and position.
@@ -460,6 +464,16 @@ fn ui_findings(run: &Run, record: &CommandRecord, out: &mut Vec<Finding>) {
             };
             out.push(finding.with_key(&[context, command, wclass, &control_key(c)]).with_evidence(crop_name).with_evidence(evidence.clone()));
         }
+    }
+    after_provocation(out, since, context, command);
+}
+
+/// Findings from a picture taken after a provocation say which one, and how to see it again.
+fn after_provocation(out: &mut [Finding], since: Option<(usize, &str)>, context: &str, command: &str) {
+    let Some((from, what)) = since else { return };
+    let only = if context == "inspect" { String::new() } else { format!(" --contexts {context} --only ={}", command.trim_start_matches("swCommands_")) };
+    for finding in out.iter_mut().skip(from) {
+        finding.detail.push_str(&format!("; после: {what}; повторить: display-sweep night --no-restart -- --stress{only}"));
     }
 }
 

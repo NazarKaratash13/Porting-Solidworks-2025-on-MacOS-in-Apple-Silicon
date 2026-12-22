@@ -6,6 +6,8 @@ pub const DENY: &[&str] = &[
     "exit", "close", "save", "quit", "print", "delete", "pack", "send", "mail", "publish", "upload", "web", "help",
     "tutorial", "url", "http", "browser", "forum", "customer", "support", "feedback", "licens", "activat", "update",
     "download", "macro", "addin", "add_in", "toggle", "open", "import", "export", "browse", "recent", "new",
+    // Open the macOS file panel, which the walk cannot see or close (SOLIDWORKS hung on exit, 22.12).
+    "insertcomponent", "insert_component", "insertpart", "insert_part",
     "restart", "reset", "revert", "reload", "login", "logout", "signin", "sign_in", "3dexperience", "cloud", "share",
     "collab", "record", "run", "schedul", "pdm", "vault", "checkin", "checkout", "workgroup", "rx", "edrawings",
     "launch", "partner", "store", "market", "3dcontent", "rename", "replace", "purge", "uninstall", "install",

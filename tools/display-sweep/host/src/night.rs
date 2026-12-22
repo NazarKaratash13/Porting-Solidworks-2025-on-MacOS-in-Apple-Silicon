@@ -42,7 +42,9 @@ pub fn match_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4
             let b = window.bounds.map(|v| v * scale);
             let error = (0..4).map(|i| (b[i] - target[i]).abs()).fold(0.0, f64::max);
             let tolerance = 4.0 * scale + 0.01 * tw.max(th);
-            if error <= tolerance && best.as_ref().is_none_or(|(e, ..)| error < *e) {
+            // WineMac keeps a window of the same size behind the main one for every document (the
+            // Dock menu): of equals take the oldest, which is the window itself.
+            if error <= tolerance && best.as_ref().is_none_or(|(e, id, ..)| error < *e || (error == *e && window.id < *id)) {
                 best = Some((error, window.id, window.bounds, scale));
             }
         }
@@ -67,6 +69,21 @@ pub fn match_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4
     None
 }
 
+/// `screencapture -l` of a sheet gives the picture of the window it hangs from. The bounds of that
+/// window, when the picture is not the size of the window asked for.
+fn sheet_owner(picture: (u32, u32), bounds: [f64; 4], windows: &[CocoaWindow]) -> Option<[f64; 4]> {
+    let fits = |b: [f64; 4]| {
+        [1.0, 2.0].iter().any(|d| {
+            let (w, h) = ((b[2] - b[0]) * d, (b[3] - b[1]) * d);
+            (f64::from(picture.0) - w).abs() <= 0.03 * w && (f64::from(picture.1) - h).abs() <= 0.03 * h
+        })
+    };
+    if fits(bounds) {
+        return None;
+    }
+    windows.iter().filter(|w| w.on_screen && fits(w.bounds)).min_by_key(|w| w.id).map(|w| w.bounds)
+}
+
 /// When WineMac shows no window of its own for a Win32 window: the smallest on-screen Cocoa
 /// window that holds its rectangle (its owner, usually the SOLIDWORKS main window).
 pub fn containing_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f64; 4], f64)> {
@@ -82,7 +99,7 @@ pub fn containing_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f
         })
         .min_by(|(a, sa), (b, sb)| {
             let area = |w: &CocoaWindow, s: f64| (w.bounds[2] - w.bounds[0]) * (w.bounds[3] - w.bounds[1]) * s * s;
-            area(a, *sa).total_cmp(&area(b, *sb))
+            area(a, *sa).total_cmp(&area(b, *sb)).then(a.id.cmp(&b.id))
         })
         .map(|(w, s)| (w.id, w.bounds, s))
 }
@@ -223,6 +240,10 @@ impl Screens {
         match output {
             Ok(o) if o.status.success() && file.is_file() => {
                 meta.status = "ok".into();
+                if let Some(owner) = image::image_dimensions(&file).ok().and_then(|size| sheet_owner(size, bounds, &windows)) {
+                    meta.cocoa_bounds = Some(owner);
+                    meta.containing = true;
+                }
                 // A second picture a moment later: a control empty on the first may only not
                 // have been drawn yet. Only the window that holds it (not the owner) is retaken.
                 if !meta.containing {
@@ -1249,6 +1270,17 @@ mod tests {
 
     fn w(id: u32, bounds: [f64; 4]) -> CocoaWindow {
         CocoaWindow { id, bounds, on_screen: true }
+    }
+
+    #[test]
+    fn document_stand_ins_and_sheets_are_not_mistaken() {
+        // The Mac run of 22.12: two stand-in windows with the main window's bounds, listed first.
+        let main = [0.0, 39.0, 1800.0, 1120.0];
+        let windows = [w(64867, main), w(64895, main), w(64753, main), w(64900, [721.0, 524.0, 1078.0, 632.0])];
+        assert_eq!(match_window([0, 39, 1800, 1120], &windows).map(|m| m.0), Some(64753));
+        // A sheet's picture is the whole main window.
+        assert_eq!(super::sheet_owner((3600, 2162), windows[3].bounds, &windows), Some(main));
+        assert_eq!(super::sheet_owner((714, 216), windows[3].bounds, &windows), None);
     }
 
     #[test]
