@@ -354,7 +354,7 @@ index 0000000..98d1597
 +
 +}  // namespace wmgl
 diff --git a/src/core/surface.h b/src/core/surface.h
-index 86f6dc1..f088bc2 100644
+index 86f6dc1..5c18904 100644
 --- a/src/core/surface.h
 +++ b/src/core/surface.h
 @@ -9,6 +9,12 @@
@@ -362,9 +362,9 @@ index 86f6dc1..f088bc2 100644
  // the front image into a free slot on the GPU and returns; a presenter
  // thread shows the newest finished slot and drops older ones.
 +//
-+// With a swap interval a frame also waits, once its own work is on the GPU,
-+// for the GPU to finish the frame before it. When the GPU is the slower side,
-+// frames otherwise queue up to the number of drawables, and what the user
++// Either way a frame also waits, once its own work is on the GPU, for the GPU
++// to finish the frame before it. When the GPU is the slower side, frames
++// otherwise queue up to the number of drawables or slots, and what the user
 +// sees follows the pointer that many frames late. The GPU has the new frame
 +// to draw meanwhile, so none is lost. WINEMETALGL_LOW_LATENCY=0 lets them queue.
  #pragma once
@@ -378,7 +378,7 @@ index 86f6dc1..f088bc2 100644
  struct RenderTargetDesc;
  
  enum class ColorTarget { Front, Back };
-@@ -135,6 +142,18 @@ private:
+@@ -135,6 +142,20 @@ private:
      // `source` scaled to `width` x `height` by MetalFX (itself when the sizes
      // match, or MetalFX cannot: the present pass then stretches it).
      id<MTLTexture> upscale(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source, NSUInteger width, NSUInteger height);
@@ -391,14 +391,16 @@ index 86f6dc1..f088bc2 100644
 +    bool ensureSmoothing(id<MTLTexture> source);
 +    // The first two passes over `source`; false: present it as it is.
 +    bool smooth(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source);
-+    // The last present on a swap interval: its queue (compared only) and serial.
++    // Waits until the GPU has at most `serial`, the frame just submitted, to draw.
++    void waitForFrameBefore(CommandStream& stream, uint64_t serial);
++    // The last frame on its way to the screen: its queue (compared only) and serial.
 +    const Queue* presentQueue_ = nullptr;
 +    uint64_t presentSerial_ = 0;
      std::unique_ptr<Mailbox> mailbox_;
  };
  
 diff --git a/src/core/surface.mm b/src/core/surface.mm
-index f335a58..853e00d 100644
+index f335a58..026b7b5 100644
 --- a/src/core/surface.mm
 +++ b/src/core/surface.mm
 @@ -16,6 +16,7 @@
@@ -536,23 +538,44 @@ index f335a58..853e00d 100644
      [encoder setFragmentSamplerState:presentSampler_ atIndex:0];
      [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
      [encoder endEncoding];
-@@ -722,6 +808,9 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+@@ -693,6 +779,14 @@ bool Surface::swapBuffers(CommandStream& stream, const char* cause) {
+     return presented;
+ }
+ 
++void Surface::waitForFrameBefore(CommandStream& stream, uint64_t serial) {
++    // One frame on the GPU at a time (see surface.h).
++    static const bool enabled = enabledByDefault("WINEMETALGL_LOW_LATENCY");
++    if (enabled && presentQueue_ == &stream.queue()) stream.waitFor(presentSerial_);
++    presentSerial_ = serial;
++    presentQueue_ = &stream.queue();
++}
++
+ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+     compat::reportImmediateDraws(cause, width_, height_);
+     stats::Timer presentTimer(&stats::Frame::presentNanos);
+@@ -714,6 +808,7 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+     if (interval_ == 0) {
+         const bool presented = swapMailbox(stream, source, traceId);
+         tracePresentEvent(traceId, presented ? "mailbox-queued" : "mailbox-queue-failed");
++        if (presented) waitForFrameBefore(stream, stream.flush());
+         limitFrameRate();
+         return presented;
+     }
+@@ -721,7 +816,7 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+     // The frame's work reaches the GPU before the wait for a drawable (with
      // vsync, nextDrawable blocks until one is free), and the present is a
      // small command buffer of its own after it.
-     stream.flush();
-+    // One frame on the GPU at a time (see surface.h).
-+    static const bool lowLatency = enabledByDefault("WINEMETALGL_LOW_LATENCY");
-+    if (lowLatency && presentQueue_ == &stream.queue()) stream.waitFor(presentSerial_);
+-    stream.flush();
++    waitForFrameBefore(stream, stream.flush());
      id<CAMetalDrawable> drawable = nil;
      {
          stats::Timer drawableTimer(&stats::Frame::drawableNanos);
-@@ -748,7 +837,8 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+@@ -748,7 +843,7 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
      }];
      stream.present(drawable);
      tracePresentEvent(traceId, "submit");
 -    stream.flush();
 +    presentSerial_ = stream.flush();
-+    presentQueue_ = &stream.queue();
      limitFrameRate();
      return true;
  }
@@ -607,7 +630,7 @@ index 3fd496a..7d243a9 100644
          (p.magFilter != GL_NEAREST || (p.minFilter != GL_NEAREST && p.minFilter != GL_NEAREST_MIPMAP_NEAREST)))
          return false;
 diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
-index 3675896..6f30aa2 100644
+index 3675896..7f87d50 100644
 --- a/tests/gpu/surface_failure_tests.mm
 +++ b/tests/gpu/surface_failure_tests.mm
 @@ -11,6 +11,7 @@
@@ -628,7 +651,7 @@ index 3675896..6f30aa2 100644
      return (id<CAMetalDrawable>)drawable;
  }
  @end
-@@ -486,3 +488,171 @@ TEST(gpu_surface_mailbox_repeated_resize_and_teardown) {
+@@ -486,3 +488,173 @@ TEST(gpu_surface_mailbox_repeated_resize_and_teardown) {
          }
      }
  }
@@ -724,9 +747,9 @@ index 3675896..6f30aa2 100644
 +    }
 +}
 +
-+// On a swap interval SwapBuffers returns once the frame before is finished,
-+// so the pointer is read for the next one at most a frame ahead of the GPU.
-+TEST(gpu_window_swap_waits_for_the_frame_before) {
++// SwapBuffers returns once the frame before is finished, so the pointer
++// is read for the next one at most a frame ahead of the GPU.
++static void swapWaitsForTheFrameBefore(int interval) {
 +    @autoreleasepool {
 +        id<MTLCommandBuffer> buffer = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
 +        CHECK(buffer != nil);
@@ -737,7 +760,7 @@ index 3675896..6f30aa2 100644
 +        DoubleBufferedWindow fx(1, false);
 +        CHECK(fx.ok);
 +        if (!fx.ok) return;
-+        wmgl_surface_flush(fx.surface, WMGL_FLUSH_INTERVAL, 0, 0, 1);
++        wmgl_surface_flush(fx.surface, WMGL_FLUSH_INTERVAL, 0, 0, interval);
 +        fx.layer.provideDrawable = true;
 +        // Tens of milliseconds for the GPU.
 +        const GLuint p = gpu::program(
@@ -759,6 +782,8 @@ index 3675896..6f30aa2 100644
 +        CHECK_EQ(glGetError(), GL_NO_ERROR);
 +    }
 +}
++TEST(gpu_window_swap_waits_for_the_frame_before) { swapWaitsForTheFrameBefore(1); }
++TEST(gpu_window_swap_without_interval_waits_for_the_frame_before) { swapWaitsForTheFrameBefore(0); }
 +
 +// Multisample storage is made without format views, which would turn off
 +// lossless compression, and copies to another format still work.

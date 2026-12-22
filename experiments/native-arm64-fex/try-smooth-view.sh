@@ -20,6 +20,7 @@
 #
 # What it costs on this GPU, without SOLIDWORKS (after --build-only; TRY_CORE_WORK is ~/swlab/smooth-view):
 #   WMGL_BENCH_WINDOW=3516x2024 ~/swlab/smooth-view/core/wmgl_gpu_tests gpu_bench_window
+# Whether a still window is drawn again in Wine, without SOLIDWORKS: ui-lab/tests/still-samples/run-window.sh.
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
 export TRY_CORE_NAME=smooth-view TRY_CORE_PATCHES="cadmetalgl-smooth-present cadmetalgl-still-samples"

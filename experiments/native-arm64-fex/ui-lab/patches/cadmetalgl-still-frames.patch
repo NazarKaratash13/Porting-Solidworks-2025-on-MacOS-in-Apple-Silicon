@@ -20,10 +20,10 @@ index c33f56a..abfa009 100644
  struct wmgl_swap_interval_params
 diff --git a/src/wine/pe/still.c b/src/wine/pe/still.c
 new file mode 100644
-index 0000000..032cf57
+index 0000000..e0cc28d
 --- /dev/null
 +++ b/src/wine/pe/still.c
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,218 @@
 +/* A picture that stands still, drawn again.
 + *
 + * An Apple GPU has 4 samples per pixel (M1 to M4), and SOLIDWORKS pays for them
@@ -40,8 +40,8 @@ index 0000000..032cf57
 +
 +#define STILL_DELAY 150    /* ms without a frame of the program's own before the first one asked for */
 +#define STILL_NEXT 10      /* ms to the next one: input goes first */
-+#define STILL_SLOWEST 100  /* ms: a window that takes longer to paint is left alone */
-+#define STILL_LONGEST 1000 /* ms for all of them: fewer when the window is slow */
++#define STILL_SLOWEST 200  /* ms: a window that takes longer to paint, its GPU time included, is left alone */
++#define STILL_LONGEST 1500 /* ms for all of them: fewer when the window is slow */
 +#define STILL_FEWEST 4
 +#define STILL_ROUNDS 3     /* without input between them: the painting itself may make the program draw */
 +#define STILL_FAILURES 3   /* paints that gave no frame, before the window is left alone */
@@ -60,6 +60,7 @@ index 0000000..032cf57
 +    DWORD input;    /* the last input when the frames were last asked for */
 +    DWORD spent;    /* ms the frames took so far */
 +    BOOL asking;
++    const char *reason;  /* why no frame is asked for, as last logged */
 +};
 +
 +/* Of the thread's own windows: the timers and the paints are its messages. */
@@ -103,11 +104,22 @@ index 0000000..032cf57
 +    return params.ret;
 +}
 +
-+/* Whether the user leaves the window alone, and it has nothing of its own to paint. */
-+static BOOL is_quiet( HWND hwnd )
++/* What there is to wait for: the user, or the window's own painting. NULL: nothing. */
++static const char *not_quiet( HWND hwnd )
 +{
-+    return IsWindowVisible( hwnd ) && !GetInputState() && !GetUpdateRect( hwnd, NULL, FALSE ) &&
-+           !((GetAsyncKeyState( VK_LBUTTON ) | GetAsyncKeyState( VK_MBUTTON ) | GetAsyncKeyState( VK_RBUTTON )) & 0x8000);
++    if (!IsWindowVisible( hwnd )) return "it is hidden";
++    if (GetInputState()) return "input waits";
++    if (GetUpdateRect( hwnd, NULL, FALSE )) return "it has something to paint";
++    if ((GetAsyncKeyState( VK_LBUTTON ) | GetAsyncKeyState( VK_MBUTTON ) | GetAsyncKeyState( VK_RBUTTON )) & 0x8000)
++        return "a mouse button is down";
++    return NULL;
++}
++
++/* A line for every change: a picture that does not get better looks like one that was not asked to. */
++static void note( struct still_view *view, const char *reason )
++{
++    if (reason && reason != view->reason) WMGL_TRACE( "window %p: no still samples now: %s\n", view->hwnd, reason );
++    view->reason = reason;
 +}
 +
 +static void ask_for_frame( struct still_view *view )
@@ -145,6 +157,7 @@ index 0000000..032cf57
 +    {
 +        if (view->spent > STILL_SLOWEST)
 +        {
++            WMGL_TRACE( "window %p: no still samples, one takes %lu ms\n", hwnd, view->spent );
 +            stop( view );
 +            return;
 +        }
@@ -162,6 +175,7 @@ index 0000000..032cf57
 +static void CALLBACK still_timer( HWND hwnd, UINT message, UINT_PTR id, DWORD now )
 +{
 +    struct still_view *view = NULL;
++    const char *reason;
 +    unsigned int i;
 +
 +    for (i = 0; i < ARRAY_SIZE(views); i++)
@@ -179,7 +193,8 @@ index 0000000..032cf57
 +        return;
 +    }
 +    if (milliseconds() - view->drawn < STILL_DELAY) return;  /* the timer comes again */
-+    if (!is_quiet( view->hwnd ))
++    note( view, reason = not_quiet( view->hwnd ) );
++    if (reason)
 +    {
 +        view->sample = 0;
 +        set_timer( view, STILL_DELAY );
@@ -219,6 +234,8 @@ index 0000000..032cf57
 +    if (view->input != last_input()) view->rounds = 0;
 +    if (!wanted || view->failures >= STILL_FAILURES || view->rounds >= STILL_ROUNDS)
 +    {
++        note( view, !wanted ? "the core wants none" : view->failures >= STILL_FAILURES ? "painting did not give them"
++                                                                                       : "no input since the last ones" );
 +        stop( view );
 +        return;
 +    }
@@ -310,7 +327,7 @@ index d9480f4..b23b01e 100644
      void (*context_destroy)( void *context );
 diff --git a/tests/wine/still_test.c b/tests/wine/still_test.c
 new file mode 100644
-index 0000000..2508d96
+index 0000000..5557a23
 --- /dev/null
 +++ b/tests/wine/still_test.c
 @@ -0,0 +1,193 @@
@@ -456,14 +473,14 @@ index 0000000..2508d96
 +    run( 900 );
 +    check( in_order( 16 ), "16 when it goes up" );
 +
++    paint_ms = 250;
++    draw( hwnd );
++    run( 1200 );
++    check( sample_count <= 1, "a window that paints slowly is left alone" );
 +    paint_ms = 150;
 +    draw( hwnd );
-+    run( 900 );
-+    check( sample_count <= 1, "a window that paints slowly is left alone" );
-+    paint_ms = 80;
-+    draw( hwnd );
-+    run( 2500 );
-+    check( sample_count >= 9 && sample_count <= 12 && in_order( sample_count ), "one that is not quite as slow gets fewer" );
++    run( 3000 );
++    check( sample_count >= 7 && sample_count <= 10 && in_order( sample_count ), "one that is not quite as slow gets fewer" );
 +    paint_ms = 0;
 +
 +    draw( hwnd );
