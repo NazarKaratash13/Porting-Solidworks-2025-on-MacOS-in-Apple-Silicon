@@ -70,6 +70,31 @@ def digest(path):
 
 
 TEST_SUFFIX = ".test"
+LOCALES = FEX / "launcher2/locales"
+
+
+def drawing_service(test=False):
+    """Finder's right click on a drawing: save it as PDF without SOLIDWORKS (launcher2 DrawingPDF.swift)."""
+    title = json.loads((LOCALES / "en.json").read_text())["drawing.finder"]
+    return {
+        "NSMenuItem": {"default": title + (" (Test)" if test else "")},
+        "NSMessage": "saveDrawingPDF",
+        # The provider registers under this name, which must be its own for each build.
+        "NSPortName": "SOLIDWORKS-Drawing-PDF" + ("-Test" if test else ""),
+        "NSSendFileTypes": ["com.solidworks.slddrw", "com.shapr3d.solidworks.slddrw"],
+        "NSRequiredContext": {},
+        "NSTimeout": "60000",
+    }
+
+
+def write_service_titles(resources, test=False):
+    """The menu item in every language of the launcher; macOS picks the one of the system."""
+    key = drawing_service(test)["NSMenuItem"]["default"]
+    for path in sorted(LOCALES.glob("*.json")):
+        title = json.loads(path.read_text())["drawing.finder"] + (" (Test)" if test else "")
+        folder = resources / f"{path.stem}.lproj"
+        folder.mkdir(exist_ok=True)
+        (folder / "ServicesMenu.strings").write_bytes(plistlib.dumps({key: title}))
 
 
 def info_plist(version, test=False):
@@ -88,7 +113,7 @@ def info_plist(version, test=False):
     owned += [f"com.shapr3d.solidworks.{ext}" for ext in ("sldprt", "sldasm", "slddrw")]
     plist = {
         "CFBundleDevelopmentRegion": "en",
-        "CFBundleLocalizations": sorted(path.stem for path in (FEX / "launcher2/locales").glob("*.json")),
+        "CFBundleLocalizations": sorted(path.stem for path in LOCALES.glob("*.json")),
         "CFBundleDisplayName": "SOLIDWORKS 2025",
         "CFBundleName": "SOLIDWORKS 2025",
         "CFBundleExecutable": "SOLIDWORKS",
@@ -114,6 +139,7 @@ def info_plist(version, test=False):
              "LSHandlerRank": "Alternate", "LSItemContentTypes": list(EXCHANGE)},
         ],
         "UTImportedTypeDeclarations": imported,
+        "NSServices": [drawing_service(test)],
         "PortPreview": False,
         "PortRepository": PROJECT.removeprefix("https://github.com/"),
         "SWProjectURL": PROJECT,
@@ -194,6 +220,7 @@ def main():
         engine.mkdir(parents=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info_plist(args.version, args.test_build)))
         (contents / "PkgInfo").write_text("APPL????")
+        write_service_titles(resources, args.test_build)
 
         # The 3D view is the one of the Quick Look preview.
         quicklook = REPO / "tools/solidworks-quicklook"

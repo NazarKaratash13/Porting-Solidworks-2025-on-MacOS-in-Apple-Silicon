@@ -26,3 +26,6 @@ lto = "thin"
 codegen-units = 4
 debug = false
 strip = "debuginfo"
+
+[profile.test]
+opt-level = 2
