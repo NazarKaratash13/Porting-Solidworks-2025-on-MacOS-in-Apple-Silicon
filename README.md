@@ -107,4 +107,4 @@ Work in this repository that isn't part of the app yet:
 
 This project is independent of Dassault Systèmes. SOLIDWORKS is a trademark of Dassault Systèmes. Get SOLIDWORKS, its license and the Wine runtime from their providers.
 
-The launcher and tooling are [MIT licensed](LICENSE). The Wine patches keep the [Wine license (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), and the CADMetalGL patches keep the [WineMetalGL license (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt). [Contributing](CONTRIBUTING.md).
+The launcher and tooling are [MIT licensed](LICENSE). The Wine patches keep the [Wine license (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), and the CADMetalGL patches keep the [WineMetalGL license (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt). Edge smoothing follows [SMAA (MIT)](experiments/native-arm64-fex/licenses/SMAA-MIT.txt). [Contributing](CONTRIBUTING.md).

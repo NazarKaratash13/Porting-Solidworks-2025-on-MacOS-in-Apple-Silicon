@@ -41,7 +41,11 @@ FLAGS = dict.fromkeys((
            # 3900 bytes (for Quake III-era fixed buffers). The cut drops GL_ARB_shader_objects and
            # GL_ARB_vertex_shader, so RealView stayed "on" without its shaders. SOLIDWORKS reads
            # the whole string, as it does from Windows drivers.
-           "WINEMETALGL_EXTENSIONS_LENGTH": "0"}
+           "WINEMETALGL_EXTENSIONS_LENGTH": "0",
+           # Edges of the 3D view are smoothed as a frame is shown (SMAA, ui-lab/patches/
+           # cadmetalgl-smooth-present.patch; an older core ignores it). Views with --smooth-view
+           # have smooth edges already and are left alone. --gl-env WINEMETALGL_SMAA=0 turns it off.
+           "WINEMETALGL_SMAA": "1"}
 
 
 def digest(path):
@@ -459,9 +463,9 @@ FORCE_RENDER_SYSTEM = "Force RenderSystem"
 #   balanced: GL4 render system, shadows; RealView as each document has it.
 #   compatible: SOLIDWORKS's legacy OpenGL path, options unchanged.
 # Full-scene anti-aliasing (--smooth-view) is a switch of its own: SOLIDWORKS asks for 8 samples, Apple GPUs have 4,
-# which the CADMetalGL bridge gives it instead (patches/cadmetalgl-four-samples.patch). It is what smooths the edges,
-# "anti-aliased edges" alone is GL_LINE_SMOOTH, which CADMetalGL does not draw. On a Retina display a picture of an
-# engine assembly takes 35 ms with it and 20 without.
+# which the CADMetalGL bridge gives it instead (patches/cadmetalgl-four-samples.patch). Of SOLIDWORKS' own options it
+# is what smooths the edges: "anti-aliased edges" alone is GL_LINE_SMOOTH, which CADMetalGL does not draw.
+# On a Retina display a picture of an engine assembly takes 35 ms with it and 20 without.
 GRAPHICS_PRESETS = {
     "maximum": {"General": {"Display Shadows In Shaded Mode": 1, "Display Ambient Occlusion Shadows": 1},
                 "Edges": {"Show Fullscene Anti Alias": 0, "Show Anti Alias Shaded Edges": 1}},
