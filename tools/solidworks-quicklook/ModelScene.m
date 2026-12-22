@@ -1,6 +1,7 @@
 #import "ModelScene.h"
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 
 static NSString *const cameraName = @"camera";
 static const SWColour plainColour = 0xeed1ca; /* what SOLIDWORKS gives a part nobody coloured */
@@ -95,43 +96,118 @@ static NSImage *studio(void)
     return image;
 }
 
-static SCNGeometrySource *sourceOf(NSData *data, SCNGeometrySourceSemantic semantic)
+/* A mesh as the GPU reads it. SceneKit copies data into buffers of its own, but uses buffers as they are: the mesh is
+ * moved into them, so that all its scenes share one copy. */
+@interface SWMeshBuffers : NSObject
+@property SCNGeometrySource *positions, *normals;
+@property NSArray<NSNumber *> *colours;
+@property NSArray<id<MTLBuffer>> *indices; /* for each colour */
+@property id<MTLBuffer> edges;             /* nil if there are none */
+@end
+
+@implementation SWMeshBuffers
+@end
+
+static id<MTLBuffer> bufferWith(id<MTLDevice> device, NSData *data)
 {
-    return [SCNGeometrySource geometrySourceWithData:data semantic:semantic vectorCount:data.length / 12 floatComponents:YES
-                                 componentsPerVector:3 bytesPerComponent:4 dataOffset:0 dataStride:12];
+    return data.length ? [device newBufferWithBytes:data.bytes length:data.length options:MTLResourceStorageModeShared] : nil;
+}
+
+static SCNGeometrySource *sourceOf(id<MTLBuffer> buffer, SCNGeometrySourceSemantic semantic)
+{
+    return [SCNGeometrySource geometrySourceWithBuffer:buffer vertexFormat:MTLVertexFormatFloat3 semantic:semantic
+                                           vertexCount:buffer.length / 12 dataOffset:0 dataStride:12];
+}
+
+/* The triangles of each colour. */
+static BOOL sortIndices(SWMesh *mesh, id<MTLDevice> device, SWMeshBuffers *buffers)
+{
+    NSMutableDictionary<NSNumber *, NSMutableData *> *indices = [NSMutableDictionary dictionary];
+    NSMutableArray<NSNumber *> *colours = [NSMutableArray array];
+    NSMutableArray<id<MTLBuffer>> *sorted = [NSMutableArray array];
+    const SWFace *faces = mesh.faces.bytes;
+    const uint32_t *all = mesh.indices.bytes;
+    for (NSUInteger i = 0; i < mesh.faces.length / sizeof(*faces); ++i)
+    {
+        if (!faces[i].indexCount) continue;
+        NSNumber *own = @(faces[i].colour != SWNoColour ? faces[i].colour : mesh.colour);
+        if (!indices[own])
+        {
+            indices[own] = SWPagedData();
+            [colours addObject:own];
+        }
+        [indices[own] appendBytes:all + faces[i].firstIndex length:4 * (NSUInteger)faces[i].indexCount];
+    }
+    for (NSNumber *own in colours)
+    {
+        id<MTLBuffer> buffer = bufferWith(device, indices[own]);
+        if (!buffer) return NO;
+        [sorted addObject:buffer];
+        [indices removeObjectForKey:own];
+    }
+    buffers.colours = colours;
+    buffers.indices = sorted;
+    return colours.count > 0;
+}
+
+/* nil for a mesh without triangles, or without a GPU. */
+static SWMeshBuffers *buffersOf(SWMesh *mesh)
+{
+    static const char key;
+    static id<MTLDevice> device;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ device = MTLCreateSystemDefaultDevice(); });
+    @synchronized(mesh)
+    {
+        SWMeshBuffers *buffers = objc_getAssociatedObject(mesh, &key);
+        if (buffers || !device) return buffers;
+        @autoreleasepool
+        {
+            id<MTLBuffer> positions = bufferWith(device, mesh.positions), normals = bufferWith(device, mesh.normals);
+            buffers = [SWMeshBuffers new];
+            buffers.edges = bufferWith(device, mesh.edges);
+            if (!positions || !normals || (mesh.edges.length && !buffers.edges) || !sortIndices(mesh, device, buffers)) return nil;
+            buffers.positions = sourceOf(positions, SCNGeometrySourceSemanticVertex);
+            buffers.normals = sourceOf(normals, SCNGeometrySourceSemanticNormal);
+            [mesh dropData];
+        }
+        objc_setAssociatedObject(mesh, &key, buffers, OBJC_ASSOCIATION_RETAIN);
+        return buffers;
+    }
+}
+
+static void setBounds(SCNGeometry *geometry, SWMesh *mesh)
+{
+    SCNVector3 lower = SCNVector3FromFloat3(mesh.lower), upper = SCNVector3FromFloat3(mesh.upper);
+    [geometry setBoundingBoxMin:&lower max:&upper];
 }
 
 /* One element for each colour of the mesh. */
 static SCNGeometry *solidOf(SWMesh *mesh, SWColour colour, float opacity)
 {
-    NSMutableDictionary<NSNumber *, NSMutableData *> *indices = [NSMutableDictionary dictionary];
-    const SWFace *faces = mesh.faces.bytes;
-    const uint32_t *all = mesh.indices.bytes;
-    for (NSUInteger i = 0; i < mesh.faces.length / sizeof(*faces); ++i)
-    {
-        SWColour own = colour != SWNoColour ? colour : faces[i].colour != SWNoColour ? faces[i].colour : mesh.colour;
-        NSMutableData *data = indices[@(own)] ?: (indices[@(own)] = [NSMutableData data]);
-        [data appendBytes:all + faces[i].firstIndex length:4 * (NSUInteger)faces[i].indexCount];
-    }
+    SWMeshBuffers *buffers = buffersOf(mesh);
+    if (!buffers) return nil;
     NSMutableArray *elements = [NSMutableArray array], *materials = [NSMutableArray array];
-    [indices enumerateKeysAndObjectsUsingBlock:^(NSNumber *own, NSMutableData *data, BOOL *stop) {
-        [elements addObject:[SCNGeometryElement geometryElementWithData:data primitiveType:SCNGeometryPrimitiveTypeTriangles
-                                                         primitiveCount:data.length / 12 bytesPerIndex:4]];
-        [materials addObject:materialFor(own.unsignedIntValue, opacity)];
+    SCNMaterial *only = colour != SWNoColour ? materialFor(colour, opacity) : nil;
+    [buffers.indices enumerateObjectsUsingBlock:^(id<MTLBuffer> indices, NSUInteger i, BOOL *stop) {
+        [elements addObject:[SCNGeometryElement geometryElementWithBuffer:indices primitiveType:SCNGeometryPrimitiveTypeTriangles
+                                                           primitiveCount:indices.length / 12 bytesPerIndex:4]];
+        [materials addObject:only ?: materialFor(buffers.colours[i].unsignedIntValue, opacity)];
     }];
-    SCNGeometry *geometry = [SCNGeometry geometryWithSources:@[sourceOf(mesh.positions, SCNGeometrySourceSemanticVertex),
-                                                               sourceOf(mesh.normals, SCNGeometrySourceSemanticNormal)]
-                                                    elements:elements];
+    SCNGeometry *geometry = [SCNGeometry geometryWithSources:@[buffers.positions, buffers.normals] elements:elements];
     geometry.materials = materials;
+    setBounds(geometry, mesh);
     return geometry;
 }
 
 static SCNGeometry *outlineOf(SWMesh *mesh)
 {
-    if (!mesh.edges.length) return nil;
-    SCNGeometry *geometry = [SCNGeometry geometryWithSources:@[sourceOf(mesh.positions, SCNGeometrySourceSemanticVertex)]
-        elements:@[[SCNGeometryElement geometryElementWithData:mesh.edges primitiveType:SCNGeometryPrimitiveTypeLine
-                                                primitiveCount:mesh.edges.length / 8 bytesPerIndex:4]]];
+    SWMeshBuffers *buffers = buffersOf(mesh);
+    if (!buffers.edges) return nil;
+    SCNGeometry *geometry = [SCNGeometry geometryWithSources:@[buffers.positions]
+        elements:@[[SCNGeometryElement geometryElementWithBuffer:buffers.edges primitiveType:SCNGeometryPrimitiveTypeLine
+                                                  primitiveCount:buffers.edges.length / 8 bytesPerIndex:4]]];
+    setBounds(geometry, mesh);
     static SCNMaterial *ink;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -169,6 +245,7 @@ SCNScene *SWSceneWithModel(SWStoredModel *model, BOOL edges)
         BOOL own = part.colour != SWNoColour;
         NSString *key = [NSString stringWithFormat:@"%p %x %f", part.mesh, part.colour, part.opacity];
         SCNGeometry *solid = solids[key] ?: (solids[key] = solidOf(part.mesh, part.colour, own ? part.opacity : part.mesh.opacity));
+        if (!solid) continue;
         SCNNode *node = [SCNNode nodeWithGeometry:solid];
         node.simdTransform = part.transform;
         [root addChildNode:node];

@@ -1,4 +1,7 @@
 #import "StoredModel.h"
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <malloc/malloc.h>
 #include <sys/mman.h>
 #include <zlib.h>
 
@@ -35,6 +38,71 @@ static double littleDouble(const uint8_t *bytes)
     return number;
 }
 
+/* In front of the bytes; keeps them aligned as those of malloc are. */
+typedef struct { size_t mapped, unused; } SWBlock;
+
+static void *pagedAllocate(CFIndex size, CFOptionFlags hint, void *info)
+{
+    enum { least = 65536 };
+    if (size <= 0 || (size_t)size > SIZE_MAX / 2) return NULL;
+    size_t whole = (size_t)size + sizeof(SWBlock);
+    SWBlock *block;
+    if (whole < least)
+    {
+        if (!(block = malloc(whole))) return NULL;
+        block->mapped = 0;
+    }
+    else
+    {
+        block = mmap(NULL, whole, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (block == MAP_FAILED) return NULL;
+        block->mapped = whole;
+    }
+    return block + 1;
+}
+
+static void pagedFree(void *bytes, void *info)
+{
+    SWBlock *block = (SWBlock *)bytes - 1;
+    if (block->mapped) munmap(block, block->mapped);
+    else free(block);
+}
+
+static void *pagedReallocate(void *bytes, CFIndex size, CFOptionFlags hint, void *info)
+{
+    SWBlock *block = (SWBlock *)bytes - 1;
+    SWBlock *larger = pagedAllocate(size, hint, info);
+    if (!larger) return NULL;
+    size_t had = block->mapped ? block->mapped : malloc_size(block), whole = (--larger)->mapped;
+    if (block->mapped && whole >= had)
+    {
+        /* Move the pages, there is no need for two copies. */
+        mach_vm_address_t place = (mach_vm_address_t)larger;
+        vm_prot_t now, most;
+        if (mach_vm_remap(mach_task_self(), &place, had, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+                          (mach_vm_address_t)block, FALSE, &now, &most, VM_INHERIT_DEFAULT) == KERN_SUCCESS)
+        {
+            larger->mapped = whole;
+            munmap(block, had);
+            return larger + 1;
+        }
+    }
+    memcpy(larger + 1, bytes, MIN(had - sizeof(SWBlock), (size_t)size));
+    pagedFree(bytes, info);
+    return larger + 1;
+}
+
+NSMutableData *SWPagedData(void)
+{
+    static CFAllocatorRef pages;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        CFAllocatorContext context = {.allocate = pagedAllocate, .reallocate = pagedReallocate, .deallocate = pagedFree};
+        pages = CFAllocatorCreate(NULL, &context);
+    });
+    return CFBridgingRelease(CFDataCreateMutable(pages, 0));
+}
+
 @interface SWMesh ()
 {
 @public
@@ -47,15 +115,18 @@ static double littleDouble(const uint8_t *bytes)
 @end
 
 @implementation SWMesh
+{
+    NSUInteger _dropped; /* triangles */
+}
 - (instancetype)init
 {
     if ((self = [super init]))
     {
-        _points = [NSMutableData data];
-        _directions = [NSMutableData data];
-        _triangleIndices = [NSMutableData data];
-        _faceList = [NSMutableData data];
-        _outline = [NSMutableData data];
+        _points = SWPagedData();
+        _directions = SWPagedData();
+        _triangleIndices = SWPagedData();
+        _faceList = SWPagedData();
+        _outline = SWPagedData();
         _colour = SWNoColour;
         _opacity = 1;
         _lower = simd_make_float3(INFINITY, INFINITY, INFINITY);
@@ -68,7 +139,12 @@ static double littleDouble(const uint8_t *bytes)
 - (NSData *)indices { return _triangleIndices; }
 - (NSData *)faces { return _faceList; }
 - (NSData *)edges { return _outline; }
-- (NSUInteger)triangles { return _triangleIndices.length / 12; }
+- (NSUInteger)triangles { return _dropped + _triangleIndices.length / 12; }
+- (void)dropData
+{
+    _dropped = self.triangles;
+    _points = _directions = _triangleIndices = _faceList = _outline = [NSMutableData data];
+}
 @end
 
 @interface SWPlacedMesh ()
@@ -188,7 +264,8 @@ static void releaseTo(SWPagedStream *in, NSUInteger place)
         struct { NSUInteger offset, packed, size; } place;
         [value getValue:&place size:sizeof(place)];
         if (!place.size || place.size > maxStream) continue;
-        NSMutableData *data = [NSMutableData dataWithLength:place.size];
+        NSMutableData *data = SWPagedData();
+        data.length = place.size;
         z_stream stream = {.next_in = (uint8_t *)_file.bytes + place.offset, .avail_in = (uInt)place.packed,
                            .next_out = data.mutableBytes, .avail_out = (uInt)place.size};
         if (!data || inflateInit2(&stream, -MAX_WBITS) != Z_OK) continue;
@@ -428,7 +505,8 @@ static void addOutline(SWMesh *mesh, const uint32_t *indices, NSUInteger count)
     NSUInteger slots = 16;
     while (slots < count * 2) slots *= 2;
     typedef struct { uint32_t from, to, uses; } Edge;
-    NSMutableData *table = [NSMutableData dataWithLength:slots * sizeof(Edge)];
+    NSMutableData *table = SWPagedData();
+    table.length = slots * sizeof(Edge);
     Edge *edges = table.mutableBytes;
     for (NSUInteger i = 0; i < count; ++i)
     {

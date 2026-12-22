@@ -17,6 +17,10 @@ typedef struct
     SWColour colour;
 } SWFace;
 
+/* Empty data that gives its pages back to the system as soon as it is freed. malloc keeps them, which for the meshes
+ * of a large assembly are hundreds of megabytes. */
+NSMutableData *SWPagedData(void);
+
 @interface SWMesh : NSObject
 @property (readonly) NSData *positions; /* packed float x, y, z in metres */
 @property (readonly) NSData *normals;   /* the same layout */
@@ -27,6 +31,9 @@ typedef struct
 @property (readonly) float opacity;
 @property (readonly) simd_float3 lower, upper;
 @property (readonly) NSUInteger triangles;
+/* Someone else, such as the GPU, has the data now: free it. Only colour, opacity, bounds and the number of triangles are
+ * left. */
+- (void)dropData;
 @end
 
 @interface SWPlacedMesh : NSObject
