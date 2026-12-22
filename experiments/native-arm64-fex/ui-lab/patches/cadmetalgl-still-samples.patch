@@ -398,15 +398,65 @@ index 853e00d..f8a7965 100644
          stream.flush();
          return false;
 diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
-index 6f30aa2..193a5ef 100644
+index 6f30aa2..d9aede0 100644
 --- a/tests/gpu/surface_failure_tests.mm
 +++ b/tests/gpu/surface_failure_tests.mm
-@@ -491,6 +491,26 @@ TEST(gpu_surface_mailbox_repeated_resize_and_teardown) {
+@@ -4,6 +4,7 @@
+ 
+ #include "gpu.h"
+ #include "core/context.h"
++#include <algorithm>
+ #include <atomic>
+ #include <chrono>
+ #include <thread>
+@@ -12,6 +13,7 @@
+ @property(atomic) bool provideDrawable;
+ @property(atomic) NSUInteger drawableRequests;
+ @property(atomic, strong) id<MTLTexture> lastTexture;  // of the last drawable given out
++@property(atomic, strong) NSArray<id<MTLTexture>>* textures;  // given out in turn instead of new 16x16 ones
+ @end
+ 
+ @interface WMGLHeadlessDrawable : NSObject
+@@ -27,6 +29,10 @@
+     if (!self.provideDrawable) return nil;
+     // Tests intercept presentation of this drawable; its texture is real.
+     WMGLHeadlessDrawable* drawable = [WMGLHeadlessDrawable new];
++    if (self.textures) {
++        drawable.texture = self.lastTexture = self.textures[self.drawableRequests % self.textures.count];
++        return (id<CAMetalDrawable>)drawable;
++    }
+     MTLTextureDescriptor* texture = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                       width:16 height:16 mipmapped:NO];
+     texture.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+@@ -97,7 +103,7 @@ struct DoubleBufferedWindow {
+     wmgl_surface* surface = nullptr;
+     bool ok = false;
+ 
+-    DoubleBufferedWindow(int samples, bool srgb, bool swapCopy = false) {
++    DoubleBufferedWindow(int samples, bool srgb, bool swapCopy = false, int width = 16, int height = 16) {
+         if (!gl.ok) return;
+         std::vector<wmgl_pixel_format> formats(256);
+         unsigned onscreen = 0;
+@@ -109,11 +115,11 @@ struct DoubleBufferedWindow {
+             int error = 0;
+             const int format = static_cast<int>(i + 1);
+             context = wmgl_context_create(format, nullptr, nullptr, &error);
+-            surface = wmgl_surface_create_window((__bridge void*)layer, format, 16, 16);
++            surface = wmgl_surface_create_window((__bridge void*)layer, format, width, height);
+             ok = surface && context && wmgl_make_current(context, surface, surface);
+             if (ok) {
+                 wmgl_surface_flush(surface, WMGL_FLUSH_INTERVAL, 0, 0, 0);
+-                glViewport(0, 0, 16, 16);
++                glViewport(0, 0, width, height);
+             }
+             break;
+         }
+@@ -491,6 +497,27 @@ TEST(gpu_surface_mailbox_repeated_resize_and_teardown) {
  
  namespace {
  
-+// The red channel of the last drawable given out, top row first.
-+std::vector<uint8_t> shownRed(WMGLHeadlessLayer* layer) {
++// A channel (0 red to 2 blue) of the last drawable given out, a BGRA one, top row first.
++std::vector<uint8_t> shownChannel(WMGLHeadlessLayer* layer, int channel) {
 +    std::vector<uint8_t> shown;
 +    id<MTLTexture> texture = layer.lastTexture;
 +    CHECK(texture != nil);
@@ -421,14 +471,15 @@ index 6f30aa2..193a5ef 100644
 +    [copy commit];
 +    [copy waitUntilCompleted];
 +    for (int y = 0; y < 16; ++y)
-+        for (int x = 0; x < 16; ++x) shown.push_back(static_cast<const uint8_t*>(bytes.contents)[y * 256 + x * 4]);
++        for (int x = 0; x < 16; ++x)
++            shown.push_back(static_cast<const uint8_t*>(bytes.contents)[y * 256 + x * 4 + 2 - channel]);
 +    return shown;
 +}
 +
  // A frame of two halves, black under white, whose boundary steps by a pixel in
  // the middle, shown on a swap interval: the drawable's red channel, top row first.
  std::vector<uint8_t> shownStep(bool smoothing, std::vector<uint8_t>& drawn) {
-@@ -529,21 +549,7 @@ std::vector<uint8_t> shownStep(bool smoothing, std::vector<uint8_t>& drawn) {
+@@ -529,21 +556,7 @@ std::vector<uint8_t> shownStep(bool smoothing, std::vector<uint8_t>& drawn) {
      drawn = gpu::readRGBA8(0, 0, 16, 16);
      glFinish();
      CHECK_EQ(glGetError(), GL_NO_ERROR);
@@ -447,11 +498,11 @@ index 6f30aa2..193a5ef 100644
 -    for (int y = 0; y < 16; ++y)
 -        for (int x = 0; x < 16; ++x) shown.push_back(static_cast<const uint8_t*>(bytes.contents)[y * 256 + x * 4]);
 -    return shown;
-+    return shownRed(fx.layer);
++    return shownChannel(fx.layer, 0);
  }
  
  }  // namespace
-@@ -656,3 +662,105 @@ TEST(gpu_multisample_storage_is_compressible) {
+@@ -656,3 +669,178 @@ TEST(gpu_multisample_storage_is_compressible) {
      glDeleteTextures(1, &texture);
      glDeleteRenderbuffers(1, &renderbuffer);
  }
@@ -508,7 +559,7 @@ index 6f30aa2..193a5ef 100644
 +        CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 16);
 +        const auto own = backBuffer();
 +        glFinish();
-+        const auto ownShown = shownRed(fx.layer);
++        const auto ownShown = shownChannel(fx.layer, 0);
 +        const NSUInteger before = fx.layer.drawableRequests;
 +        for (int sample = 1; sample <= 16; ++sample) {
 +            wmgl_surface_still(fx.surface, sample, 16);
@@ -520,10 +571,10 @@ index 6f30aa2..193a5ef 100644
 +        }
 +        CHECK(backBuffer() == own);  // the last one is not shifted
 +        glFinish();
-+        const auto shown = shownRed(fx.layer);
++        const auto shown = shownChannel(fx.layer, 0), shownBlue = shownChannel(fx.layer, 2);
 +        CHECK_EQ(ownShown.size(), size_t{256});
 +        CHECK_EQ(shown.size(), size_t{256});
-+        if (ownShown.size() != 256 || shown.size() != 256) return;
++        if (ownShown.size() != 256 || shown.size() != 256 || shownBlue.size() != 256) return;
 +        int between = 0;
 +        for (int row = 1; row < 15; ++row)
 +            for (int x = 1; x < 16; ++x) {
@@ -536,6 +587,8 @@ index 6f30aa2..193a5ef 100644
 +                CHECK(std::abs(shown[at] - white * 255) <= 27);
 +                CHECK(ownShown[at] == 0 || ownShown[at] == 255);
 +                between += shown[at] > 8 && shown[at] < 247;
++                // The layer pass has not moved: its edges are as sharp as before.
++                if (x >= 11) CHECK(std::abs(shownBlue[at] - (x >= 12 && x < 14 && row >= 4 && row < 12 ? 0 : 255)) <= 2);
 +            }
 +        CHECK(between >= 14);
 +        // A sample out of order, and a frame without a scene, end it.
@@ -550,10 +603,81 @@ index 6f30aa2..193a5ef 100644
 +        draw();
 +        CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
 +        glFinish();
-+        CHECK(shownRed(fx.layer) == ownShown);
++        CHECK(shownChannel(fx.layer, 0) == ownShown);
 +        CHECK_EQ(glGetError(), GL_NO_ERROR);
 +        glDeleteVertexArrays(1, &vao);
 +        glDeleteProgram(p);
 +        glDeleteProgram(sheared);
++    }
++}
++
++// WMGL_BENCH_WINDOW=3516x2024: what SMAA and the still samples add to a frame of that size. Not a check:
++// without the variable it does nothing. The frame itself is a clear and 600 thin slanted bars.
++TEST(gpu_bench_window) {
++    int width = 0, height = 0;
++    const char* size = std::getenv("WMGL_BENCH_WINDOW");
++    if (!size || std::sscanf(size, "%dx%d", &width, &height) != 2) return;
++    @autoreleasepool {
++        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
++        id<MTLCommandBuffer> buffer = [[device newCommandQueue] commandBuffer];
++        ReplaceMethod present(buffer, @selector(presentDrawable:), reinterpret_cast<IMP>(recordPresent));
++        CHECK(present.old != nullptr);
++        if (!present.old) return;
++        MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
++                                                                                       width:static_cast<NSUInteger>(width)
++                                                                                      height:static_cast<NSUInteger>(height)
++                                                                                   mipmapped:NO];
++        desc.usage = MTLTextureUsageRenderTarget;
++        desc.storageMode = MTLStorageModePrivate;
++        NSMutableArray<id<MTLTexture>>* textures = [NSMutableArray array];
++        for (int i = 0; i < 3; ++i) [textures addObject:[device newTextureWithDescriptor:desc]];
++        struct Way { const char* name; const char* smaa; const char* still; std::vector<double> ms; };
++        Way ways[] = {{"as drawn", "0", "0", {}}, {"SMAA", "1", "0", {}}, {"still sample", "1", "16", {}}};
++        for (int round = 0; round < 5; ++round)
++            for (Way& way : ways) @autoreleasepool {
++                setenv("WINEMETALGL_SMAA", way.smaa, 1);
++                setenv("WINEMETALGL_STILL_SAMPLES", way.still, 1);
++                DoubleBufferedWindow fx(1, false, false, width, height);
++                unsetenv("WINEMETALGL_SMAA");
++                unsetenv("WINEMETALGL_STILL_SAMPLES");
++                CHECK(fx.ok);
++                if (!fx.ok) return;
++                wmgl_surface_flush(fx.surface, WMGL_FLUSH_INTERVAL, 0, 0, 1);
++                fx.layer.textures = textures;
++                fx.layer.provideDrawable = true;
++                const GLuint bars = gpu::program(
++                    "#version 330\nin vec2 position; void main(){ float i=float(gl_InstanceID), a=i*0.61;"
++                    " vec2 at=fract(i*vec2(0.7548777,0.5698403))*2.0-1.0, d=vec2(cos(a),sin(a)), s=position*vec2(0.25,0.0015);"
++                    " gl_Position=vec4(at+vec2(d.x*s.x-d.y*s.y,d.y*s.x+d.x*s.y),0,1); }",
++                    "#version 330\nout vec4 color; void main(){ color=vec4(0,0,0,1); }");
++                const GLuint vao = gpu::quad();
++                chooseColor(GL_BACK);
++                glClearColor(1, 1, 1, 1);
++                glClearDepth(1);
++                glEnable(GL_DEPTH_TEST);
++                glDepthFunc(GL_LEQUAL);
++                glUseProgram(bars);
++                const bool still = way.still[0] == '1';
++                for (int frame = 0; frame < 96; ++frame) {
++                    const auto start = std::chrono::steady_clock::now();
++                    if (still && frame >= 16) wmgl_surface_still(fx.surface, frame % 16 + 1, 16);
++                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++                    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, 600);
++                    CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++                    glFinish();
++                    const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
++                    if (frame >= 32) way.ms.push_back(took.count());
++                }
++                if (still) CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 16);
++                CHECK_EQ(glGetError(), GL_NO_ERROR);
++                glDeleteVertexArrays(1, &vao);
++                glDeleteProgram(bars);
++            }
++        for (Way& way : ways) {
++            std::sort(way.ms.begin(), way.ms.end());
++            const size_t n = way.ms.size();
++            if (n) std::printf("%dx%d %s: median %.2f ms, 10%% %.2f, 90%% %.2f (%zu frames)\n", width, height, way.name,
++                               way.ms[n / 2], way.ms[n / 10], way.ms[n * 9 / 10], n);
++        }
 +    }
 +}

@@ -17,6 +17,9 @@
 #   --gl-env WINEMETALGL_SRGB_LAYER=0      colours in the display's own space, as before
 # --gl-stats writes frame times to the session log; --smooth-view is SOLIDWORKS' own 4x anti-aliasing,
 # which SMAA leaves alone and still samples multiply. TRY_PREFIX: a copy of the prefix to run in.
+#
+# What it costs on this GPU, without SOLIDWORKS (after --build-only; TRY_CORE_WORK is ~/swlab/smooth-view):
+#   WMGL_BENCH_WINDOW=3516x2024 ~/swlab/smooth-view/core/wmgl_gpu_tests gpu_bench_window
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
 export TRY_CORE_NAME=smooth-view TRY_CORE_PATCHES="cadmetalgl-smooth-present cadmetalgl-still-samples"
