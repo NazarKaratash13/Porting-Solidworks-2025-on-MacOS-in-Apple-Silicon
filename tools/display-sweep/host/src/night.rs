@@ -621,7 +621,7 @@ struct Plan {
     command_seconds: Option<u64>,
 }
 
-fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event]) -> Plan {
+fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event], guest_args: &[std::ffi::OsString]) -> Plan {
     let done = protocol::progress(history);
     // --retry-no-ui: part commands that opened nothing before selections were tried run again.
     let mut again = std::collections::HashSet::new();
@@ -639,7 +639,10 @@ fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event]) 
     learner.add_run(history);
     let known = learner.knowledge();
     let mut cached: Vec<(&(String, String), &str)> = Vec::new();
-    if !options.all_commands {
+    // A walk limited by --limit or --only asks for those commands: leaving out the quiet ones would
+    // silently shrink it (a --quick check ran 7 of 15 on 22.12).
+    let limited = guest_args.iter().any(|a| a == "--limit" || a == "--only");
+    if !options.all_commands && !limited {
         cached.extend(known.quiet.iter().filter(|k| !done.done.contains(*k)).map(|k| (k, "quiet")));
         if options.budget_hours.is_some() {
             cached.extend(known.trouble.iter().filter(|k| !done.done.contains(*k)).map(|k| (k, "trouble")));
@@ -673,7 +676,7 @@ fn segment(env: &Env, options: &Options, past: &crate::knowledge::Learner, guest
     }
     let history = read_events(env.dir);
     let done = protocol::progress(&history);
-    let plan = plan(options, past, &history);
+    let plan = plan(options, past, &history, guest_args);
     fs::write(guest_dir.join("skip.txt"), &plan.skip).map_err(|e| e.to_string())?;
     fs::write(guest_dir.join("order.txt"), &plan.order).map_err(|e| e.to_string())?;
     // Which commands this run leaves to earlier ones, for the report.
@@ -1223,7 +1226,7 @@ mod tests {
         .filter_map(|l| protocol::parse_line(l))
         .collect();
         past.add_run(&earlier);
-        let plan = plan(&options(None, false), &past, &history);
+        let plan = plan(&options(None, false), &past, &history, &[]);
         // Done in this run: skipped; Rebuild opened nothing without a selection: run again.
         assert!(plan.skip.contains("part\tswCommands_Fillet\n") && !plan.skip.contains("swCommands_Rebuild"));
         // Quiet in an earlier run, even with selections: not run again, and listed for the report.
@@ -1233,12 +1236,15 @@ mod tests {
         assert!(!plan.skip.contains("swCommands_Loft"));
         assert_eq!(plan.late_ms, 1000);
         // --budget-hours leaves known hangs out; --all-commands runs everything again.
+        // A limited walk runs what it asks for: only what this run already did is skipped.
+        let quick = super::plan(&options(None, false), &past, &history, &["--limit".into(), "15".into()]);
+        assert!(quick.skip.contains("part\tswCommands_Fillet\n") && !quick.skip.contains("swCommands_ZoomIn") && quick.cached.is_empty());
         assert!(plan_skips(&options(Some(4.0), false), &past, &history, "swCommands_Loft"));
         assert!(!plan_skips(&options(None, true), &past, &history, "swCommands_ZoomIn"));
     }
 
     fn plan_skips(o: &Options, past: &crate::knowledge::Learner, history: &[Event], name: &str) -> bool {
-        plan(o, past, history).skip.contains(name)
+        plan(o, past, history, &[]).skip.contains(name)
     }
 
     fn w(id: u32, bounds: [f64; 4]) -> CocoaWindow {

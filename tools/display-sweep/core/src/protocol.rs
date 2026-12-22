@@ -242,9 +242,34 @@ pub fn ack(seq: u32, ok: bool) -> String {
     format!("ack {seq} {}\n", if ok { "ok" } else { "fail" })
 }
 
+/// Undo a Wine DPI-mapping artefact in a screen coordinate. For a process that is not DPI aware on a
+/// Retina Mac, a slightly negative physical coordinate comes back as (2^32 + 96 * p) / dpi: the
+/// graphics view at x = -1 was reported as 22369620 (22.12, DPI 192), so no view could be found on
+/// the screen picture. Real coordinates are never near these values; anything else is unchanged.
+pub fn unwrap_coordinate(v: i32) -> i32 {
+    for dpi in [96i64, 120, 144, 168, 192, 240, 288] {
+        let wrap = ((1i64 << 32) + dpi / 2) / dpi;
+        if (i64::from(v) - wrap).abs() <= 65_536 {
+            return (i64::from(v) - wrap) as i32;
+        }
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapped_negative_coordinate_is_restored() {
+        // The view of the run of 22.12: left 22369620, right 22371249, true position -1..1628.
+        assert_eq!(unwrap_coordinate(22_369_620), -1);
+        assert_eq!(unwrap_coordinate(22_369_620) + 1629, 1628);
+        assert_eq!(unwrap_coordinate(29_826_161), -1);
+        for v in [-32_000, -1, 0, 39, 1800, 10_000] {
+            assert_eq!(unwrap_coordinate(v), v);
+        }
+    }
 
     #[test]
     fn events_round_trip_as_tagged_json_lines() {

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use sweep_core::protocol::{ControlRecord, Rect, WindowRecord};
+use sweep_core::protocol::{unwrap_coordinate, ControlRecord, Rect, WindowRecord};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -35,7 +35,7 @@ pub fn rect_of(h: HWND) -> Rect {
     unsafe {
         let _ = GetWindowRect(h, &mut r);
     }
-    [r.left, r.top, r.right, r.bottom]
+    [r.left, r.top, r.right, r.bottom].map(unwrap_coordinate)
 }
 
 /// Screen rectangle of the client area: the graphics view of SOLIDWORKS is a client area.
@@ -46,7 +46,8 @@ pub fn client_on_screen(h: HWND) -> Rect {
         let _ = GetClientRect(h, &mut r);
         let _ = ClientToScreen(h, &mut origin);
     }
-    [origin.x, origin.y, origin.x + r.right, origin.y + r.bottom]
+    let (x, y) = (unwrap_coordinate(origin.x), unwrap_coordinate(origin.y));
+    [x, y, x + r.right, y + r.bottom]
 }
 
 pub fn class_of(h: HWND) -> String {

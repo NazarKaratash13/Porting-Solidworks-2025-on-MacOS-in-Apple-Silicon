@@ -91,7 +91,7 @@ tools/display-sweep/target/release/display-sweep night --quick \
   --wine-src "$(ls -d "$LAB"/.local/tools/wmi-build/MetalSharp-Wine-* | head -1)"
 ```
 
-`--quick` = контекст `part`, первые 15 разрешённых команд, все 4 вида, статическая сверка. Программа печатает путь к
+`--quick` = контекст `part`, первые 15 разрешённых команд, все 4 вида, статическая сверка. С `--limit` и `--only` команды, тихие в прошлых прогонах, не пропускаются. Программа печатает путь к
 `SUMMARY.md` (по умолчанию в `~/Library/Logs/SOLIDWORKS-ARM64/display-sweep/<дата>/`).
 Код выхода: 0 — новых важных проблем нет, 1 — есть, 2 — ошибка запуска.
 
