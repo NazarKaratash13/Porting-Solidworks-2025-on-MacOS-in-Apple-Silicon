@@ -1,10 +1,10 @@
 #include "pe.h"
 
-#include <CommonCrypto/CommonDigest.h>
-
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+
+#include "../runtime/sha256.h"
 
 namespace cnc {
 
@@ -16,8 +16,8 @@ static bool rd(const std::vector<uint8_t>& f, size_t off, T& out) {
 }
 
 std::string sha256Hex(const uint8_t* data, size_t n) {
-  uint8_t d[CC_SHA256_DIGEST_LENGTH];
-  CC_SHA256(data, (CC_LONG)n, d);
+  uint8_t d[32];
+  sha256(data, n, d);
   static const char* hx = "0123456789abcdef";
   std::string s;
   for (uint8_t b : d) {
@@ -65,6 +65,38 @@ const RuntimeFunction* PEImage::functionFor(uint32_t rva) const {
   if (it == pdata.begin()) return nullptr;
   --it;
   return rva < it->end ? &*it : nullptr;
+}
+
+uint32_t PEImage::throughJumpThunks(uint32_t rva) const {
+  for (int hop = 0; hop < 8; hop++) {
+    uint8_t b[5];
+    if (functionFor(rva) || !isExec(rva) || !read(rva, b, 5) || b[0] != 0xE9) break;  // a real function starts here
+    int32_t d;
+    memcpy(&d, b + 1, 4);
+    rva += 5 + (uint32_t)d;
+  }
+  return rva;
+}
+
+const ImportEntry* PEImage::importThunk(uint32_t rva) const {
+  uint8_t b[7];
+  if (!isExec(rva) || !read(rva, b, 7)) return nullptr;
+  int p = b[0] == 0x48 ? 1 : 0;  // optional REX.W
+  if (b[p] != 0xFF || b[p + 1] != 0x25) return nullptr;
+  int32_t d;
+  memcpy(&d, b + p + 2, 4);
+  auto it = iat.find(rva + p + 6 + (uint32_t)d);
+  return it == iat.end() ? nullptr : &it->second;
+}
+
+std::vector<std::pair<uint32_t, uint32_t>> PEImage::functionRanges(uint32_t begin) const {
+  std::vector<std::pair<uint32_t, uint32_t>> r;
+  const RuntimeFunction* f = functionFor(begin);
+  if (!f) return r;
+  r.push_back({f->begin, f->end});
+  auto it = fragments.find(f->begin);
+  if (it != fragments.end()) r.insert(r.end(), it->second.begin(), it->second.end());
+  return r;
 }
 
 bool PEImage::load(const std::string& p, std::string& err) {
@@ -217,9 +249,21 @@ bool PEImage::load(const std::string& p, std::string& err) {
       }
     }
     f.frameAlloc = alloc;
+    uint32_t tail = (f.unwind & ~1u) + 4 + 2u * ((ncodes + 1u) & ~1u);  // after the unwind codes (even count)
+    if (f.unwindFlags & 4) f.primary = rd32(tail);
+    else if (f.unwindFlags & 3) f.handler = rd32(tail);
     pdata.push_back(f);
   }
   std::sort(pdata.begin(), pdata.end(), [](auto& a, auto& b) { return a.begin < b.begin; });
+  // A chain may have several links: resolve every fragment to the function at its root.
+  for (auto& f : pdata) {
+    for (int hop = 0; f.primary && hop < 32; hop++) {
+      const RuntimeFunction* up = functionFor(f.primary);
+      if (!up || up->begin != f.primary || !up->primary || up->primary == f.primary) break;
+      f.primary = up->primary;
+    }
+    if (f.primary) fragments[f.primary].push_back({f.begin, f.end});
+  }
   return true;
 }
 

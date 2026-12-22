@@ -21,6 +21,8 @@ struct RuntimeFunction {
   uint32_t begin = 0, end = 0, unwind = 0;
   uint8_t unwindFlags = 0;     // UNW_FLAG_EHANDLER=1, UHANDLER=2, CHAININFO=4
   uint8_t prologSize = 0;
+  uint32_t primary = 0;        // begin RVA of the function this chained fragment belongs to (0: not a fragment)
+  uint32_t handler = 0;        // language-specific handler RVA (EHANDLER/UHANDLER)
   uint32_t frameAlloc = 0;     // fixed stack allocation described by the unwind codes (bytes, incl. pushes)
 };
 
@@ -53,6 +55,12 @@ class PEImage {
   }
   bool isReadOnlyData(uint32_t rva, size_t n) const;  // in a non-writable section and no relocation inside
   const RuntimeFunction* functionFor(uint32_t rva) const;
+  // Follows "jmp rel32" stubs (incremental-link and import thunks) to the code they lead to.
+  uint32_t throughJumpThunks(uint32_t rva) const;
+  const ImportEntry* importThunk(uint32_t rva) const;  // "jmp [IAT slot]" at rva
+  // Code ranges of the function that starts at `begin`: its own .pdata entry plus its chained fragments.
+  std::vector<std::pair<uint32_t, uint32_t>> functionRanges(uint32_t begin) const;
+  std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> fragments;  // primary begin -> chained ranges
   std::string sha256() const;  // of the whole file
 };
 

@@ -69,10 +69,28 @@ static int code_matches(const CncFn* f) {
   return strcmp(h, f->code_sha256) == 0;
 }
 
+// The code may only run on a processor with the features it was generated for: elsewhere (the prefix moved to another
+// Mac) it could hit an undefined instruction or give other NaN bits. The launcher detects the features on the macOS
+// side and passes their key (cnc-lift --profile <cnc-chip.py output> --print-chip-key). No key or another one: nothing
+// is installed and the program stays in FEX.
+static int chip_matches(void) {
+  const char* key = getenv("CNC_CHIP_KEY");
+  if (!key || strcmp(key, CNC_CHIP_KEY)) return 0;
+#if CNC_NEEDS_AH
+  // Ask the processor itself: with FPCR.AH the default NaN is negative; without FEAT_AFP the bit has no effect.
+  uint64_t old, r;
+  __asm__ volatile("mrs %0, fpcr\n orr %1, %0, #2\n msr fpcr, %1\n isb\n movi d0, #0\n fdiv d0, d0, d0\n"
+                   "fmov %1, d0\n msr fpcr, %0\n isb" : "=&r"(old), "=&r"(r) : : "v0", "memory");
+  if (!(r >> 63)) return 0;
+#endif
+  return 1;
+}
+
 __declspec(dllexport) int cnc_install(const char* module) {
   if (g_installed) return -1;
   const char* env = getenv("CNC_AOT");
   if (env && env[0] == '0') return 0;
+  if (!chip_matches()) return -6;
   HMODULE h = GetModuleHandleA(module);
   if (!h) return -2;
   g_base = (uint8_t*)h;

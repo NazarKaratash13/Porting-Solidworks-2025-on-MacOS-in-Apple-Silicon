@@ -16,7 +16,7 @@ typedef struct __attribute__((aligned(16))) CNCState {
   uint64_t rip;       // 128: on return = guest return address; on deopt = guest RIP to resume at
   uint32_t rflags;    // 136: x86 RFLAGS image (valid on deopt; status flags are dead on normal return)
   uint32_t mxcsr;     // 140
-  uint64_t reserved;  // 144
+  uint64_t teb;       // 144: the thread's TEB (guest GS base)
   uint64_t pad;       // 152
   uint8_t xmm[16][16];  // 160
 } CNCState;
