@@ -45,7 +45,11 @@ FLAGS = dict.fromkeys((
            # Edges of the 3D view are smoothed as a frame is shown (SMAA, ui-lab/patches/
            # cadmetalgl-smooth-present.patch; an older core ignores it). Views with --smooth-view
            # have smooth edges already and are left alone. --gl-env WINEMETALGL_SMAA=0 turns it off.
-           "WINEMETALGL_SMAA": "1"}
+           "WINEMETALGL_SMAA": "1",
+           # A view nobody turns is drawn 16 more times, each shifted by a part of a pixel, and shows
+           # their average (ui-lab/patches/cadmetalgl-still-samples.patch and -still-frames.patch):
+           # more samples than any Apple GPU has, and none of their cost while it moves.
+           "WINEMETALGL_STILL_SAMPLES": "16"}
 
 
 def digest(path):

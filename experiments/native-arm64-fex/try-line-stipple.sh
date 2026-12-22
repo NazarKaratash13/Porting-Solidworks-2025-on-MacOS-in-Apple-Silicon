@@ -19,7 +19,8 @@
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
 support="$HOME/Library/Application Support/SOLIDWORKS ARM64"
-# try-smooth-view.sh tries more core patches in the same way, under a name of its own.
+# try-smooth-view.sh tries more patches in the same way, under a name of its own: TRY_CORE_PATCHES for the core,
+# TRY_BRIDGE_PATCHES for the Wine side. TRY_PREFIX=/path/to/a/copy/of/the/prefix starts SOLIDWORKS in that copy.
 name=${TRY_CORE_NAME:-line-stipple}
 work=${TRY_CORE_WORK:-${LINE_STIPPLE_WORK:-"$HOME/swlab/$name"}}
 overlay="$support/overlay-$name"
@@ -79,31 +80,56 @@ fi
 # The app's overlay, as its launcher last wrote it, copied with the new core.
 current=$(/usr/bin/python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["overlay"])' "$support/session.json")
 engine=$(dirname "$current")
+if [ -n "${TRY_BRIDGE_PATCHES:-}" ]; then
+    # The Wine side of CADMetalGL as the release builds it (launcher/README.md), and these patches.
+    : "${LLVM_BIN:?the bin folder of llvm-mingw}" "${WINE_HEADERS:?a MetalSharp Wine folder with include/wine/windows}"
+    rm -rf "$work/bridge" "$work/overlay"
+    cp -R "$work/source" "$work/bridge"
+    for patch in window-shape-holes swap-copy choose-swap-copy moving-holes four-samples sharp-reflections window-size \
+                 $TRY_BRIDGE_PATCHES; do
+        file="$guide/patches/cadmetalgl-$patch.patch"
+        [ -f "$file" ] || file="$guide/ui-lab/patches/cadmetalgl-$patch.patch"
+        # The core patches have the change to driver.h already.
+        git -C "$work/bridge" apply --whitespace=nowarn --exclude=include/winemetalgl/driver.h "$file"
+    done
+    echo "Building the Wine side (log: $work/bridge.log)..."
+    /usr/bin/python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' && builder=/usr/bin/python3 || builder=python3
+    "$builder" "$guide/build-overlay.py" "$WINE_HEADERS" --llvm-bin "$LLVM_BIN" --core "$work/core/libwinemetalgl.dylib" \
+        --source "$work/bridge" --output "$work/overlay" > "$work/bridge.log" 2>&1 || { tail -40 "$work/bridge.log"; exit 1; }
+fi
 rm -rf "$overlay"
 cp -R "$current" "$overlay"
 chmod -R u+w "$overlay"
+if [ -n "${TRY_BRIDGE_PATCHES:-}" ]; then
+    # Not opengl32.dll: the app keeps its forwarders.
+    for file in aarch64-windows/cadmetalgl.dll i386-windows/cadmetalgl.dll aarch64-unix/cadmetalgl.so; do
+        cp "$work/overlay/$file" "$overlay/$file"
+    done
+fi
 dylib="$overlay/aarch64-unix/libcadmetalgl.dylib"
 cp "$work/core/libwinemetalgl.dylib" "$dylib"
 /usr/bin/install_name_tool -id @rpath/libcadmetalgl.dylib "$dylib"
 /usr/bin/codesign --force --sign - --timestamp=none "$dylib"
-/usr/bin/python3 -I - "$overlay" "$support/session.json" "$session" <<'EOF'
+/usr/bin/python3 -I - "$overlay" "$support/session.json" "$session" "${TRY_PREFIX:-}" <<'EOF'
 import hashlib, json, sys
 from pathlib import Path
 overlay, source, target = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-name = "aarch64-unix/libcadmetalgl.dylib"
-digest = hashlib.sha256((overlay / name).read_bytes()).hexdigest()
+digests = {name: hashlib.sha256((overlay / name).read_bytes()).hexdigest()
+           for name in ("aarch64-unix/libcadmetalgl.dylib", "aarch64-unix/cadmetalgl.so",
+                        "aarch64-windows/cadmetalgl.dll", "i386-windows/cadmetalgl.dll")}
 if (overlay / "SHA256SUMS").is_file():
     lines = []
     for line in (overlay / "SHA256SUMS").read_text().splitlines():
         h, item = line.split(None, 1)
-        lines.append(f"{digest}  {item}" if item.removeprefix("./") == name else line)
+        lines.append(f"{digests.get(item.removeprefix('./'), h)}  {item}")
     (overlay / "SHA256SUMS").write_text("\n".join(lines) + "\n")
 else:
     manifest = json.loads((overlay / "manifest.json").read_text())
-    manifest[name] = digest
+    manifest.update(digests)
     (overlay / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 config = json.loads(source.read_text())
 config["overlay"] = str(overlay)
+config["prefix"] = sys.argv[4] or config["prefix"]
 target.write_text(json.dumps(config, indent=2))
 EOF
 

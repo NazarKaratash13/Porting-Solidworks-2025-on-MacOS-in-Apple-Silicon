@@ -1,0 +1,559 @@
+diff --git a/include/winemetalgl/driver.h b/include/winemetalgl/driver.h
+index c97a461..9e0a9e4 100644
+--- a/include/winemetalgl/driver.h
++++ b/include/winemetalgl/driver.h
+@@ -75,6 +75,13 @@ void wmgl_surface_retain(wmgl_surface *surface);
+ void wmgl_surface_destroy(wmgl_surface *surface);
+ void wmgl_surface_flush(wmgl_surface *surface, unsigned int flags, int width, int height, int interval);
+ int wmgl_surface_swap(wmgl_surface *surface);
++/* A window whose picture stands still can be drawn again, each time shifted by
++ * another part of a pixel, and shows the average (WINEMETALGL_STILL_SAMPLES).
++ * sample 1..count: the next frame drawn and swapped is this one of them, in
++ * order; 0: the next frames are the program's own. Returns how many are wanted
++ * after the last frame swapped: 0 when there is nothing to gain from it, or
++ * the last sample did not fit the ones before it. Optional for older cores. */
++int wmgl_surface_still(wmgl_surface *surface, int sample, int count);
+ /* The size a window surface is shown at, in device pixels (0, 0: its own):
+  * the back buffer is scaled up to it (MetalFX spatial) when it is larger. */
+ void wmgl_surface_set_output(wmgl_surface *surface, int width, int height);
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index caf93ea..7ac585b 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -1866,6 +1866,18 @@ void DrawState::applyDynamicState(id<MTLRenderCommandEncoder> encoder, const Ren
+         viewports[i].znear = st.depthRanges[i][0];
+         viewports[i].zfar = st.depthRanges[i][1];
+     }
++    // The scene of a still picture is drawn shifted by a part of a pixel (Surface::still). Not
++    // the full-screen passes that put its layers together: programs without a depth test.
++    if (Surface* surface = ctx_.drawSurface(); surface && surface->countsScene() &&
++        ((st.depthTest && st.depthFunc != GL_ALWAYS) || (!st.program && !st.programPipeline))) {
++        double x, y;
++        surface->sceneDraw(target.width, target.height, target.samples, x, y);
++        for (MTLViewport& v : viewports) {
++            if (v.originX != 0.0 || v.originY != 0.0 || v.width != target.width || v.height != target.height) continue;
++            v.originX = x;
++            v.originY = y;
++        }
++    }
+     // Only what changed since this path last set it on the encoder
+     // (encoderStateValid_, bindDrawState).
+     EncoderState& e = encoderState_;
+diff --git a/src/core/driver.mm b/src/core/driver.mm
+index ff8cc02..2028f2f 100644
+--- a/src/core/driver.mm
++++ b/src/core/driver.mm
+@@ -221,6 +221,11 @@ WMGL_EXPORT void wmgl_surface_destroy(wmgl_surface* surface) {
+     asSurface(surface)->release();
+ }
+ 
++WMGL_EXPORT int wmgl_surface_still(wmgl_surface* handle, int sample, int count) {
++    Surface* surface = asSurface(handle);
++    return surface ? surface->still(sample, count) : 0;
++}
++
+ WMGL_EXPORT void wmgl_surface_set_output(wmgl_surface* handle, int width, int height) {
+     CallPool pool;  // see CallPool (context.h)
+     if (Surface* surface = asSurface(handle)) surface->setOutputSize(width, height);
+diff --git a/src/core/metal/still_shaders.h b/src/core/metal/still_shaders.h
+new file mode 100644
+index 0000000..ac9eb0d
+--- /dev/null
++++ b/src/core/metal/still_shaders.h
+@@ -0,0 +1,35 @@
++// The samples of a picture that stands still (Surface::still): added up, and
++// their average shown. In the stored values, as multisample resolves of the
++// window's formats average them.
++#pragma once
++
++namespace wmgl {
++
++inline constexpr const char* kStillShaderSource = R"MSL(
++#include <metal_stdlib>
++using namespace metal;
++
++struct StillOut {
++    float4 position [[position]];
++};
++
++vertex StillOut wmgl_still_vs(uint vid [[vertex_id]]) {
++    StillOut out;
++    out.position = float4(float2((vid << 1) & 2, vid & 2) * 2.0 - 1.0, 0.0, 1.0);
++    return out;
++}
++
++fragment float4 wmgl_still_add_fs(StillOut in [[stage_in]], texture2d<float> source [[texture(0)]],
++                                  constant float& weight [[buffer(0)]]) {
++    return source.read(uint2(in.position.xy)) * weight;
++}
++
++// GL's row 0 is the bottom one, the drawable's the top one.
++fragment float4 wmgl_still_present_fs(StillOut in [[stage_in]], texture2d<float> sum [[texture(0)]],
++                                      constant float& scale [[buffer(0)]]) {
++    uint2 p = uint2(in.position.xy);
++    return float4(sum.read(uint2(p.x, sum.get_height() - 1 - p.y)).rgb * scale, 1.0);
++}
++)MSL";
++
++}  // namespace wmgl
+diff --git a/src/core/surface.h b/src/core/surface.h
+index f088bc2..5450e51 100644
+--- a/src/core/surface.h
++++ b/src/core/surface.h
+@@ -15,6 +15,11 @@
+ // frames otherwise queue up to the number of drawables, and what the user
+ // sees follows the pointer that many frames late. The GPU has the new frame
+ // to draw meanwhile, so none is lost. WINEMETALGL_LOW_LATENCY=0 lets them queue.
++//
++// WINEMETALGL_STILL_SAMPLES=<n>: a picture that stands still gets n samples per
++// pixel, more than the GPU has (4 on M1 to M4), and costs nothing while it
++// moves. The Wine module has the program draw it n times (still()), the scene
++// shifted by another part of a pixel each time, and the window shows the sum.
+ #pragma once
+ 
+ #import <Metal/Metal.h>
+@@ -67,6 +72,12 @@ public:
+     // scales the frame up to it (see the Wine module's upscalegl.c).
+     void setOutputSize(int width, int height);
+     void setSwapInterval(int interval);
++    // wmgl_surface_still (driver.h).
++    int still(int sample, int count);
++    // A draw of the scene, not of a full-screen pass, to a target of this size:
++    // `x`, `y` are what to move it by, in pixels.
++    bool countsScene() const { return stillWanted_ != 0; }
++    void sceneDraw(uint32_t width, uint32_t height, uint32_t samples, double& x, double& y);
+ 
+     id<MTLTexture> depthStencil() const { return depthStencil_; }
+     id<MTLTexture> accumulationBuffer();
+@@ -104,7 +115,7 @@ private:
+     };
+     unsigned colorIndex(ColorTarget target, unsigned front) const;
+     id<MTLTexture> readColor(CommandStream& stream, ColorImage& image, bool srgb);
+-    bool presentFrontLocked(CommandStream& stream, const char* cause);
++    bool presentFrontLocked(CommandStream& stream, const char* cause, int sample = 0);
+     void allocate();
+     struct Mailbox;
+     bool swapMailbox(CommandStream& stream, id<MTLTexture> source, uint64_t traceId);
+@@ -115,7 +126,9 @@ private:
+     uint64_t nextFrameTime_ = 0;  // mach_absolute_time units; 0 before the first frame
+     bool ensurePresentPipeline();
+     // Encodes the full-screen copy of `source` into `drawable`.
+-    bool encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source, id<CAMetalDrawable> drawable);
++    // `stillScale`: what the sum of still samples is multiplied by (0: a frame).
++    bool encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source, id<CAMetalDrawable> drawable,
++                       float stillScale = 0.0f);
+ 
+     std::mutex mutex_;
+     CAMetalLayer* layer_ = nil;
+@@ -151,6 +164,16 @@ private:
+     bool ensureSmoothing(id<MTLTexture> source);
+     // The first two passes over `source`; false: present it as it is.
+     bool smooth(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source);
++    int stillWanted_ = 0;                  // WINEMETALGL_STILL_SAMPLES
++    int stillSample_ = 0, stillCount_ = 0; // the sample being drawn (0: a frame of the program's own)
++    int stillSummed_ = 0;                  // samples in stillSum_
++    int stillAnswer_ = 0;
++    uint64_t sceneStart_ = 0;              // when the frame being drawn began, mach_absolute_time; 0: no scene in it
++    id<MTLTexture> stillSum_ = nil;
++    id<MTLRenderPipelineState> stillPipelines_[2] = {};  // add, present
++    bool ensureStill(id<MTLTexture> source);
++    // Adds `source` to the sum; false: it does not fit in.
++    bool addStill(CommandStream& stream, id<MTLTexture> source, int sample);
+     // The last present on a swap interval: its queue (compared only) and serial.
+     const Queue* presentQueue_ = nullptr;
+     uint64_t presentSerial_ = 0;
+diff --git a/src/core/surface.mm b/src/core/surface.mm
+index 853e00d..f8a7965 100644
+--- a/src/core/surface.mm
++++ b/src/core/surface.mm
+@@ -17,6 +17,7 @@
+ #include "core/metal/command_stream.h"
+ #include "core/metal/device.h"
+ #include "core/metal/smaa_shaders.h"
++#include "core/metal/still_shaders.h"
+ #include "core/stats.h"
+ #include "core/compat/immediate.h"
+ #include "core/util/log.h"
+@@ -71,6 +72,22 @@ float windowUpscale() {
+     return factor;
+ }
+ 
++// More than this many samples would not show, and their sum must fit in 16 bits.
++constexpr int kStillMost = 64;
++// The average replaces the smoothed frame from this many samples on: fewer look worse than it.
++constexpr int kStillShown = 4;
++// A program that takes longer than this to draw a frame, in seconds, is not asked for more of them.
++constexpr double kStillSlowest = 0.1;
++
++double seconds(uint64_t machTime) {
++    static const double unit = [] {
++        mach_timebase_info_data_t timebase;
++        mach_timebase_info(&timebase);
++        return 1e-9 * timebase.numer / timebase.denom;
++    }();
++    return static_cast<double>(machTime) * unit;
++}
++
+ // On unless the variable says 0.
+ bool enabledByDefault(const char* name) {
+     const char* value = std::getenv(name);
+@@ -186,6 +203,9 @@ Surface::Surface(CAMetalLayer* layer, int format, int width, int height)
+         }
+         const char* smaa = std::getenv("WINEMETALGL_SMAA");
+         smooth_ = smaa && smaa[0] == '1' && samples_ == 1;
++        const char* still = std::getenv("WINEMETALGL_STILL_SAMPLES");
++        stillWanted_ = still ? std::clamp(std::atoi(still), 0, kStillMost) : 0;
++        if (stillWanted_ < kStillShown) stillWanted_ = 0;
+     }
+     if (layer_) upscale_ = windowUpscale();
+     sizeDrawable();
+@@ -672,6 +692,108 @@ bool Surface::ensureSmoothing(id<MTLTexture> source) {
+     return smoothEdges_ && smoothWeights_;
+ }
+ 
++int Surface::still(int sample, int count) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    stillSample_ = stillWanted_ ? std::clamp(sample, 0, kStillMost) : 0;
++    stillCount_ = std::clamp(count, 0, kStillMost);
++    return stillAnswer_;
++}
++
++void Surface::sceneDraw(uint32_t width, uint32_t height, uint32_t samples, double& x, double& y) {
++    x = y = 0.0;
++    if (width != static_cast<uint32_t>(width_) || height != static_cast<uint32_t>(height_)) return;
++    if (!sceneStart_) sceneStart_ = mach_absolute_time();
++    // The last sample is the frame as the program knows it: what it draws over it or reads fits.
++    if (!stillSample_ || stillSample_ >= stillCount_) return;
++    // The Sobol sequence, backwards: 4, 8 and 16 samples in a row, and all of them, have one in
++    // every column and row of that many. Closer together where a pixel has samples of its own.
++    uint32_t column = 0, row = 0, c = 1u << 31, r = 1u << 31;
++    for (uint32_t i = static_cast<uint32_t>((stillSample_ - 1) ^ (stillCount_ - 1)); i; i >>= 1, c >>= 1, r ^= r >> 1) {
++        if (!(i & 1)) continue;
++        column ^= c;
++        row ^= r;
++    }
++    // From the pixel's centre, and not quite to its border, so that the target's border stays covered.
++    const double reach = (samples > 1 ? 0.5 : 0.98) / 4294967296.0;
++    x = static_cast<int32_t>(column) * reach;
++    y = static_cast<int32_t>(row) * reach;
++}
++
++bool Surface::ensureStill(id<MTLTexture> source) {
++    if (!stillPipelines_[1]) {
++        static id<MTLLibrary> library = [] {
++            NSError* error = nil;
++            MTLCompileOptions* options = [MTLCompileOptions new];
++            options.languageVersion = MTLLanguageVersion3_0;
++            id<MTLLibrary> built = [Device::get().mtl() newLibraryWithSource:[NSString stringWithUTF8String:kStillShaderSource]
++                                                                     options:options
++                                                                       error:&error];
++            if (!built) WMGL_ERR(Pipeline, "still sample shaders: %s", error.localizedDescription.UTF8String);
++            return built;
++        }();
++        NSString* const names[] = {@"wmgl_still_add_fs", @"wmgl_still_present_fs"};
++        for (int i = 0; i < 2; ++i) {
++            MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
++            desc.vertexFunction = [library newFunctionWithName:@"wmgl_still_vs"];
++            desc.fragmentFunction = [library newFunctionWithName:names[i]];
++            MTLRenderPipelineColorAttachmentDescriptor* color = desc.colorAttachments[0];
++            color.pixelFormat = i ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatRGBA16Unorm;
++            if (!i) {
++                color.blendingEnabled = YES;
++                color.sourceRGBBlendFactor = color.sourceAlphaBlendFactor = MTLBlendFactorOne;
++                color.destinationRGBBlendFactor = color.destinationAlphaBlendFactor = MTLBlendFactorOne;
++            }
++            NSError* error = nil;
++            if (desc.vertexFunction && desc.fragmentFunction)
++                stillPipelines_[i] = [Device::get().mtl() newRenderPipelineStateWithDescriptor:desc error:&error];
++            if (!stillPipelines_[i]) {
++                WMGL_ERR(Pipeline, "still sample pipeline %d: %s", i, error.localizedDescription.UTF8String ?: "no function");
++                return false;
++            }
++        }
++    }
++    if (stillSum_.width == source.width && stillSum_.height == source.height) return true;
++    MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Unorm
++                                                                                     width:source.width
++                                                                                    height:source.height
++                                                                                 mipmapped:NO];
++    desc.storageMode = MTLStorageModePrivate;
++    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++    stillSum_ = [Device::get().mtl() newTextureWithDescriptor:desc];
++    stillSummed_ = 0;
++    return stillSum_ != nil;
++}
++
++bool Surface::addStill(CommandStream& stream, id<MTLTexture> source, int sample) {
++    if (!sceneStart_ || (sample != 1 && sample != stillSummed_ + 1)) return false;
++    // Only a frame shown pixel for pixel gains from it.
++    const CGSize shown = layer_.drawableSize;
++    if (!source || source.width != static_cast<NSUInteger>(shown.width) || source.height != static_cast<NSUInteger>(shown.height))
++        return false;
++    if (source.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB)
++        source = [source newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];  // the stored bytes, as they are shown
++    if (!source || !ensureStill(source)) return false;
++    if (sample > 1 && !stillSummed_) return false;  // the sum is new: the samples before went with the old one
++    id<MTLCommandBuffer> commandBuffer = stream.commandBuffer();
++    if (!commandBuffer) return false;
++    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
++    pass.colorAttachments[0].texture = stillSum_;
++    pass.colorAttachments[0].loadAction = sample == 1 ? MTLLoadActionClear : MTLLoadActionLoad;
++    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
++    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
++    id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
++    if (!encoder) return false;
++    encoder.label = @"WMGL still sample";
++    [encoder setRenderPipelineState:stillPipelines_[0]];
++    const float weight = 1.0f / kStillMost;
++    [encoder setFragmentBytes:&weight length:sizeof(weight) atIndex:0];
++    [encoder setFragmentTexture:source atIndex:0];
++    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    [encoder endEncoding];
++    stillSummed_ = sample;
++    return true;
++}
++
+ // Called by the thread presenting, as upscale() is.
+ bool Surface::smooth(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source) {
+     if (!smooth_) return false;
+@@ -698,7 +820,8 @@ bool Surface::smooth(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source)
+     return true;
+ }
+ 
+-bool Surface::encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source, id<CAMetalDrawable> drawable) {
++bool Surface::encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source, id<CAMetalDrawable> drawable,
++                            float stillScale) {
+     if (!commandBuffer || !source || !drawable.texture || !presentPipeline_ || !presentSampler_) {
+         logOnce(LogLevel::Error, LogCategory::Surface, "present-missing-resource", "Present missing a Metal resource");
+         return false;
+@@ -722,9 +845,10 @@ bool Surface::encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> s
+             else height = static_cast<NSUInteger>(std::lround(drawableWidth / shape));
+         }
+     }
+-    const bool smoothed = source.width == drawableWidth && source.height == drawableHeight &&
++    const bool still = stillScale > 0.0f;
++    const bool smoothed = !still && source.width == drawableWidth && source.height == drawableHeight &&
+                           width == drawableWidth && height == drawableHeight && smooth(commandBuffer, source);
+-    source = upscale(commandBuffer, source, width, height);
++    if (!still) source = upscale(commandBuffer, source, width, height);
+     MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+     pass.colorAttachments[0].texture = drawable.texture;
+     const bool bars = width != drawableWidth || height != drawableHeight;
+@@ -740,7 +864,8 @@ bool Surface::encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> s
+         [encoder setViewport:(MTLViewport){static_cast<double>((drawableWidth - width) / 2),
+                                            static_cast<double>((drawableHeight - height) / 2), static_cast<double>(width),
+                                            static_cast<double>(height), 0.0, 1.0}];
+-    [encoder setRenderPipelineState:smoothed ? smoothPipelines_[2] : presentPipeline_];
++    [encoder setRenderPipelineState:still ? stillPipelines_[1] : smoothed ? smoothPipelines_[2] : presentPipeline_];
++    if (still) [encoder setFragmentBytes:&stillScale length:sizeof(stillScale) atIndex:0];
+     // No flip in the shader: the drawable's top row samples the back buffer's
+     // last row, which is GL's top row (GL row 0 = Metal row 0 = window bottom).
+     const float params[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+@@ -773,13 +898,19 @@ bool Surface::swapBuffers(CommandStream& stream, const char* cause) {
+     } else if (format.double_buffer) {
+         front_ ^= 1u;
+     }
+-    const bool presented = presentFrontLocked(stream, cause);
++    const int sample = stillSample_;
++    const uint64_t drawn = sceneStart_ ? mach_absolute_time() - sceneStart_ : 0;
++    const bool presented = presentFrontLocked(stream, cause, sample);
++    // A frame of the program's own: worth more samples if it has a scene, drawn quickly enough.
++    if (!sample) stillAnswer_ = interval_ != 0 && drawn && seconds(drawn) <= kStillSlowest ? stillWanted_ : 0;
++    stillSample_ = 0;
++    sceneStart_ = 0;
+     stats::reportRenderCounts(cause, width_, height_);
+     frontDirty_ = !presented;
+     return presented;
+ }
+ 
+-bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
++bool Surface::presentFrontLocked(CommandStream& stream, const char* cause, int sample) {
+     compat::reportImmediateDraws(cause, width_, height_);
+     stats::Timer presentTimer(&stats::Frame::presentNanos);
+     id<MTLTexture> source = readColor(stream, colors_[front_], true);
+@@ -804,6 +935,15 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+         return presented;
+     }
+     stopMailbox();
++    const bool summed = sample && addStill(stream, source, sample);
++    if (!summed) stillSummed_ = 0;
++    if (sample) stillAnswer_ = summed ? stillCount_ : 0;
++    if (summed && sample < std::min(kStillShown, stillCount_)) {
++        // The frame before the samples stays until their average is better.
++        stream.flush();
++        tracePresentEvent(traceId, "still-sample");
++        return true;
++    }
+     // The frame's work reaches the GPU before the wait for a drawable (with
+     // vsync, nextDrawable blocks until one is free), and the present is a
+     // small command buffer of its own after it.
+@@ -827,7 +967,8 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+         tracePresentEvent(traceId, "buffer-unavailable");
+         return false;
+     }
+-    if (!encodePresent(commandBuffer, source, drawable)) {
++    if (!encodePresent(commandBuffer, summed ? stillSum_ : source, drawable,
++                       summed ? static_cast<float>(kStillMost) / static_cast<float>(sample) : 0.0f)) {
+         tracePresentEvent(traceId, "encode-failed");
+         stream.flush();
+         return false;
+diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
+index 6f30aa2..193a5ef 100644
+--- a/tests/gpu/surface_failure_tests.mm
++++ b/tests/gpu/surface_failure_tests.mm
+@@ -491,6 +491,26 @@ TEST(gpu_surface_mailbox_repeated_resize_and_teardown) {
+ 
+ namespace {
+ 
++// The red channel of the last drawable given out, top row first.
++std::vector<uint8_t> shownRed(WMGLHeadlessLayer* layer) {
++    std::vector<uint8_t> shown;
++    id<MTLTexture> texture = layer.lastTexture;
++    CHECK(texture != nil);
++    if (!texture) return shown;
++    id<MTLBuffer> bytes = [texture.device newBufferWithLength:16 * 256 options:MTLResourceStorageModeShared];
++    id<MTLCommandBuffer> copy = [[texture.device newCommandQueue] commandBuffer];
++    id<MTLBlitCommandEncoder> blit = [copy blitCommandEncoder];
++    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
++               sourceSize:MTLSizeMake(16, 16, 1) toBuffer:bytes destinationOffset:0 destinationBytesPerRow:256
++ destinationBytesPerImage:16 * 256];
++    [blit endEncoding];
++    [copy commit];
++    [copy waitUntilCompleted];
++    for (int y = 0; y < 16; ++y)
++        for (int x = 0; x < 16; ++x) shown.push_back(static_cast<const uint8_t*>(bytes.contents)[y * 256 + x * 4]);
++    return shown;
++}
++
+ // A frame of two halves, black under white, whose boundary steps by a pixel in
+ // the middle, shown on a swap interval: the drawable's red channel, top row first.
+ std::vector<uint8_t> shownStep(bool smoothing, std::vector<uint8_t>& drawn) {
+@@ -529,21 +549,7 @@ std::vector<uint8_t> shownStep(bool smoothing, std::vector<uint8_t>& drawn) {
+     drawn = gpu::readRGBA8(0, 0, 16, 16);
+     glFinish();
+     CHECK_EQ(glGetError(), GL_NO_ERROR);
+-    id<MTLTexture> texture = fx.layer.lastTexture;
+-    CHECK(texture != nil);
+-    if (!texture) return shown;
+-    id<MTLBuffer> bytes = [texture.device newBufferWithLength:16 * 256 options:MTLResourceStorageModeShared];
+-    id<MTLCommandBuffer> copy = [[texture.device newCommandQueue] commandBuffer];
+-    id<MTLBlitCommandEncoder> blit = [copy blitCommandEncoder];
+-    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+-               sourceSize:MTLSizeMake(16, 16, 1) toBuffer:bytes destinationOffset:0 destinationBytesPerRow:256
+- destinationBytesPerImage:16 * 256];
+-    [blit endEncoding];
+-    [copy commit];
+-    [copy waitUntilCompleted];
+-    for (int y = 0; y < 16; ++y)
+-        for (int x = 0; x < 16; ++x) shown.push_back(static_cast<const uint8_t*>(bytes.contents)[y * 256 + x * 4]);
+-    return shown;
++    return shownRed(fx.layer);
+ }
+ 
+ }  // namespace
+@@ -656,3 +662,105 @@ TEST(gpu_multisample_storage_is_compressible) {
+     glDeleteTextures(1, &texture);
+     glDeleteRenderbuffers(1, &renderbuffer);
+ }
++
++// WINEMETALGL_STILL_SAMPLES: the samples of a picture that stands still add up to the area each pixel
++// has covered; full-screen passes stay where they are, and the program's own frames are shown as before.
++TEST(gpu_window_still_samples_average) {
++    @autoreleasepool {
++        id<MTLCommandBuffer> buffer = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
++        CHECK(buffer != nil);
++        if (!buffer) return;
++        ReplaceMethod present(buffer, @selector(presentDrawable:), reinterpret_cast<IMP>(recordPresent));
++        CHECK(present.old != nullptr);
++        if (!present.old) return;
++        setenv("WINEMETALGL_STILL_SAMPLES", "16", 1);
++        DoubleBufferedWindow fx(1, false);
++        unsetenv("WINEMETALGL_STILL_SAMPLES");
++        CHECK(fx.ok);
++        if (!fx.ok) return;
++        wmgl_surface_flush(fx.surface, WMGL_FLUSH_INTERVAL, 0, 0, 1);
++        fx.layer.provideDrawable = true;
++        const GLuint p = gpu::program(
++            "#version 330\nin vec2 position; uniform vec4 place; void main(){ gl_Position=vec4(position*place.xy+place.zw,0,1); }",
++            "#version 330\nout vec4 color; void main(){ color=vec4(0,0,0,1); }");
++        // Black where x < 6.3 + 0.27 y, in pixels: the shape is the quad's left half plane, sheared.
++        const GLuint sheared = gpu::program(
++            "#version 330\nin vec2 position; void main(){ float y=position.y*8.0+8.0; float edge=6.3+0.27*y;"
++            " float x=position.x>0.0?edge:0.0; gl_Position=vec4(x/8.0-1.0,position.y,0,1); }",
++            "#version 330\nout vec4 color; void main(){ color=vec4(0,0,0,1); }");
++        const GLuint vao = gpu::quad();
++        const auto draw = [&] {
++            chooseColor(GL_BACK);
++            glClearColor(1, 1, 1, 1);
++            glClearDepth(1);
++            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++            glEnable(GL_DEPTH_TEST);
++            glDepthFunc(GL_LEQUAL);
++            glUseProgram(sheared);
++            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++            // Like the passes that put layers together: no depth test. Black in x 12..14, y 4..12.
++            glDisable(GL_DEPTH_TEST);
++            glUseProgram(p);
++            glUniform4f(glGetUniformLocation(p, "place"), 1.0f / 8, 4.0f / 8, 13.0f / 8 - 1, 0);
++            glColorMask(GL_FALSE, GL_TRUE, GL_TRUE, GL_TRUE);  // the red channel shows the scene only
++            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++        };
++        const auto backBuffer = [&] {
++            glReadBuffer(GL_FRONT);
++            return gpu::readRGBA8(0, 0, 16, 16);
++        };
++        draw();
++        CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++        CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 16);
++        const auto own = backBuffer();
++        glFinish();
++        const auto ownShown = shownRed(fx.layer);
++        const NSUInteger before = fx.layer.drawableRequests;
++        for (int sample = 1; sample <= 16; ++sample) {
++            wmgl_surface_still(fx.surface, sample, 16);
++            draw();
++            CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++            CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 16);
++            // The first few are worse than the frame on screen, which stays.
++            CHECK_EQ(fx.layer.drawableRequests, before + static_cast<NSUInteger>(std::max(0, sample - 3)));
++        }
++        CHECK(backBuffer() == own);  // the last one is not shifted
++        glFinish();
++        const auto shown = shownRed(fx.layer);
++        CHECK_EQ(ownShown.size(), size_t{256});
++        CHECK_EQ(shown.size(), size_t{256});
++        if (ownShown.size() != 256 || shown.size() != 256) return;
++        int between = 0;
++        for (int row = 1; row < 15; ++row)
++            for (int x = 1; x < 16; ++x) {
++                double white = 0;
++                for (int i = 0; i < 32; ++i) {
++                    const double edge = 6.3 + 0.27 * (row + (i + 0.5) / 32);
++                    white += std::clamp(x + 1 - edge, 0.0, 1.0) / 32;
++                }
++                const size_t at = static_cast<size_t>((15 - row) * 16 + x);
++                CHECK(std::abs(shown[at] - white * 255) <= 27);
++                CHECK(ownShown[at] == 0 || ownShown[at] == 255);
++                between += shown[at] > 8 && shown[at] < 247;
++            }
++        CHECK(between >= 14);
++        // A sample out of order, and a frame without a scene, end it.
++        wmgl_surface_still(fx.surface, 5, 16);
++        draw();
++        CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++        CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 0);
++        glClear(GL_COLOR_BUFFER_BIT);
++        CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++        CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 0);
++        // The program's own frame is shown as it is.
++        draw();
++        CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++        glFinish();
++        CHECK(shownRed(fx.layer) == ownShown);
++        CHECK_EQ(glGetError(), GL_NO_ERROR);
++        glDeleteVertexArrays(1, &vao);
++        glDeleteProgram(p);
++        glDeleteProgram(sheared);
++    }
++}

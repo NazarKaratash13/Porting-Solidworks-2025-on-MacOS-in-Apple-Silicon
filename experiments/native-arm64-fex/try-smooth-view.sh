@@ -1,22 +1,31 @@
 #!/bin/sh
-# Try the smoother, quicker 3D view (ui-lab/patches/cadmetalgl-smooth-present.patch) in SOLIDWORKS without
-# changing the installed app: builds the CADMetalGL core with it, runs the core's tests and starts SOLIDWORKS
-# once from a copy of the app's overlay. Same options as try-line-stipple.sh, which does the work.
+# Try the smoother, quicker 3D view in SOLIDWORKS without changing the installed app: builds CADMetalGL with
+#   ui-lab/patches/cadmetalgl-smooth-present.patch   smooth edges, no queue of frames, sRGB, cheaper 4x
+#   ui-lab/patches/cadmetalgl-still-samples.patch    16 samples per pixel once the view stands still (the core)
+#   ui-lab/patches/cadmetalgl-still-frames.patch     the same, the Wine side: asks SOLIDWORKS for those frames
+# runs the core's tests and starts SOLIDWORKS once from a copy of the app's overlay. Same options as
+# try-line-stipple.sh, which does the work.
 #
-#   sh experiments/native-arm64-fex/try-smooth-view.sh [launch.py options]
+#   LLVM_BIN=/path/to/llvm-mingw/bin WINE_HEADERS=/path/to/metalsharp-wine \
+#       sh experiments/native-arm64-fex/try-smooth-view.sh [launch.py options]
 #
+# Without the two, only the core is new, and a still view gets no more samples than a moving one.
 # To compare, turn a part of it off:
-#   --gl-env WINEMETALGL_SMAA=0          edges as SOLIDWORKS drew them
-#   --gl-env WINEMETALGL_LOW_LATENCY=0   frames queue up behind the GPU, as before
-#   --gl-env WINEMETALGL_SRGB_LAYER=0    colours in the display's own space, as before
+#   --gl-env WINEMETALGL_STILL_SAMPLES=0   a still view stays as SMAA smoothed it (4 to 64: that many samples)
+#   --gl-env WINEMETALGL_SMAA=0            edges as SOLIDWORKS drew them
+#   --gl-env WINEMETALGL_LOW_LATENCY=0     frames queue up behind the GPU, as before
+#   --gl-env WINEMETALGL_SRGB_LAYER=0      colours in the display's own space, as before
 # --gl-stats writes frame times to the session log; --smooth-view is SOLIDWORKS' own 4x anti-aliasing,
-# which SMAA leaves alone.
+# which SMAA leaves alone and still samples multiply. TRY_PREFIX: a copy of the prefix to run in.
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
-export TRY_CORE_NAME=smooth-view TRY_CORE_PATCHES=cadmetalgl-smooth-present
+export TRY_CORE_NAME=smooth-view TRY_CORE_PATCHES="cadmetalgl-smooth-present cadmetalgl-still-samples"
+if [ -n "${LLVM_BIN:-}" ] && [ -n "${WINE_HEADERS:-}" ]; then export TRY_BRIDGE_PATCHES=still-frames; fi
+capture=""
 case "${1:-}" in
     --remove|--build-only) exec sh "$guide/try-line-stipple.sh" "$@" ;;
-    --capture) shift; set -- --capture --graphics balanced --gl-env WINEMETALGL_SMAA=1 "$@" ;;
-    *) set -- --graphics balanced --gl-env WINEMETALGL_SMAA=1 "$@" ;;
+    --capture) capture=--capture; shift ;;
 esac
-exec sh "$guide/try-line-stipple.sh" "$@"
+# shellcheck disable=SC2086
+exec sh "$guide/try-line-stipple.sh" $capture --graphics balanced --gl-env WINEMETALGL_SMAA=1 \
+    --gl-env WINEMETALGL_STILL_SAMPLES=16 "$@"
