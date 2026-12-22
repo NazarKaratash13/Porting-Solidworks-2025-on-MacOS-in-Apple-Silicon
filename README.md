@@ -59,6 +59,8 @@ If you already have a compatible Wine prefix with SOLIDWORKS, choose **Use an ex
 - **Problem reports** with names, paths and serial numbers removed. You review them and send them yourself.
 - 14 languages, light and dark.
 
+<img src="docs/assets/v090-drawing-en.png" alt="A drawing sheet in the large preview" width="860">
+
 ### Finder
 
 <img src="docs/assets/v060-finder.png" alt="SOLIDWORKS thumbnails in Finder" width="640">

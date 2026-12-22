@@ -59,6 +59,8 @@ Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon без вирту
 - **Отчёты об ошибках** без имён, путей и серийных номеров. Вы сами их просматриваете и отправляете.
 - 14 языков, светлая и тёмная темы.
 
+<img src="docs/assets/v090-drawing-ru.png" alt="Лист чертежа в большом просмотре" width="860">
+
 ### Finder
 
 <img src="docs/assets/v060-finder.png" alt="Миниатюры SOLIDWORKS в Finder" width="640">
