@@ -79,6 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !(model?.engineIsBusy ?? false)
+        #if PORT_BACKEND
+        if let native = model?.engine as? NativeEngine { return !native.backend.isBusy }
+        #endif
+        return true
     }
 }
