@@ -1,0 +1,333 @@
+diff --git a/src/core/draw.h b/src/core/draw.h
+index 3450e62..a3ea078 100644
+--- a/src/core/draw.h
++++ b/src/core/draw.h
+@@ -6,6 +6,7 @@
+ #include <array>
+ #include <memory>
+ #include <cstdint>
++#include <deque>
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <vector>
+@@ -499,6 +500,23 @@ private:
+ 
+     Context& ctx_;
+     TransientAllocator transient_;
++    // The vertices captured for inline geometry shaders: the GPU writes them and reads them again within the
++    // pass. SOLIDWORKS' outlines are over a gigabyte of them a frame, and the memory for that costs more
++    // than drawing them once it was given back. So they go round and round in one buffer.
++    struct CaptureRing {
++        static constexpr size_t kSize = size_t{64} << 20, kLargest = kSize / 4;
++        struct Region {
++            size_t begin, end;
++            uint64_t pass, barriers;  // when it was last read
++            bool open;                // still to be read
++        };
++        id<MTLBuffer> buffer = nil;
++        size_t head = 0;
++        uint64_t barriers = 0;        // that order vertex stages, in every pass
++        std::deque<Region> regions;   // oldest first
++    } captureRing_;
++    // A place in it, or an empty allocation: too large, or what is there is not read yet.
++    TransientAllocation captureMemory(size_t size);
+     uint64_t lastPassGeneration_ = 0;
+     GLuint baseInstance_ = 0;
+     GLint glBaseVertex_ = 0;  // the command's base vertex (gl_BaseVertex), 0 for array draws
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index a9487e9..1fda73b 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -3599,10 +3599,12 @@ bool DrawState::runVertexCapture(LinkedProgram& lp, const std::vector<uint32_t>&
+     // encoder, so order them after these writes. The prelude's captures are
+     // read only by the next command buffer's kernels, and a barrier drains
+     // the vertex stage each time.
+-    if (!preludeCapture_)
++    if (!preludeCapture_) {
+         [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers
+                             afterStages:MTLRenderStageVertex
+                            beforeStages:MTLRenderStageVertex | MTLRenderStageFragment];
++        ++captureRing_.barriers;
++    }
+     if (preludeCapture_) {
+         // The bindings above went to the prelude's encoder, not the pass in
+         // progress: its next draw sets all of its state again.
+@@ -3906,8 +3908,39 @@ void DrawState::drawGeometry(GLenum mode, const std::vector<uint32_t>& vertices,
+ 
+ void DrawState::drawGeometryRange(GLint first, GLsizei count, GLsizei instances, uint32_t& primitiveBase) {
+     static const std::vector<uint32_t> none;
+-    const GLsizei whole = count - count % std::max(1, executable()->link.geometry.verticesIn);
+-    if (whole > 0) drawGeometryInput(none, static_cast<uint32_t>(first), static_cast<uint32_t>(whole), instances, primitiveBase);
++    const shader::GeometryEmulation& g = executable()->link.geometry;
++    const GLsizei corners = std::max(1, g.verticesIn), whole = count - count % corners;
++    // In pieces that fit the capture ring. Instances are drawn one after the other, so not across them.
++    GLsizei piece = whole;
++    if (g.inlineVertices && instances <= 1 && !ctx_.state.transformFeedback->active)
++        piece = std::max(corners, static_cast<GLsizei>(CaptureRing::kLargest / 4 / std::max(1u, g.inputStride)) / corners * corners);
++    for (GLsizei at = 0; at < whole; at += piece)
++        drawGeometryInput(none, static_cast<uint32_t>(first + at), static_cast<uint32_t>(std::min(piece, whole - at)), instances,
++                          primitiveBase);
++}
++
++TransientAllocation DrawState::captureMemory(size_t size) {
++    CaptureRing& ring = captureRing_;
++    size = (size + 255) & ~size_t{255};
++    if (size > CaptureRing::kLargest) return {};
++    if (!ring.buffer) {
++        ring.buffer = [Device::get().mtl() newBufferWithLength:CaptureRing::kSize options:MTLResourceStorageModePrivate];
++        if (!ring.buffer) return {};
++        ring.buffer.label = @"WineMetalGL captured vertices";
++    }
++    const bool wrap = ring.head + size > CaptureRing::kSize;
++    const size_t begin = wrap ? 0 : ring.head;
++    const uint64_t pass = ctx_.stream().passGeneration();
++    // What was there: Metal orders passes, and a barrier since orders the reads in this one.
++    while (!ring.regions.empty()) {
++        const CaptureRing::Region& old = ring.regions.front();
++        if (wrap ? old.begin < ring.head && old.begin >= size : old.begin < begin || old.begin >= begin + size) break;
++        if (old.open || (old.pass == pass && old.barriers == ring.barriers)) return {};
++        ring.regions.pop_front();
++    }
++    ring.regions.push_back({begin, begin + size, 0, 0, true});
++    ring.head = begin + size;
++    return {ring.buffer, begin, nullptr};
+ }
+ 
+ void DrawState::drawGeometryInput(const std::vector<uint32_t>& listed, uint32_t rangeFirst, uint32_t rangeCount,
+@@ -3995,7 +4028,21 @@ void DrawState::drawGeometryInput(const std::vector<uint32_t>& listed, uint32_t
+     const uint64_t serial = ctx_.stream().serial();
+ 
+     // 1. Vertex outputs of every input primitive, in primitive order.
+-    TransientAllocation input = transient_.allocate(total * g.verticesIn * g.inputStride * 4, serial, 16);
++    const size_t inputBytes = total * g.verticesIn * g.inputStride * 4;
++    TransientAllocation input;
++    if (inlined && !expand) input = captureMemory(inputBytes);
++    struct Captured {  // however this ends, nothing reads them any more
++        DrawState& state;
++        const bool ring;
++        ~Captured() {
++            if (!ring) return;
++            CaptureRing& r = state.captureRing_;
++            r.regions.back().pass = state.ctx_.stream().passGeneration();
++            r.regions.back().barriers = r.barriers;
++            r.regions.back().open = false;
++        }
++    } const captured{*this, input.buffer != nil};
++    if (!input.buffer) input = transient_.allocate(inputBytes, serial, 16);
+     if (!input.buffer) return;  // too large for the device (logged)
+     TransientAllocation perVertex, expandList, unique;
+     uint32_t uniqueCount = static_cast<uint32_t>(span);
+diff --git a/tests/gpu/geometry_tests.cpp b/tests/gpu/geometry_tests.cpp
+index 7b80650..f0fff7c 100644
+--- a/tests/gpu/geometry_tests.cpp
++++ b/tests/gpu/geometry_tests.cpp
+@@ -1,5 +1,9 @@
+ // Geometry shader emulation (core/shader/geometry.h).
++#include <algorithm>
++#include <chrono>
++#include <cmath>
+ #include <cstdlib>
++#include <thread>
+ #include <utility>
+ 
+ #include "gpu.h"
+@@ -777,3 +781,199 @@ void main() {
+     glDeleteVertexArrays(1, &vao);
+     CHECK_GL();
+ }
++
++// Captured vertices take turns in one buffer: hundreds of megabytes of them, in passes to two targets, and
++// one draw that does not fit at once. A vertex overwritten before it was read leaves a red pixel.
++GPU_TEST_VERSION(gpu_geometry_captured_vertices_take_turns, 43) {
++    const char* vs = R"(#version 430 core
++uniform int draw;
++out vec4 a, b, c, d;
++void main() { a = vec4(draw, gl_VertexID, 1.0, 2.0); b = a + 1.0; c = a + 2.0; d = a + 3.0; gl_Position = vec4(0.0); })";
++    const char* gs = R"(#version 430 core
++layout(lines) in;
++layout(points, max_vertices = 1) out;
++in vec4 a[], b[], c[], d[];
++uniform int draw;
++uniform int every;  // 0: a point for the draw; otherwise one for each so many primitives
++out vec4 color;
++void main() {
++    bool good = true;
++    for (int i = 0; i < 2; ++i) {
++        vec4 want = vec4(draw, gl_PrimitiveIDIn * 2 + i, 1.0, 2.0);
++        good = good && a[i] == want && b[i] == want + 1.0 && c[i] == want + 2.0 && d[i] == want + 3.0;
++    }
++    int at = every == 0 ? draw : 3840 + gl_PrimitiveIDIn / every;
++    if (good && gl_PrimitiveIDIn % (every == 0 ? 1000000 : every) != 0) return;
++    color = good ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0);
++    gl_Position = vec4((vec2(at % 64, at / 64) + 0.5) / 32.0 - 1.0, 0.0, 1.0);
++    EmitVertex();
++})";
++    const GLuint p = linkWithGeometry(vs, gs, kColorFs);
++    glUseProgram(p);
++    const GLint draw = glGetUniformLocation(p, "draw"), every = glGetUniformLocation(p, "every");
++    GLuint vao, texture, fbo;
++    glGenVertexArrays(1, &vao);
++    glBindVertexArray(vao);
++    glGenTextures(1, &texture);
++    glBindTexture(GL_TEXTURE_2D, texture);
++    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 64, 64);
++    glGenFramebuffers(1, &fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
++    glClearColor(0, 0, 0, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    glClear(GL_COLOR_BUFFER_BIT);
++    unsigned long long before = 0, pooled = 0, inlineBefore = 0, inlineAfter = 0;
++    CHECK(wmgl_stats_counter("transientPooledBytes", &before));
++    CHECK(wmgl_stats_counter("geometryInlineDraws", &inlineBefore));
++    constexpr int kDraws = 240, kPerPass = 16;  // 80 bytes a vertex: 1.6 MB a draw
++    for (int i = 0; i < kDraws; ++i) {
++        if (i % kPerPass == 0) glBindFramebuffer(GL_FRAMEBUFFER, i / kPerPass % 2 ? fbo : 0);
++        glUniform1i(draw, i);
++        glDrawArrays(GL_LINES, 0, 20000);
++    }
++    glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    glUniform1i(every, 150000);
++    glDrawArrays(GL_LINES, 0, 1200000);  // 96 MB
++    CHECK(wmgl_stats_counter("transientPooledBytes", &pooled));
++    CHECK(wmgl_stats_counter("geometryInlineDraws", &inlineAfter));
++    if (inlineAfter != inlineBefore) CHECK(pooled < before + (64ull << 20));
++    for (const GLuint target : {0u, fbo}) {
++        glBindFramebuffer(GL_FRAMEBUFFER, target);
++        const auto pixels = gpu::readRGBA8(0, 0, 64, 64);
++        int wrong = 0;
++        for (int i = 0; i < 64 * 64; ++i) {
++            const bool drawn = i < kDraws ? (i / kPerPass % 2 != 0) == (target != 0) : !target && i >= 3840 && i < 3844;
++            const uint8_t want[4] = {0, static_cast<uint8_t>(drawn ? 255 : 0), 0, 255};
++            wrong += !gpu::near(&pixels[static_cast<size_t>(i) * 4], want, 1);
++        }
++        CHECK_EQ(wrong, 0);
++    }
++    CHECK_GL();
++    glDeleteFramebuffers(1, &fbo);
++    glDeleteTextures(1, &texture);
++    glDeleteVertexArrays(1, &vao);
++    glDeleteProgram(p);
++}
++
++// WMGL_BENCH_EDGES=8400000: a frame of that many edges in 620 draws, each a line that a geometry shader
++// keeps only where the outline of a part is (one face towards the eye, one away), as SOLIDWORKS draws them.
++// Not a check: without the variable it does nothing.
++TEST(gpu_bench_edges) {
++    const char* wanted = std::getenv("WMGL_BENCH_EDGES");
++    const int edges = wanted ? std::atoi(wanted) : 0;
++    if (edges < 1) return;
++    gpu::Fixture fx(3257, 1887, true, 43);
++    CHECK(fx.ok);
++    if (!fx.ok) return;
++    constexpr int kDraws = 620, kParts = 100;
++    const int perDraw = edges / kDraws, vertices = perDraw * 2 * kParts;
++    // position, and the normals of the faces beside the edge.
++    std::vector<float> data(static_cast<size_t>(vertices) * 9);
++    uint32_t seed = 1;
++    const auto random = [&seed] { return static_cast<float>((seed = seed * 1664525u + 1013904223u) >> 8) / 8388608.0f - 1.0f; };
++    for (int e = 0; e < vertices / 2; ++e) {
++        const float at[3] = {random(), random(), random()}, along[2] = {random() * 0.004f, random() * 0.004f};
++        const float n[3] = {random(), random(), random() * 0.05f};
++        for (int v = 0; v < 2; ++v) {
++            float* to = &data[static_cast<size_t>(e * 2 + v) * 9];
++            for (int k = 0; k < 3; ++k) {
++                to[k] = at[k] + (v && k < 2 ? along[k] : 0.0f);
++                to[3 + k] = n[k];
++                to[6 + k] = n[k] + random() * 0.05f;
++            }
++        }
++    }
++    GLuint vao, buffer, texture, texels;
++    glGenVertexArrays(1, &vao);
++    glBindVertexArray(vao);
++    glGenBuffers(1, &buffer);
++    glBindBuffer(GL_ARRAY_BUFFER, buffer);
++    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.size() * 4), data.data(), GL_STATIC_DRAW);
++    for (GLuint a = 0; a < 3; ++a) {
++        glEnableVertexAttribArray(a);
++        glVertexAttribPointer(a, 3, GL_FLOAT, GL_FALSE, 36, reinterpret_cast<const void*>(static_cast<uintptr_t>(a * 12)));
++    }
++    glGenBuffers(1, &texels);
++    glBindBuffer(GL_TEXTURE_BUFFER, texels);
++    glBufferData(GL_TEXTURE_BUFFER, static_cast<GLsizeiptr>(data.size() * 4), data.data(), GL_STATIC_DRAW);
++    glGenTextures(1, &texture);
++    glBindTexture(GL_TEXTURE_BUFFER, texture);
++    glTexBuffer(GL_TEXTURE_BUFFER, GL_R32F, texels);
++
++#define EDGE_VERTEX                                                                                                  \
++    "uniform vec4 turn; vec3 view(vec3 v){ return vec3(v.x*turn.x-v.z*turn.y,v.y,v.x*turn.y+v.z*turn.x); }\n"
++#define EDGE_KEPT "bool kept(vec3 a,vec3 b,vec3 m,vec3 n){ vec3 e=normalize((a+b)*0.5-vec3(0,0,9)); return dot(e,m)*dot(e,n)<=0.0; }\n"
++    const auto build = [](const char* vs, const char* gs) {
++        const GLuint p = glCreateProgram();
++        const std::pair<GLenum, const char*> stages[] = {
++            {GL_VERTEX_SHADER, vs}, {GL_GEOMETRY_SHADER, gs},
++            {GL_FRAGMENT_SHADER, "#version 430\nin vec4 world; out vec4 color; void main(){ color=vec4(world.xyz*0.001,1); }"}};
++        for (const auto& [stage, source] : stages) {
++            if (!source) continue;
++            const GLuint s = glCreateShader(stage);
++            glShaderSource(s, 1, &source, nullptr);
++            glCompileShader(s);
++            glAttachShader(p, s);
++            glDeleteShader(s);
++        }
++        glLinkProgram(p);
++        GLint ok = 0;
++        glGetProgramiv(p, GL_LINK_STATUS, &ok);
++        CHECK(ok);
++        return p;
++    };
++    struct Way { const char* name; GLuint program; int pause; };
++    const char* const vertex = "#version 430\n" EDGE_VERTEX
++        "layout(location=0) in vec3 position; layout(location=1) in vec3 normal; layout(location=2) in vec3 tangent;\n"
++        "out vec4 face, place, model, other;\n"
++        "void main(){ face=vec4(view(tangent),0); place=vec4(view(position),1); model=vec4(position,1); other=vec4(view(normal),0); }";
++    const GLuint geometry = build(vertex,
++        "#version 430\n" EDGE_KEPT
++        "layout(lines) in; layout(line_strip,max_vertices=2) out; in vec4 face[],place[],model[],other[]; out vec4 world;\n"
++        "void main(){ if(!kept(place[0].xyz,place[1].xyz,face[0].xyz,other[0].xyz)) return;\n"
++        " for(int i=0;i<2;++i){ world=model[i]; gl_Position=vec4(place[i].xy*0.9,place[i].z*0.1,1); EmitVertex(); } EndPrimitive(); }");
++    // What it could cost: each of an edge's two vertices reads both and decides, with nothing stored between.
++    const GLuint pulled = build(
++        "#version 430\n" EDGE_VERTEX EDGE_KEPT
++        "uniform samplerBuffer edges; out vec4 world;\n"
++        "vec3 at(int i,int k){ i=i*9+k; return vec3(texelFetch(edges,i).r,texelFetch(edges,i+1).r,texelFetch(edges,i+2).r); }\n"
++        "void main(){ int e=gl_VertexID/2*2; vec3 a=at(e,0),b=at(e+1,0); world=vec4(0); gl_Position=vec4(2,2,2,1);\n"
++        " vec3 p=view(a),q=view(b); if(!kept(p,q,view(at(e,6)),view(at(e,3)))) return;\n"
++        " bool second=gl_VertexID!=e; world=vec4(second?b:a,1); vec3 c=second?q:p; gl_Position=vec4(c.xy*0.9,c.z*0.1,1); }", nullptr);
++    const GLuint plain = build(
++        "#version 430\n" EDGE_VERTEX "layout(location=0) in vec3 position; out vec4 world;\n"
++        "void main(){ vec3 p=view(position); world=vec4(position,1); gl_Position=vec4(p.xy*0.9,p.z*0.1,1); }", nullptr);
++    glEnable(GL_DEPTH_TEST);
++    glDepthFunc(GL_LEQUAL);
++    glClearColor(1, 1, 1, 1);
++    glClearDepth(1);
++    for (const Way& way : {Way{"geometry shader", geometry, 0}, Way{"geometry shader after 1.5 s of rest", geometry, 1500},
++                           Way{"vertices read both ends", pulled, 0}, Way{"every edge, no shader", plain, 0}}) {
++        glUseProgram(way.program);
++        glUniform1i(glGetUniformLocation(way.program, "edges"), 0);
++        std::vector<double> ms;
++        for (int frame = 0; frame < (way.pause ? 6 : 24); ++frame) {
++            if (way.pause) std::this_thread::sleep_for(std::chrono::milliseconds(way.pause));
++            const auto start = std::chrono::steady_clock::now();
++            glUniform4f(glGetUniformLocation(way.program, "turn"), std::cos(frame * 0.01f), std::sin(frame * 0.01f), 0, 0);
++            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++            for (int d = 0; d < kDraws; ++d) glDrawArrays(GL_LINES, d % kParts * perDraw * 2, perDraw * 2);
++            glFinish();
++            const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
++            if (frame > 1) ms.push_back(took.count());
++        }
++        std::sort(ms.begin(), ms.end());
++        std::printf("%d edges, %s: median %.1f ms, best %.1f, worst %.1f\n", perDraw * kDraws, way.name, ms[ms.size() / 2],
++                    ms.front(), ms.back());
++        CHECK_GL();
++    }
++#undef EDGE_VERTEX
++#undef EDGE_KEPT
++    for (const GLuint p : {geometry, pulled, plain}) glDeleteProgram(p);
++    glDeleteTextures(1, &texture);
++    glDeleteBuffers(1, &buffer);
++    glDeleteBuffers(1, &texels);
++    glDeleteVertexArrays(1, &vao);
++}

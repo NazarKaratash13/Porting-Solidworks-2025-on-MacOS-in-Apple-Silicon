@@ -3,7 +3,7 @@
 #   ui-lab/patches/cadmetalgl-smooth-present.patch   smooth edges, no queue of frames, sRGB, cheaper 4x
 #   ui-lab/patches/cadmetalgl-still-samples.patch    16 samples per pixel once the view stands still (the core)
 #   ui-lab/patches/cadmetalgl-still-frames.patch     the same, the Wine side: asks SOLIDWORKS for those frames
-#   ui-lab/patches/cadmetalgl-lean-geometry-capture.patch   less memory for the outlines SOLIDWORKS draws at rest
+#   ui-lab/patches/cadmetalgl-geometry-scratch.patch 64 MB instead of over 1 GB for the outlines SOLIDWORKS draws at rest
 # runs the core's tests and starts SOLIDWORKS once from a copy of the app's overlay. Same options as
 # try-line-stipple.sh, which does the work.
 #
@@ -27,7 +27,7 @@
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
 export TRY_CORE_NAME=smooth-view TRY_CORE_PATCHES="cadmetalgl-smooth-present cadmetalgl-still-samples \
-cadmetalgl-lean-geometry-capture"
+cadmetalgl-geometry-scratch"
 if [ -n "${LLVM_BIN:-}" ] && [ -n "${WINE_HEADERS:-}" ]; then
     export TRY_BRIDGE_PATCHES="${TRY_BRIDGE_PATCHES:-} still-frames"  # after others to try with it
 fi
