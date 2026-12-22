@@ -450,6 +450,15 @@ LIVE_RESIZING = [r"[HKEY_CURRENT_USER\Control Panel\Desktop]", '"DragFullWindows
 FONT_REPLACEMENTS = [r"[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]"] + [
     f'"{name}"="Arial"' for name in ("Segoe UI", "Segoe UI Semibold", "Segoe UI Light", "Tahoma", "Verdana",
                                       "Microsoft Sans Serif", "Calibri")] + [""]
+# Faces, edges and vertices light up under the pointer: Options > Display > "Dynamic highlight from graphics view",
+# on in a fresh SOLIDWORKS. Large Assembly Mode can turn it off, and a prefix in which it stayed off gave no answer to
+# the pointer in any document. "hover_highlight": false in the config leaves the option as SOLIDWORKS has it.
+def highlight_lines(product, cfg):
+    if not cfg.get("hover_highlight", True):
+        return []
+    return [f"[{product.file_key}\\Edges]", '"Dynamic Highlight"=dword:00000001', ""]
+
+
 FORCE_RENDER_SYSTEM = "Force RenderSystem"
 # Graphics presets of the Mac launcher: SOLIDWORKS's own options (Tools > Options > Display),
 # written before the session; the user can still change them in SOLIDWORKS.
@@ -929,7 +938,7 @@ def main():
             stack.enter_context(render_system(reg, product))
         preferences = graphics_lines(args.graphics, product, args.smooth_view) if args.graphics else []
         if release:
-            preferences += LIVE_RESIZING + FONT_REPLACEMENTS
+            preferences += LIVE_RESIZING + FONT_REPLACEMENTS + highlight_lines(product, cfg)
         if preferences and not args.check_profile:
             reg.import_lines(preferences, prefix / "drive_c")
         if args.taskpane_candidate or args.taskpane_gecko:

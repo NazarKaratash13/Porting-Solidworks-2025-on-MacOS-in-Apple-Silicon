@@ -570,6 +570,13 @@ class ProductTests(unittest.TestCase):
         self.assertEqual(product.guest, r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe")
         self.assertEqual(product.file_key, r"HKEY_CURRENT_USER\Software\SolidWorks\SOLIDWORKS 2019")
 
+    def test_entities_light_up_under_the_pointer(self):
+        product = Product({"year": 2024})
+        self.assertEqual(launch.highlight_lines(product, {}),
+                         [r"[HKEY_CURRENT_USER\Software\SolidWorks\SOLIDWORKS 2024\Edges]",
+                          '"Dynamic Highlight"=dword:00000001', ""])
+        self.assertEqual(launch.highlight_lines(product, {"hover_highlight": False}), [])
+
     def test_refuses_what_is_not_solidworks(self):
         for cfg in ({"year": 2018}, {"year": "2025"}, {"year": True}, {"program": "drive_c/../../bin/SLDWORKS.exe"},
                     {"program": "drive_c/windows/notepad.exe"}, {"program": "/Applications/SLDWORKS.exe"}):
