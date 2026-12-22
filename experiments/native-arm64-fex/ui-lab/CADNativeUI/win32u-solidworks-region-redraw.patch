@@ -1,0 +1,86 @@
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index 3a9dfa2..b633456 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -82,6 +82,7 @@ typedef struct tagWND
+ #define WIN_NEEDS_SHOW_OWNEDPOPUP 0x0020 /* WM_SHOWWINDOW:SC_SHOW must be sent in the next ShowOwnedPopup call */
+ #define WIN_CHILDREN_MOVED        0x0040 /* children may have moved, ignore stored positions */
+ #define WIN_HAS_IME_WIN           0x0080 /* the window has been registered with imm32 */
++#define WIN_REGION_REVEALED       0x0100 /* CADNativeUI: SetWindowRgn without redraw revealed a part of the window */
+ 
+ #define WND_OTHER_PROCESS ((WND *)1)  /* returned by get_win_ptr on unknown window handles */
+ #define WND_DESKTOP       ((WND *)2)  /* returned by get_win_ptr on the desktop window */
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 97bae2f..8c9a8b2 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2705,12 +2705,57 @@ int WINAPI NtUserGetWindowRgnEx( HWND hwnd, HRGN hrgn, UINT unk )
+     return ret;
+ }
+ 
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_SW_COMPAT=1.
++ * SOLIDWORKS changes the region of its document area in two calls, the first
++ * without and the second with redraw.  The server only invalidates what a call
++ * itself reveals, so the area revealed by the first call was never painted: after
++ * the main window was restored from minimized, WM_PAINT had already come while the
++ * old, tiny region still hid the PropertyManager, and the panel stayed blank.
++ * Returns whether the new region shows a part of the window the current one hides. */
++static BOOL sw_compat_region_reveals( HWND hwnd, HRGN hrgn )
++{
++    static int enabled = -1;
++    HRGN old = 0, diff;
++    BOOL ret = TRUE;
++    RECT dummy;
++
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_SW_COMPAT" );
++        enabled = value && !strcmp( value, "1" );
++    }
++    if (!enabled) return FALSE;
++    if (get_window_region( hwnd, FALSE, &old, &dummy ) || !old) return FALSE;  /* nothing was hidden */
++    if (hrgn && (diff = NtGdiCreateRectRgn( 0, 0, 0, 0 )))
++    {
++        ret = NtGdiCombineRgn( diff, hrgn, old, RGN_DIFF ) > NULLREGION;
++        NtGdiDeleteObjectApp( diff );
++    }
++    NtGdiDeleteObjectApp( old );
++    return ret;
++}
++
++/* Remember what a call without redraw revealed; tell the next call with redraw about it. */
++static BOOL sw_compat_region_pending( HWND hwnd, BOOL redraw, BOOL reveals )
++{
++    WND *win = get_win_ptr( hwnd );
++    BOOL ret;
++
++    if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return FALSE;
++    ret = redraw && (win->flags & WIN_REGION_REVEALED);
++    if (redraw) win->flags &= ~WIN_REGION_REVEALED;
++    else if (reveals) win->flags |= WIN_REGION_REVEALED;
++    release_win_ptr( win );
++    return ret;
++}
++
+ /***********************************************************************
+  *           NtUserSetWindowRgn (win32u.@)
+  */
+ int WINAPI NtUserSetWindowRgn( HWND hwnd, HRGN hrgn, BOOL redraw )
+ {
+     static const RECT empty_rect;
++    BOOL reveals = !redraw && sw_compat_region_reveals( hwnd, hrgn );
+     BOOL ret;
+ 
+     if (hrgn)
+@@ -2764,6 +2809,11 @@ int WINAPI NtUserSetWindowRgn( HWND hwnd, HRGN hrgn, BOOL redraw )
+         if (monitor_hrgn) NtGdiDeleteObjectApp( monitor_hrgn );
+ 
+         NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, swp_flags );
++        if (sw_compat_region_pending( hwnd, redraw, reveals ))
++        {
++            TRACE( "hwnd %p, redrawing what an earlier region change revealed\n", hwnd );
++            NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );
++        }
+         if (hrgn) NtGdiDeleteObjectApp( hrgn );
+     }
+     return ret;
