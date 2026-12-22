@@ -56,7 +56,9 @@ pub fn from_bytes(bytes: &[u8], max_sheets: usize) -> Result<model::Document, Er
     let lists = lists::parse(&lists).map_err(|e| Error::Unknown(format!("display lists, {e}")))?;
     let edges = match file.stream("Contents/VBLists") {
         Some(data) => {
-            buckets::parse(&data).map_err(|e| Error::Unknown(format!("view edges, {e}")))?
+            let placed = lists.views.iter().filter(|v| v.placed);
+            let wanted = placed.map(|v| 1 + v.pieces).sum();
+            buckets::parse(&data, wanted).map_err(|e| Error::Unknown(format!("view edges, {e}")))?
         }
         None => Vec::new(),
     };

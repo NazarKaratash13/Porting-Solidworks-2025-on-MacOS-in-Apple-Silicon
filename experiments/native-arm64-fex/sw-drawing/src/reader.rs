@@ -104,6 +104,12 @@ impl<'a> Reader<'a> {
         (0..n).map(|_| self.point()).collect()
     }
 
+    pub fn points_f32(&mut self, n: u32) -> Res<Vec<P3>> {
+        let n = self.count(n, 12, "too many points")?;
+        let mut value = || self.f32().map(f64::from);
+        (0..n).map(|_| Ok([value()?, value()?, value()?])).collect()
+    }
+
     /// An MFC Unicode string: `ff fe ff`, length, UTF-16LE.
     pub fn string(&mut self) -> Res<String> {
         if self.data.get(self.pos..self.pos + 3) != Some(&[0xff, 0xfe, 0xff]) {

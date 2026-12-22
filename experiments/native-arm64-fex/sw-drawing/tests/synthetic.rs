@@ -111,6 +111,23 @@ fn sheet(out: &mut Bytes, name: &str, count: u16, records: &[u8]) {
 
 /// Two sheets; the second has a view at scale 1:2 looking along the model's y axis.
 fn display_lists() -> Vec<u8> {
+    let mut first = Bytes::default();
+    first
+        .style(0x0000ff, -1, "CENTER")
+        .line([0.0, 0.0], [0.1, 0.0])
+        .label("Штамп", [0.02, 0.03]);
+    first.style(0, 1, "CONTINUOUS").line([0.0, 0.0], [0.0, 0.1]);
+    first
+        .style(0, 0, "CONTINUOUS")
+        .table(0)
+        .line([0.5, 0.5], [0.6, 0.6])
+        .table_end();
+    first.table(1).line([0.05, 0.05], [0.06, 0.05]).table_end();
+    lists_with(15, &first.0, 0, false)
+}
+
+/// `older` leaves out the second list of a view, as SOLIDWORKS 2019 does.
+fn lists_with(count: u16, records: &[u8], pieces: u32, older: bool) -> Vec<u8> {
     let mut b = Bytes::default();
     b.zeros(20).u32(2);
     b.class("moLineStyle_c")
@@ -146,19 +163,7 @@ fn display_lists() -> Vec<u8> {
         .u32(0);
     b.u32(2);
 
-    let mut first = Bytes::default();
-    first
-        .style(0x0000ff, -1, "CENTER")
-        .line([0.0, 0.0], [0.1, 0.0])
-        .label("Штамп", [0.02, 0.03]);
-    first.style(0, 1, "CONTINUOUS").line([0.0, 0.0], [0.0, 0.1]);
-    first
-        .style(0, 0, "CONTINUOUS")
-        .table(0)
-        .line([0.5, 0.5], [0.6, 0.6])
-        .table_end();
-    first.table(1).line([0.05, 0.05], [0.06, 0.05]).table_end();
-    sheet(&mut b, "Лист1-Active", 15, &first.0);
+    sheet(&mut b, "Лист1-Active", count, records);
     sheet(&mut b, "Лист2", 0, &[]);
 
     b.u32(2); // views: one in the palette, one on the second sheet
@@ -177,12 +182,15 @@ fn display_lists() -> Vec<u8> {
             .zeros(5);
         b.f64s(&[0.0; 4]).f64s(&[0.06, 0.05, 0.16, 0.15]);
         b.u32(1).u32(2).u32(0).u32(0).u32(0).u32(0).u16(0).zeros(88);
-        b.u32(0)
-            .u32(0)
-            .zeros(40 + 1 + 16 + 72 + 8 + 32 + 20)
+        b.u32(0).u32(0).u32(pieces);
+        for _ in 0..pieces {
+            b.u32(1).f64s(&[0.0; 3]);
+        }
+        b.u32(pieces).zeros(24 * pieces as usize);
+        b.zeros(32 + 1 + 16 + 72 + 8 + 32 + 20)
             .text("Default")
             .zeros(12);
-        if placed {
+        if placed && !older {
             b.u16(0);
         }
     }
@@ -394,5 +402,236 @@ fn damaged_data_never_panics() {
         let mut bad = edges.clone();
         bad[i] ^= 0xff;
         read(&lists, &bad);
+    }
+}
+
+/// A drawing whose first sheet has these records, without edges in its view.
+fn items(count: u16, records: &Bytes) -> Vec<Item> {
+    let mut empty = Bytes::default();
+    empty.u32(1);
+    bucket(&mut empty, true, [0.0, -1.0, 0.0], |_| 0);
+    let file = container(&[
+        (
+            "Contents/DisplayLists",
+            &lists_with(count, &records.0, 0, false),
+        ),
+        ("Contents/VBLists", &empty.0),
+    ]);
+    let mut d = from_bytes(&file, 0).unwrap();
+    assert_eq!(d.skipped, 0);
+    d.sheets.swap_remove(0).items
+}
+
+/// A bucket with visible edges only; `edges` writes them and returns their number.
+fn bucket(b: &mut Bytes, first: bool, z: [f64; 3], edges: impl Fn(&mut Bytes) -> u32) {
+    if first {
+        b.class("uiViewBucket_c");
+    } else {
+        b.u16(0x8001);
+    }
+    b.f64s(&z).u32(2).u32(0).f64s(&[2.0]).u32(25).zeros(12);
+    let mut curves = Bytes::default();
+    let count = edges(&mut curves);
+    b.u32(count).raw(&curves.0).zeros(48).u16(1);
+}
+
+#[test]
+fn polylines_and_elliptical_arcs() {
+    let mut r = Bytes::default();
+    r.u32(48 + 72).u32(5).u32(3);
+    r.f64s(&[0.01, 0.0, 0.0, 0.02, 0.0, 0.0, 0.02, 0.03, 0.0])
+        .u32(0);
+    r.u32(168)
+        .u32(3)
+        .f64s(&[0.05, 0.02, 0.0])
+        .f64s(&[0.03, 0.03, 0.0]); // a quarter, from the first axis on
+    r.f64s(&[0.03, 0.02, 0.0])
+        .f64s(&[0.0, 0.0, 1.0])
+        .f64s(&[1.0, 0.0, 0.0]);
+    r.f64s(&[0.02, 0.01]);
+    let items = items(2, &r);
+    let (a, b) = ends(&items[0]).unwrap();
+    assert!(
+        close(a, [10.0, 0.0]) && close(b, [20.0, 30.0]),
+        "{a:?} {b:?}"
+    );
+    let (a, b) = ends(&items[1]).unwrap();
+    assert!(
+        close(a, [50.0, 20.0]) && close(b, [30.0, 30.0]),
+        "{a:?} {b:?}"
+    );
+}
+
+#[test]
+fn the_first_of_two_equal_lines_is_seen() {
+    let mut r = Bytes::default();
+    r.style(0, -1, "CONTINUOUS").line([0.0, 0.0], [0.1, 0.0]);
+    r.style(0xc0c0c0, -1, "CONTINUOUS")
+        .line([0.1, 0.0], [0.0, 0.0]);
+    let items = items(4, &r);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(matches!(&items[0], Item::Path(p) if p.color == [0, 0, 0]));
+}
+
+#[test]
+fn origins_are_not_printed_but_what_follows_is() {
+    let mut r = Bytes::default();
+    r.u32(63)
+        .u32(9)
+        .u32(0xf)
+        .zeros(30)
+        .line([0.0, 0.0], [0.1, 0.0]);
+    r.style(0, -1, "CONTINUOUS").line([0.0, 0.0], [0.0, 0.1]);
+    let items = items(4, &r);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(close(ends(&items[0]).unwrap().1, [0.0, 100.0]));
+}
+
+#[test]
+fn older_symbols_become_characters() {
+    let mut r = Bytes::default();
+    r.u32(146)
+        .u32(19)
+        .f64s(&[0.01, 0.02, 0.0])
+        .u32(0)
+        .f64s(&[0.0, 0.005]);
+    r.text("MOD").text("DIAM");
+    r.line([0.0, 0.0], [0.1, 0.0]);
+    let items = items(2, &r);
+    assert!(matches!(&items[0], Item::Text(t) if t.text == "Ø" && close(t.at, [10.0, 20.0])));
+    assert_eq!(items.len(), 2);
+}
+
+#[test]
+fn a_broken_view_is_drawn_from_its_pieces() {
+    let mut b = Bytes::default();
+    b.u32(1);
+    bucket(&mut b, true, [0.0, 0.0, 1.0], |_| 0);
+    // Between the buckets: something that only starts like one.
+    b.zeros(7)
+        .u16(0x8001)
+        .f64s(&[0.0, 0.0, 1.0])
+        .u32(2)
+        .u32(0)
+        .f64s(&[2.0])
+        .raw(&[0xff; 20]);
+    for x in [-0.02, 0.02] {
+        bucket(&mut b, false, [0.0, 0.0, 1.0], |c| {
+            curve(c, &[[x, 0.0, 0.0], [x, 0.01, 0.0]], None);
+            1
+        });
+        b.zeros(9);
+    }
+    let file = container(&[
+        ("Contents/DisplayLists", &lists_with(0, &[], 2, false)),
+        ("Contents/VBLists", &b.0),
+    ]);
+    let d = from_bytes(&file, 0).unwrap();
+    let items = &d.sheets[1].items;
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(close(ends(&items[0]).unwrap().0, [80.0, 100.0]));
+    assert!(close(ends(&items[1]).unwrap().0, [120.0, 100.0]));
+}
+
+#[test]
+fn an_edge_keeps_its_own_line_format() {
+    let mut b = Bytes::default();
+    b.u32(1);
+    bucket(&mut b, true, [0.0, -1.0, 0.0], |c| {
+        c.u32(5)
+            .u32(1)
+            .u32(0x301)
+            .u32(2)
+            .f64s(&[0.0, 0.0, 0.0, 0.1, 0.0, 0.0]);
+        c.raw(&[1])
+            .text("CENTER")
+            .u16(3)
+            .f32(-1.0)
+            .u32(0x0000ff)
+            .u32(0);
+        c.u32(0).zeros(20 + 32);
+        1
+    });
+    let file = container(&[
+        ("Contents/DisplayLists", &lists_with(0, &[], 0, false)),
+        ("Contents/VBLists", &b.0),
+    ]);
+    let d = from_bytes(&file, 0).unwrap();
+    let Item::Path(p) = &d.sheets[1].items[0] else {
+        panic!()
+    };
+    let stroke = p.stroke.as_ref().unwrap();
+    assert_eq!(
+        (p.color, stroke.width_mm, stroke.dash_mm.len()),
+        ([255, 0, 0], 0.5, 4)
+    );
+}
+
+#[test]
+fn files_of_2019_have_single_precision_edges() {
+    let mut b = Bytes::default();
+    b.u32(1);
+    bucket(&mut b, true, [0.0, -1.0, 0.0], |c| {
+        for _ in 0..2 {
+            c.u32(5).u32(1).u32(0).u32(2);
+            [-0.1f32, 0.0, -0.1, 0.1, 0.0, -0.1].iter().for_each(|v| {
+                c.f32(*v);
+            });
+            c.raw(&[0]).u32(0).zeros(20 + 24);
+        }
+        2
+    });
+    let file = container(&[
+        ("Contents/DisplayLists", &lists_with(0, &[], 0, true)),
+        ("Contents/VBLists", &b.0),
+    ]);
+    let d = from_bytes(&file, 0).unwrap();
+    assert_eq!(d.sheets[1].items.len(), 2);
+    let (a, _) = ends(&d.sheets[1].items[0]).unwrap();
+    assert!(
+        (a[0] - 60.0).abs() < 1e-4 && (a[1] - 150.0).abs() < 1e-4,
+        "{a:?}"
+    );
+}
+
+#[test]
+fn the_picture_of_a_view_is_on_its_sheet_or_counted() {
+    let mut png = Bytes::default();
+    let chunk = |b: &mut Bytes, kind: &[u8; 4], data: &[u8]| {
+        b.raw(&(data.len() as u32).to_be_bytes())
+            .raw(kind)
+            .raw(data)
+            .u32(0);
+    };
+    png.raw(b"\x89PNG\r\n\x1a\n");
+    chunk(&mut png, b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+    let pixel = miniz_oxide::deflate::compress_to_vec_zlib(&[0, 9, 8, 7], 6);
+    chunk(&mut png, b"IDAT", &pixel);
+    chunk(&mut png, b"IEND", &[]);
+    let mut place = Bytes::default();
+    place.u32(1).text("View & 1").text("AbsoluteView");
+    place
+        .f64s(&[0.01, 0.04, 0.0, 0.03, 0.02, 0.0])
+        .raw(&[1, 0, 1]);
+    for (info, on_sheet) in [
+        ("7:@@Default@0@a.sldprt@View &amp; 1@Лист2</a>", 1),
+        ("", 0),
+    ] {
+        let file = container(&[
+            ("Contents/DisplayLists", &display_lists()),
+            ("Contents/VBLists", &edges()),
+            ("OleItemInformation/OLE_Item_Data", &place.0),
+            ("OleItemInformation/OLE_Item_Image_0", &png.0),
+            ("docProps/ISolidWorksInformation.xml", info.as_bytes()),
+        ]);
+        let d = from_bytes(&file, 0).unwrap();
+        let images = |i: usize| {
+            let items = &d.sheets[i].items;
+            items.iter().filter(|i| matches!(i, Item::Image(_))).count()
+        };
+        assert_eq!(
+            (images(0), images(1), d.skipped),
+            (0, on_sheet, 1 - on_sheet as u32)
+        );
     }
 }

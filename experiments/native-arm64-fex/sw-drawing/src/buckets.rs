@@ -29,6 +29,20 @@ pub struct Circle {
 pub struct Curve {
     pub points: Vec<P3>,
     pub circle: Option<Circle>,
+    pub own: Option<OwnLine>,
+}
+
+/// The line format the user gave to one edge.
+#[derive(Debug, Clone)]
+pub struct OwnLine {
+    /// Empty when the line font of the view is kept.
+    pub pattern: String,
+    /// 0xffff when the weight of the line font is kept.
+    pub weight: u16,
+    /// Metres, negative when the weight is used.
+    pub width: f32,
+    /// 0x00BBGGRR; `None` when the colour is not changed.
+    pub color: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -40,12 +54,19 @@ pub struct Bucket {
     pub components: usize,
 }
 
-pub fn parse(data: &[u8]) -> Res<Vec<Bucket>> {
+/// At most `wanted` buckets in the order of the file. A broken view has one of its own, which is empty, and behind it
+/// one for each piece; views that are not on a sheet have none.
+pub fn parse(data: &[u8], wanted: usize) -> Res<Vec<Bucket>> {
     let mut r = Reader::at(data, 0);
     let count = r.u32()?;
     let count = r.count(count, 2, "too many views")?;
+    let mut empty = 0;
+    while empty < count && data.get(r.pos..r.pos + 2) == Some(&[0, 0]) {
+        r.skip(2)?;
+        empty += 1;
+    }
     let mut out = Vec::new();
-    if count == 0 {
+    if empty == count {
         return Ok(out);
     }
     if r.class_tag()? != Some(b"uiViewBucket_c") {
@@ -53,13 +74,20 @@ pub fn parse(data: &[u8]) -> Res<Vec<Bucket>> {
     }
     out.push(bucket(&mut r)?);
     // Between two buckets lie data of components whose size is not known, so the next one is found by its class
-    // reference (always 0x8001, the first class of the stream) and its fixed head.
-    while out.len() < count {
-        let Some(next) = next_bucket(data, r.pos) else {
+    // reference (always 0x8001, the first class of the stream) and by its being readable to the end.
+    let mut from = r.pos;
+    while out.len() < wanted {
+        let Some(next) = next_bucket(data, from) else {
             break;
         };
-        r.pos = next;
-        out.push(bucket(&mut r)?);
+        let mut r = Reader::at(data, next);
+        match bucket(&mut r) {
+            Ok(b) => {
+                out.push(b);
+                from = r.pos;
+            }
+            Err(_) => from = next,
+        }
     }
     Ok(out)
 }
@@ -111,12 +139,30 @@ fn bucket(r: &mut Reader) -> Res<Bucket> {
 fn curve(r: &mut Reader) -> Res<Curve> {
     r.skip(8)?;
     let flags = r.u32()?;
-    if flags & 0x300 == 0 || flags & !0x3ff != 0 {
+    // SOLIDWORKS 2019 leaves the flags empty, keeps the points in single precision and has 8 bytes less behind.
+    let older = flags == 0;
+    if !older && (flags & 0x300 == 0 || flags & !0x3ff != 0) {
         return r.bad("unknown curve");
     }
     let count = r.u32()?;
-    let points = r.points(count)?;
-    r.u8()?;
+    let points = if older {
+        r.points_f32(count)?
+    } else {
+        r.points(count)?
+    };
+    let own = if r.u8()? != 0 {
+        let (pattern, weight, width) = (r.string()?, r.u16()?, r.f32()?);
+        let color = r.u32()?;
+        r.skip(4)?;
+        Some(OwnLine {
+            pattern,
+            weight,
+            width,
+            color: (color >> 24 == 0).then_some(color),
+        })
+    } else {
+        None
+    };
     let mut circle = None;
     let kind = r.u32()?;
     if kind != 0 {
@@ -137,6 +183,10 @@ fn curve(r: &mut Reader) -> Res<Curve> {
     if flags & 0x20 != 0 {
         r.skip(83)?;
     }
-    r.skip(32)?;
-    Ok(Curve { points, circle })
+    r.skip(if older { 24 } else { 32 })?;
+    Ok(Curve {
+        points,
+        circle,
+        own,
+    })
 }

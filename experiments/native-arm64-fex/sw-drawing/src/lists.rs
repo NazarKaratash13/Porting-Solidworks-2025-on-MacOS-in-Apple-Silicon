@@ -52,9 +52,25 @@ pub enum Record {
         center: P3,
         normal: P3,
     },
+    /// Counter-clockwise around `normal`; equal ends make a full ellipse.
+    Ellipse {
+        start: P3,
+        end: P3,
+        center: P3,
+        normal: P3,
+        /// Direction of the first radius.
+        axis: P3,
+        radii: [f64; 2],
+    },
     Polyline(Vec<P3>),
     Polygon(Vec<P3>),
     Symbol(Vec<Record>),
+    /// What follows up to the next style is not printed when it only helps on the screen: the origin of a view.
+    State {
+        printed: bool,
+    },
+    /// Something visible that cannot be drawn.
+    Unknown,
     Table {
         shown: bool,
     },
@@ -92,6 +108,8 @@ pub struct View {
     /// x0, y0, x1, y1 of the geometry on the sheet.
     pub bounds: [f64; 4],
     pub crop: Vec<P3>,
+    /// How many parts of the model a broken view keeps; their edges are stored cut and moved together.
+    pub pieces: usize,
     /// For components with line fonts of their own.
     pub component_fonts: Vec<Option<LineFont>>,
     /// Dimensions and notes.
@@ -135,9 +153,17 @@ pub fn parse(data: &[u8]) -> Res<Lists> {
         out.sheets.push(sheet(&mut r)?);
     }
     let count = r.u32()?;
-    for _ in 0..r.count(count, 64, "too many views")? {
-        out.views.push(view(&mut r)?);
-    }
+    let count = r.count(count, 64, "too many views")?;
+    let views = |details| {
+        let mut r = r.clone();
+        (0..count).map(|_| view(&mut r, details)).collect()
+    };
+    // Files of SOLIDWORKS 2019 have only one list per view; it is not known which version added the second.
+    let read: Res<Vec<View>> = views(true);
+    out.views = match read {
+        Ok(read) => read,
+        Err(modern) => views(false).map_err(|_| modern)?,
+    };
     Ok(out)
 }
 
@@ -205,7 +231,7 @@ fn sheet(r: &mut Reader) -> Res<Sheet> {
     })
 }
 
-fn view(r: &mut Reader) -> Res<View> {
+fn view(r: &mut Reader, details: bool) -> Res<View> {
     let placed = r.u32()? != 0;
     let notes = if placed { records(r)? } else { Vec::new() };
     let rotation = if r.u8()? != 0 {
@@ -237,10 +263,22 @@ fn view(r: &mut Reader) -> Res<View> {
     }
     let count = r.u32()?;
     let crop = r.points(count)?;
-    r.skip(40 + 1 + 16 + 72 + 8 + 32 + 20)?;
+    let count = r.u32()?;
+    let pieces = r.count(count, 4, "too many pieces")?;
+    for _ in 0..pieces {
+        let count = r.u32()?;
+        r.points(count)?; // what is kept
+    }
+    let count = r.u32()?;
+    r.points(count)?; // how far each part is moved
+    r.skip(32 + 1 + 16 + 72 + 8 + 32 + 20)?;
     r.string()?; // display state
     r.skip(12)?;
-    let details = if placed { records(r)? } else { Vec::new() };
+    let details = if placed && details {
+        records(r)?
+    } else {
+        Vec::new()
+    };
     Ok(View {
         placed,
         sheet,
@@ -254,6 +292,7 @@ fn view(r: &mut Reader) -> Res<View> {
         turn,
         bounds,
         crop,
+        pieces,
         component_fonts,
         notes,
         details,
@@ -285,6 +324,25 @@ fn records(r: &mut Reader) -> Res<Vec<Record>> {
     (0..count).map(|_| record(r, 0)).collect()
 }
 
+/// Whether the next bytes are the head of a record: its size in memory and its kind. No record is smaller than
+/// 28 bytes and every kind but one is a smaller number than that, so a count in front of a record is no match.
+fn at_record(r: &Reader) -> bool {
+    let mut r = r.clone();
+    let size = r.u32().unwrap_or(0);
+    let kind = r.u32().unwrap_or(0);
+    size >= 28 && matches!(kind, 1..=6 | 9 | 10 | 12 | 18 | 19 | 23..=26 | 29 | 30 | 0x65)
+}
+
+/// The character that looks like a symbol of the SOLIDWORKS library "MOD".
+fn named_symbol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "DIAM" => "\u{d8}",
+        "DEG" => "\u{b0}",
+        "PM" => "\u{b1}",
+        _ => return None,
+    })
+}
+
 fn record(r: &mut Reader, depth: u32) -> Res<Record> {
     let size = r.u32()?;
     let kind = r.u32()?;
@@ -303,27 +361,41 @@ fn record(r: &mut Reader, depth: u32) -> Res<Record> {
                 normal,
             }
         }
+        3 => Record::Ellipse {
+            start: r.point()?,
+            end: r.point()?,
+            center: r.point()?,
+            normal: r.point()?,
+            axis: r.point()?,
+            radii: r.f64s()?,
+        },
         4 => {
             let line = Record::Line(r.point()?, r.point()?);
             r.skip(1)?;
             line
         }
         5 | 6 => {
-            let (a, b) = (r.u32()?, r.u32()?);
-            let n = if kind == 5 { a } else { b };
+            if kind == 6 {
+                r.skip(4)?;
+            }
+            let n = r.u32()?;
             if u64::from(size) != 48 + 24 * u64::from(n) {
                 return r.bad("wrong point count");
             }
             let points = r.points(n)?;
             if kind == 5 {
+                r.skip(4)?;
                 Record::Polyline(points)
             } else {
                 Record::Polygon(points)
             }
         }
         9 => {
-            r.skip(34)?;
-            Record::Other
+            let purpose = r.u32()?;
+            r.skip(30)?;
+            Record::State {
+                printed: purpose != 0xf,
+            }
         }
         10 => {
             let height = r.f64()?;
@@ -380,9 +452,24 @@ fn record(r: &mut Reader, depth: u32) -> Res<Record> {
             if depth > 4 {
                 return r.bad("nested symbols");
             }
-            r.skip(44)?;
-            r.string()?;
-            r.string()?;
+            let at = r.point()?;
+            r.skip(4)?;
+            let angle = r.f64()?;
+            r.skip(8)?; // width
+            r.string()?; // library
+            let name = r.string()?;
+            // Files of SOLIDWORKS 2019 only name the symbol and have no count of parts.
+            if at_record(r) {
+                return Ok(match named_symbol(&name) {
+                    Some(text) => Record::Text(Text {
+                        text: text.into(),
+                        at,
+                        angle,
+                        advances: Vec::new(),
+                    }),
+                    None => Record::Unknown,
+                });
+            }
             let count = r.u32()?;
             let count = r.count(count, 8, "too many symbol parts")?;
             Record::Symbol(
@@ -397,7 +484,9 @@ fn record(r: &mut Reader, depth: u32) -> Res<Record> {
             r.skip(4)?;
             r.string()?;
             r.skip(8)?;
-            r.string()?;
+            if r.at_string() {
+                r.string()?; // not in older files
+            }
             Record::Table { shown }
         }
         24 => {
