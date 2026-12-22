@@ -72,7 +72,10 @@ final class DrawingService: NSObject {
             guard let model, !queued.isEmpty else { return }
             let drawings = queued
             queued = []
-            Task { await model.savePDFs(of: drawings) }
+            Task {
+                await model.savePDFs(of: drawings)
+                await quitAfterService(model)
+            }
         }
     }
     private var queued: [URL] = []
@@ -81,6 +84,22 @@ final class DrawingService: NSObject {
         let services = Bundle.main.object(forInfoDictionaryKey: "NSServices") as? [[String: Any]]
         guard let port = services?.first?["NSPortName"] as? String else { return }
         NSRegisterServicesProvider(self, NSServiceProviderName(port))
+        // Finder may keep an old list of services after an installation or update: have it read again, once a version.
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let key = "servicesListedForVersion"
+        guard UserDefaults.standard.string(forKey: key) != version else { return }
+        NSUpdateDynamicServices()
+        UserDefaults.standard.set(version, forKey: key)
+    }
+
+    /// The launcher was started only for the service: nobody asked for its window. It stays when it has something
+    /// to ask or to do, or when the person has turned to it meanwhile.
+    private func quitAfterService(_ model: AppModel) async {
+        // The start of the launcher must not be cut off in the middle; Finder gets its request in the same time.
+        for _ in 0..<100 where !model.hasStarted { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .seconds(1))
+        guard model.hasStarted, model.modal == nil, !model.engineIsBusy, !NSApp.isActive else { return }
+        NSApp.terminate(nil)
     }
 
     /// The selector is the service's NSMessage.
