@@ -42,6 +42,8 @@ final class AppModel {
     /// Preview builds: shows the first-run state of the Files page without hiding real data.
     var demoFirstRun = false
     var isReady = false
+    /// The whole start is over, with the recovery of interrupted work: the launcher may quit.
+    @ObservationIgnored private(set) var hasStarted = false
 
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
@@ -101,6 +103,15 @@ final class AppModel {
         if env.arguments.contains("--launch"), let program = defaultProgram(of: "solidworks") {
             launchWithoutFile(program)
         }
+        hasStarted = true
+    }
+
+    /// The engine runs or changes something; the launcher must stay for it.
+    var engineIsBusy: Bool {
+        #if PORT_BACKEND
+        if let native = engine as? NativeEngine { return native.backend.isBusy }
+        #endif
+        return false
     }
 
     /// First start after 0.7.x: import its settings once and say what came over.
