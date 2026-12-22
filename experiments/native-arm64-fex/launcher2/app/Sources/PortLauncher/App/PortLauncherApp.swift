@@ -63,12 +63,16 @@ struct PortLauncherApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel? {
         didSet {
+            drawingService.model = model
             guard let model, !queued.isEmpty else { return }
             model.open(urls: queued)
             queued = []
         }
     }
     private var queued: [URL] = []
+    private let drawingService = DrawingService()
+
+    func applicationDidFinishLaunching(_ notification: Notification) { drawingService.register() }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if let model { model.open(urls: urls) } else { queued += urls }

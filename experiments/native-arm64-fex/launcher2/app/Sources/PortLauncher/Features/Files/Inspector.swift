@@ -30,14 +30,12 @@ struct Inspector: View {
             }
             .padding(.top, Space.xl + Space.xs)
 
-            ZStack(alignment: .bottomLeading) {
-                Thumbnail(entry: entry, size: .inspector)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.vertical, Space.l)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { if entry.exists { model.largePreview = true } }
-                if entry.kind != "drawing" && entry.exists { AxisTriad().padding(.bottom, Space.l) }
+            // One view at a time shows the model; the large preview covers this one.
+            Group {
+                if model.largePreview { Color.clear } else { DocumentPreview(entry: entry, size: .inspector) }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.vertical, Space.l)
 
             Hairline()
             HStack(alignment: .top, spacing: 0) {
@@ -246,12 +244,9 @@ struct LargePreview: View {
                 Text(entry.name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
             }
             .frame(height: Metrics.topBarHeight)
-            ZStack(alignment: .bottomLeading) {
-                Thumbnail(entry: entry, size: .full)
-                    .padding(Space.xxl)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if entry.kind != "drawing" { AxisTriad().padding(Space.xxl) }
-            }
+            DocumentPreview(entry: entry, size: .full)
+                .padding(Space.xxl)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             Hairline()
             HStack {
                 Text(entry.parent.split(separator: "/").suffix(2).joined(separator: " / ")).foregroundStyle(Palette.sub)
