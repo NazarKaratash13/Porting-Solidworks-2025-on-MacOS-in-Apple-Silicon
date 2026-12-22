@@ -3,10 +3,11 @@
 use crate::buckets::{self, Bucket, Circle, Curve};
 use crate::container::Container;
 use crate::image;
-use crate::lists::{Font, LineFont, Lists, Record, Style, View};
+use crate::lists::{self, Font, LineFont, Lists, Record, Style, View};
 use crate::model::{Document, Item, Path, Segment, Sheet, Stroke, Text, P2};
 use crate::reader::{Reader, Res, P3};
 use crate::Error;
+use std::collections::HashMap;
 
 /// The line weights of SOLIDWORKS as it ships, millimetres, by index.
 const WEIGHTS: [f64; 8] = [0.18, 0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0];
@@ -23,11 +24,8 @@ pub fn document(
     if lists.sheets.is_empty() {
         return Err(Error::NoData("no sheets"));
     }
-    if lists.views.iter().filter(|v| v.placed).count() != edges.len() {
-        return Err(Error::Unknown(
-            "the views and their edges do not match".into(),
-        ));
-    }
+    let edges = by_view(lists, edges)
+        .ok_or_else(|| Error::Unknown("the views and their edges do not match".into()))?;
     let mut out = Document::default();
     let wanted = if max_sheets == 0 {
         lists.sheets.len()
@@ -35,25 +33,32 @@ pub fn document(
         max_sheets.min(lists.sheets.len())
     };
     let mut pictures = pictures(file, &mut out.skipped);
+    let owners = Owners::new(file, lists);
     for (index, sheet) in lists.sheets.iter().take(wanted).enumerate() {
         let (width_mm, height_mm) = (sheet.width * 1000.0, sheet.height * 1000.0);
         if !(1.0..20_000.0).contains(&width_mm) || !(1.0..20_000.0).contains(&height_mm) {
             return Err(Error::Unknown("impossible sheet size".into()));
         }
         let mut items = Vec::new();
-        while let Some(i) = pictures.iter().position(|(name, _)| *name == sheet.name) {
+        while let Some(i) = pictures
+            .iter()
+            .position(|(owner, _)| owners.on_sheet(owner, &sheet.name))
+        {
             items.push(Item::Image(pictures.swap_remove(i).1));
         }
         let mut pen = Pen {
             lists,
             items: &mut items,
+            lines: HashMap::new(),
             skipped: &mut out.skipped,
         };
         pen.records(&sheet.records);
-        for (view, bucket) in lists.views.iter().filter(|v| v.placed).zip(edges) {
+        for (view, buckets) in lists.views.iter().filter(|v| v.placed).zip(&edges) {
             if view.sheet == index {
                 pen.records(&view.details);
-                pen.edges(view, bucket);
+                for bucket in *buckets {
+                    pen.edges(view, bucket);
+                }
                 pen.records(&view.notes);
             }
         }
@@ -64,12 +69,30 @@ pub fn document(
             items,
         });
     }
+    if wanted == lists.sheets.len() {
+        out.skipped += pictures.len() as u32;
+    }
     Ok(out)
+}
+
+/// The edges of every view on a sheet: one bucket, or for a broken view an empty one and those of its pieces.
+fn by_view<'a>(lists: &Lists, mut edges: &'a [Bucket]) -> Option<Vec<&'a [Bucket]>> {
+    let mut out = Vec::new();
+    for view in lists.views.iter().filter(|v| v.placed) {
+        let empty = edges.first()?.groups.iter().all(Vec::is_empty);
+        let own = if empty { 1 + view.pieces } else { 1 };
+        let (these, rest) = edges.split_at_checked(own)?;
+        out.push(these);
+        edges = rest;
+    }
+    Some(out)
 }
 
 struct Pen<'a> {
     lists: &'a Lists,
     items: &'a mut Vec<Item>,
+    /// The width of the lines drawn so far, by their ends in micrometres.
+    lines: HashMap<[[i64; 3]; 2], f64>,
     skipped: &'a mut u32,
 }
 
@@ -130,14 +153,20 @@ impl Pen<'_> {
     fn run(&mut self, records: &[Record], style: &mut Style, font: &mut Font) {
         // Inside a table that is not shown on the sheet.
         let mut hidden = false;
+        let mut printed = true;
         for record in records {
             match record {
                 Record::Table { shown } => hidden = !shown,
                 Record::TableEnd => hidden = false,
-                Record::Style(s) => *style = s.clone(),
+                Record::State { printed: p } => printed = *p,
+                Record::Style(s) => {
+                    *style = s.clone();
+                    printed = true;
+                }
                 Record::Font(f) => *font = f.clone(),
                 Record::Other => {}
-                _ if hidden || self.lists.hidden_layers.contains(&style.layer) => {}
+                Record::Unknown => *self.skipped += 1,
+                _ if hidden || !printed || self.lists.hidden_layers.contains(&style.layer) => {}
                 Record::Text(t) => {
                     if t.text.trim().is_empty() {
                         continue;
@@ -148,6 +177,9 @@ impl Pen<'_> {
                     } else {
                         f64::from(font.points) * POINT
                     };
+                    if font.flags & 2 != 0 {
+                        self.underline(t, size_mm, style.color);
+                    }
                     self.items.push(Item::Text(Text {
                         text: t.text.clone(),
                         face: font.face.clone(),
@@ -170,15 +202,30 @@ impl Pen<'_> {
                         }));
                     }
                 }
-                Record::Line(a, b) => self.line(
-                    style,
-                    vec![Segment::Move(flat(*a)), Segment::Line(flat(*b))],
-                ),
+                Record::Line(a, b) => {
+                    if self.uncovered(style, *a, *b) {
+                        self.line(
+                            style,
+                            vec![Segment::Move(flat(*a)), Segment::Line(flat(*b))],
+                        );
+                    }
+                }
                 Record::Polyline(points) => {
                     if let Some(segments) = open(points.iter().map(|p| flat(*p))) {
                         self.line(style, segments);
                     }
                 }
+                Record::Ellipse {
+                    start,
+                    end,
+                    center,
+                    normal,
+                    axis,
+                    radii,
+                } => match ellipse([*start, *end, *center, *normal, *axis], *radii) {
+                    Some(segments) => self.line(style, segments),
+                    None => *self.skipped += 1,
+                },
                 Record::Arc {
                     start,
                     end,
@@ -198,6 +245,38 @@ impl Pen<'_> {
                 }
             }
         }
+    }
+
+    /// SOLIDWORKS shows the first of two lines on the very same place: the frame of a sheet format, not the grey
+    /// border drawn along it later.
+    fn uncovered(&mut self, style: &Style, a: P3, b: P3) -> bool {
+        let key = |p: P3| p.map(|v| (v * 1e6).round() as i64);
+        let ends = [key(a).min(key(b)), key(a).max(key(b))];
+        let width = self
+            .stroke("", usize::from(style.weight), style.width)
+            .width_mm;
+        let widest = self.lines.entry(ends).or_insert(0.0);
+        let uncovered = width > *widest;
+        *widest = widest.max(width);
+        uncovered
+    }
+
+    fn underline(&mut self, text: &lists::Text, size_mm: f64, color: u32) {
+        let length: f64 = text.advances.iter().map(|v| f64::from(*v) * 1000.0).sum();
+        let (sin, cos) = text.angle.sin_cos();
+        let [x, y] = flat(text.at);
+        // A tenth of the em square under the baseline, which is about a quarter above the corner of the text.
+        let up = 0.13 * size_mm;
+        let start = [x - sin * up, y + cos * up];
+        let end = [start[0] + cos * length, start[1] + sin * length];
+        self.items.push(Item::Path(Path {
+            segments: vec![Segment::Move(start), Segment::Line(end)],
+            stroke: Some(Stroke {
+                width_mm: 0.05 * size_mm,
+                dash_mm: Vec::new(),
+            }),
+            color: rgb(color),
+        }));
     }
 
     fn line(&mut self, style: &Style, segments: Vec<Segment>) {
@@ -271,13 +350,28 @@ impl Pen<'_> {
                 .unwrap_or(&solid);
             let stroke = self.stroke(&font.pattern, font.weight as usize, font.width);
             for curve in &bucket.groups[group] {
-                if let Some(segments) = place.curve(curve) {
-                    self.items.push(Item::Path(Path {
-                        segments,
-                        stroke: Some(stroke.clone()),
-                        color: [0; 3],
-                    }));
-                }
+                let Some(segments) = place.curve(curve) else {
+                    continue;
+                };
+                let (stroke, color) = match &curve.own {
+                    None => (stroke.clone(), 0),
+                    Some(own) => {
+                        let pattern = match own.pattern.as_str() {
+                            "" => &font.pattern,
+                            own => own,
+                        };
+                        let (weight, width) = match own.weight {
+                            u16::MAX if own.width <= 0.0 => (font.weight as usize, font.width),
+                            weight => (usize::from(weight), own.width),
+                        };
+                        (self.stroke(pattern, weight, width), own.color.unwrap_or(0))
+                    }
+                };
+                self.items.push(Item::Path(Path {
+                    segments,
+                    stroke: Some(stroke),
+                    color: rgb(color),
+                }));
             }
         }
         // Shaded sections are stored without their outline: only the hatching is there.
@@ -447,18 +541,53 @@ fn sweep(c: &Circle) -> Option<f64> {
 
 /// A circular arc as cubic curves; `project` is affine, so it may be applied to the control points.
 fn arc(c: &Circle, project: impl Fn(P3) -> P2) -> Option<Vec<Segment>> {
-    let sweep = sweep(c)?;
     let length = dot(c.normal, c.normal).sqrt();
     if !(length > 0.5 && length < 2.0) {
         return None;
     }
     let u = sub(c.start, c.center);
     let v = cross(c.normal.map(|n| n / length), u);
+    curves(c.center, u, v, sweep(c)?, project)
+}
+
+/// An elliptical arc on the sheet: a circular one, seen in the system of the two radii.
+fn ellipse([start, end, center, normal, axis]: [P3; 5], radii: [f64; 2]) -> Option<Vec<Segment>> {
+    if !radii.iter().all(|r| *r > 1e-9) {
+        return None;
+    }
+    let u = axis.map(|v| v * radii[0]);
+    let v = cross(normal, axis).map(|v| v * radii[1]);
+    let angle = |p: P3| {
+        let d = sub(p, center);
+        (dot(d, v) / radii[1].powi(2)).atan2(dot(d, u) / radii[0].powi(2))
+    };
+    let from = angle(start);
+    let sweep = if distance(start, end) <= radii[0].max(radii[1]) * 1e-6 {
+        std::f64::consts::TAU
+    } else {
+        (angle(end) - from).rem_euclid(std::f64::consts::TAU)
+    };
+    let (sin, cos) = from.sin_cos();
+    let turned = |a: f64, b: f64| [0, 1, 2].map(|i| u[i] * a + v[i] * b);
+    curves(center, turned(cos, sin), turned(-sin, cos), sweep, flat)
+}
+
+/// `center + u·cos + v·sin` from 0 to `sweep`.
+fn curves(
+    center: P3,
+    u: P3,
+    v: P3,
+    sweep: f64,
+    project: impl Fn(P3) -> P2,
+) -> Option<Vec<Segment>> {
+    if !sweep.is_finite() {
+        return None;
+    }
     let pieces = (sweep / std::f64::consts::FRAC_PI_2 - 1e-9).ceil().max(1.0);
     let step = sweep / pieces;
     let k = 4.0 / 3.0 * (step / 4.0).tan();
     let on = |cos: f64, sin: f64| -> P2 {
-        project([0, 1, 2].map(|i| c.center[i] + u[i] * cos + v[i] * sin))
+        project([0, 1, 2].map(|i| center[i] + u[i] * cos + v[i] * sin))
     };
     let mut out = vec![Segment::Move(on(1.0, 0.0))];
     for i in 0..pieces as usize {
@@ -480,6 +609,38 @@ fn arc(c: &Circle, project: impl Fn(P3) -> P2) -> Option<Vec<Segment>> {
 }
 
 /// Pictures put on sheets (logos), with the name of their sheet.
+/// Tells the sheet of a picture, which names a sheet or a view: design tables belong to a view.
+struct Owners {
+    info: String,
+    only_sheet: bool,
+}
+
+impl Owners {
+    fn new(file: &Container, lists: &Lists) -> Self {
+        let info = file.stream("docProps/ISolidWorksInformation.xml");
+        Owners {
+            info: String::from_utf8_lossy(&info.unwrap_or_default()).into_owned(),
+            only_sheet: lists.sheets.len() == 1,
+        }
+    }
+
+    fn on_sheet(&self, owner: &str, sheet: &str) -> bool {
+        let escape = |s: &str| {
+            s.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        // The list of views: …@file@view@sheet@…
+        let place = format!("@{}@{}", escape(owner), escape(sheet));
+        let listed = || {
+            self.info
+                .match_indices(&place)
+                .any(|(i, _)| self.info[i + place.len()..].starts_with(['@', '<']))
+        };
+        self.only_sheet || owner == sheet || listed()
+    }
+}
+
 fn pictures(file: &Container, skipped: &mut u32) -> Vec<(String, crate::model::Image)> {
     let mut out = Vec::new();
     let Some(data) = file.stream("OleItemInformation/OLE_Item_Data") else {
