@@ -20,8 +20,8 @@ struct DocumentPreview: View {
             switch model.documents.document(for: entry) {
             case .model(let mesh, let scene):
                 ModelCanvas(model: mesh, scene: scene, language: t.language).accessibilityLabel(entry.name)
-            case .drawing(let sheets):
-                DrawingCanvas(sheets: sheets).accessibilityLabel(entry.name)
+            case .drawing(let sheets, let incomplete):
+                DrawingCanvas(sheets: sheets, incomplete: incomplete, language: t.language).accessibilityLabel(entry.name)
             case nil:
                 picture.overlay(alignment: .bottomTrailing) {
                     if model.documents.isLoading(entry) { ProgressView().controlSize(.small).padding(Space.s) }
@@ -66,11 +66,15 @@ private struct ModelCanvas: NSViewRepresentable {
 /// The sheets of a drawing: lines and text stay sharp at every zoom.
 private struct DrawingCanvas: NSViewRepresentable {
     let sheets: PDFDocument
+    let incomplete: Bool
+    let language: String
 
     func makeNSView(context: Context) -> SWDrawingView { SWDrawingView(frame: .zero) }
 
     func updateNSView(_ view: SWDrawingView, context: Context) {
         if view.document !== sheets { view.document = sheets }
+        view.incomplete = incomplete
+        if view.languages != [language] { view.languages = [language] }
     }
 
     static func dismantleNSView(_ view: SWDrawingView, coordinator: ()) { view.document = nil }

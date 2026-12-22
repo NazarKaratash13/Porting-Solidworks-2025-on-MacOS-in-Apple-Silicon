@@ -3,8 +3,9 @@
 #if SW_DRAWING
 #include "sw_drawing.h"
 
-NSData *SWDrawingPDF(NSURL *url, NSUInteger sheets)
+NSData *SWDrawingPDF(NSURL *url, NSUInteger sheets, BOOL *incomplete)
 {
+    if (incomplete) *incomplete = NO;
     static NSArray<NSString *> *drawings;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ drawings = @[@"slddrw", @"drwdot"]; });
@@ -14,7 +15,7 @@ NSData *SWDrawingPDF(NSURL *url, NSUInteger sheets)
     uint32_t skipped = 0;
     if (sw_drawing_pdf(url.fileSystemRepresentation, (uint32_t)MIN(sheets, UINT32_MAX), &bytes, &length, &skipped) || !bytes)
         return nil;
-    if (skipped) NSLog(@"%u objects of the drawing were not drawn", skipped);
+    if (incomplete) *incomplete = skipped > 0;
     /* The crate's memory is freed with the data. */
     return [[NSData alloc] initWithBytesNoCopy:bytes length:length
                                    deallocator:^(void *data, NSUInteger size) { sw_drawing_free(data, size); }];
@@ -25,8 +26,9 @@ void SWDrawingAddFonts(NSURL *folder)
     if (folder.isFileURL) sw_drawing_add_fonts(folder.fileSystemRepresentation);
 }
 #else
-NSData *SWDrawingPDF(NSURL *url, NSUInteger sheets)
+NSData *SWDrawingPDF(NSURL *url, NSUInteger sheets, BOOL *incomplete)
 {
+    if (incomplete) *incomplete = NO;
     return nil;
 }
 

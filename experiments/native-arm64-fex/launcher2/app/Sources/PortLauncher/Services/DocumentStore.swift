@@ -10,7 +10,8 @@ import SWQuickLook
 /// gets it and only one view has it at a time, so the reader may hand it to the main actor.
 enum LoadedDocument: @unchecked Sendable {
     case model(SWStoredModel, SCNScene)
-    case drawing(PDFDocument)
+    /// `incomplete`: the file holds objects that are missing on the sheets.
+    case drawing(PDFDocument, incomplete: Bool)
 }
 
 /// Reads documents one at a time and off the main thread: a large assembly takes seconds and a few hundred
@@ -24,8 +25,9 @@ private actor DocumentReader {
         return autoreleasepool {
             if drawing {
                 if let fonts { SWDrawingAddFonts(fonts) }
-                guard let data = SWDrawingPDF(url, 0), let sheets = PDFDocument(data: data), sheets.pageCount > 0 else { return nil }
-                return .drawing(sheets)
+                var incomplete: ObjCBool = false
+                guard let data = SWDrawingPDF(url, 0, &incomplete), let sheets = PDFDocument(data: data), sheets.pageCount > 0 else { return nil }
+                return .drawing(sheets, incomplete: incomplete.boolValue)
             }
             guard let model = SWStoredModel(url: url, triangleLimit: Self.limit), model.complete, !Task.isCancelled else { return nil }
             return .model(model, SWSceneWithModel(model, true))

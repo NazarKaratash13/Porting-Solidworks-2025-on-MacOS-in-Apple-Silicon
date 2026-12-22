@@ -43,7 +43,7 @@ static void drawFilling(CGContextRef context, CGImageRef image)
                       completionHandler:(void (^)(QLThumbnailReply *, NSError *))completion
 {
     /* The first sheet of a drawing on white paper, sharp at any size. */
-    NSData *sheet = SWDrawingPDF(request.fileURL, 1);
+    NSData *sheet = SWDrawingPDF(request.fileURL, 1, NULL);
     CGDataProviderRef provider = sheet ? CGDataProviderCreateWithCFData((__bridge CFDataRef)sheet) : NULL;
     id pages = provider ? CFBridgingRelease(CGPDFDocumentCreateWithProvider(provider)) : nil;
     CGDataProviderRelease(provider);
@@ -122,7 +122,8 @@ static void drawFilling(CGContextRef context, CGImageRef image)
 - (void)preparePreviewOfFileAtURL:(NSURL *)url completionHandler:(void (^)(NSError *))completion
 {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSData *data = SWDrawingPDF(url, 0);
+        BOOL incomplete = NO;
+        NSData *data = SWDrawingPDF(url, 0, &incomplete);
         PDFDocument *drawing = data ? [[PDFDocument alloc] initWithData:data] : nil;
         if (!drawing.pageCount) drawing = nil;
         SWStoredModel *model = drawing ? nil : modelOf(url);
@@ -139,6 +140,7 @@ static void drawFilling(CGContextRef context, CGImageRef image)
             {
                 SWDrawingView *shown = [[SWDrawingView alloc] initWithFrame:self.view.bounds];
                 shown.document = drawing;
+                shown.incomplete = incomplete;
                 NSSize paper = [[drawing pageAtIndex:0] boundsForBox:kPDFDisplayBoxMediaBox].size;
                 self.preferredContentSize = NSMakeSize(1000, round(1000 * paper.height / MAX(paper.width, 1)));
                 view = shown;
