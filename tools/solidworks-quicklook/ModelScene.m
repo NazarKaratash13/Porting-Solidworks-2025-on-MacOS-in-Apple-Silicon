@@ -53,14 +53,15 @@ static SCNMaterial *materialFor(SWColour colour, float opacity)
 {
     SCNMaterial *material = [SCNMaterial material];
     material.lightingModelName = SCNLightingModelPhysicallyBased;
-    material.diffuse.contents = colourOf(colour == SWNoColour ? plainColour : colour);
+    /* A part nobody could see any more would look like a missing one. The alpha has to be in the colour: SceneKit does
+     * not blend a material that has only `transparency`. */
+    NSColor *diffuse = colourOf(colour == SWNoColour ? plainColour : colour);
+    material.diffuse.contents = opacity < 1 ? [diffuse colorWithAlphaComponent:MAX(opacity, 0.12f)] : diffuse;
     material.metalness.contents = @0.05;
     material.roughness.contents = @0.45;
     material.doubleSided = YES;
     if (opacity < 1)
     {
-        /* A part nobody could see any more would look like a missing one. */
-        material.transparency = MAX(opacity, 0.12f);
         material.writesToDepthBuffer = NO;
         material.transparencyMode = SCNTransparencyModeDualLayer;
     }
