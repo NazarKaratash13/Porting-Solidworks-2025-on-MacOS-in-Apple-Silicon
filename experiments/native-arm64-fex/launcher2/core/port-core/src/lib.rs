@@ -2,7 +2,7 @@
 //!
 //! Everything the launcher knows that does not depend on AppKit: the product catalog, typed settings,
 //! migration from the 0.7.x launcher, signed update feeds, translations with plural rules, activity
-//! statistics, recent documents, installation kits and report redaction.
+//! statistics, recent documents, installation kits, incidents and report redaction.
 //!
 //! The Swift app talks to it through one C function (`port_core_call`, see [`ffi`]) that takes a method
 //! name and JSON arguments and returns JSON. Methods are listed in [`api::dispatch`]. The same methods are
@@ -17,6 +17,7 @@ pub mod error;
 pub mod ffi;
 pub mod fsx;
 pub mod i18n;
+pub mod incidents;
 pub mod kit;
 pub mod launchlog;
 pub mod legacy;

@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 
+import incidents
 from launcher_runtime import temporary_registry_value
 from product import Product
 
@@ -385,6 +386,17 @@ def release_tree(version, manifest, stock, cache):
         if any(item.is_symlink() and not item.exists() for item in other.iterdir()):
             shutil.rmtree(other.parent.parent, ignore_errors=True)
     return tree
+
+
+def release_watcher(version):
+    """SwWatch.exe of the release (incident-recorder/), None in a release from before 0.9.1."""
+    version = version.resolve(strict=True)
+    expected = json.loads((version / "runtime-manifest.json").read_text()).get("watcher_sha256")
+    if expected is None:
+        return None
+    if digest(version / incidents.WATCHER) != expected:
+        raise RuntimeError(f"{incidents.WATCHER} differs from its release checksum")
+    return version / incidents.WATCHER
 
 
 def release_runtime(version, stock, cache=None):
@@ -994,9 +1006,18 @@ def main():
                     process_env.update(COR_ENABLE_PROFILING="1",
                                        COR_PROFILER="{86A1CA73-3E58-4AB7-B760-E6B0799152C1}",
                                        COR_PROFILER_PATH=guest_profiler, COR_PROFILER_PATH_64=guest_profiler)
+                recorder = watcher = helper = None
+                if release and cfg.get("incidents"):
+                    guest_watcher = release_watcher(Path(release).expanduser())
+                    if guest_watcher:
+                        settings = [f"graphics={args.graphics}", f"smooth_view={args.smooth_view}",
+                                    f"language={args.sw_language}", f"year={product.year}"]
+                        # Left after `drain`, when the recorder of a crash has finished too.
+                        recorder = stack.enter_context(incidents.Recorder(
+                            prefix, guest_watcher, Path(cfg["incidents"]).expanduser(), reg, exe.name, settings,
+                            say=lambda text: print(text, flush=True)))
                 cad = sp.Popen([wine, product.guest, *args.models],
                                env=process_env, cwd=exe.parent)
-                helper = None
                 with ExitStack() as session:
                     try:
                         if bridge:
@@ -1023,9 +1044,19 @@ def main():
                                     design_tables.Words(exe.parent, args.sw_language), state,
                                     (bridge_dir / "requests", state / "requests"), design_tables.settings(args.config),
                                     lambda: helper.poll() is None, handlers=handlers))
+                        if recorder:
+                            watcher = recorder.watch(wine, process_env, cad.pid)
                         with record_usage(cfg.get("usage_file")):
                             result = wait_for_exit(cad, helper)
+                        if recorder:
+                            recorder.result = result
                     finally:
+                        if watcher:
+                            # It leaves by itself once SOLIDWORKS has gone.
+                            try:
+                                watcher.wait(timeout=5)
+                            except sp.TimeoutExpired:
+                                watcher.terminate()
                         if helper:
                             # The bridge leaves within a poll interval once the frame is gone.
                             try:

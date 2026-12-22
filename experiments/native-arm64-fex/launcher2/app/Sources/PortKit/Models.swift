@@ -127,6 +127,8 @@ public struct LauncherSettings: Codable, Sendable, Equatable {
     public var checkUpdates: Bool
     public var channel: String
     public var finderIntegration: Bool
+    /// Reports about crashes: "ask", "always", "never".
+    public var reports: String?
     public var skippedVersion: String?
     public var feeds: [String]
     public var page: String
@@ -136,7 +138,7 @@ public struct LauncherSettings: Codable, Sendable, Equatable {
     public var migratedFrom: String?
 
     enum CodingKeys: String, CodingKey {
-        case language, appearance, channel, feeds, page
+        case language, appearance, channel, feeds, page, reports
         case checkUpdates = "check_updates", finderIntegration = "finder_integration"
         case skippedVersion = "skipped_version", focusProduct = "focus_product"
         case fileView = "file_view", fileSort = "file_sort", migratedFrom = "migrated_from"
@@ -157,6 +159,27 @@ public struct PortSettings: Codable, Sendable, Equatable {
     public func integration(_ id: String, _ option: String, default value: Bool) -> Bool {
         integrations[id]?[option]?.bool ?? value
     }
+}
+
+// MARK: Incidents (incidents.rs)
+
+public struct Incident: Codable, Sendable, Identifiable, Hashable {
+    public let id: String
+    /// "crash", "hang", "exit", "display", "helper-crash".
+    public let kind: String
+    public let time: String
+    public let title: String
+    /// "new", "sent", "dismissed".
+    public let state: String
+    /// The same defect was already reported from this version.
+    public let known: Bool
+}
+
+/// A report ready to send: the file `body` goes to `url` with `auth` as X-Sentry-Auth.
+public struct ReportEnvelope: Codable, Sendable {
+    public let url: String
+    public let auth: String
+    public let body: String
 }
 
 // MARK: Recent documents (recents.rs)

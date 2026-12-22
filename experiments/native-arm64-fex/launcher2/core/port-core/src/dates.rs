@@ -27,6 +27,14 @@ pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// The time now as RFC 3339 in UTC.
+pub fn now_utc() -> String {
+    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let (y, m, d) = civil_from_days(s.div_euclid(86_400));
+    let t = s.rem_euclid(86_400);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", t / 3600, t / 60 % 60, t % 60)
+}
+
 /// 1 = Sunday … 7 = Saturday, as Foundation's `Calendar.component(.weekday)`.
 pub fn weekday(days: i64) -> u32 {
     // 1970-01-01 was a Thursday (5).

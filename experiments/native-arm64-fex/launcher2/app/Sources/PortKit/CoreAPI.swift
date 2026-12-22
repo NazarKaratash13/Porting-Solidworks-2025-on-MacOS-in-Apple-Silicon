@@ -141,4 +141,28 @@ public enum CoreAPI {
     public static func redact(_ text: String, names: [String]) -> String {
         (try? Core.call("report.redact", dictionary: ["text": text, "names": names], as: String.self)) ?? ""
     }
+
+    // MARK: Incidents
+
+    /// What went wrong in earlier sessions, the newest first.
+    public static func incidents() -> [Incident] { (try? Core.call("incidents.list", as: [Incident].self)) ?? [] }
+
+    /// `state`: "new", "sent" or "dismissed".
+    public static func markIncident(_ id: String, _ state: String) {
+        _ = try? Core.call("incidents.mark", ["id": id, "state": state], as: Bool.self)
+    }
+
+    /// Everything a report of this incident holds, as it would be sent.
+    public static func previewIncident(_ id: String, names: [String]) -> String {
+        (try? Core.call("incidents.preview", dictionary: ["id": id, "names": names], as: String.self)) ?? ""
+    }
+
+    /// *slow*: builds a report, redacted, without sending it. Without `incident` it holds only the user's words.
+    public static func report(incident: String?, comment: String, picture: URL?, names: [String], language: String,
+                              version: String, dsn: String) throws -> ReportEnvelope {
+        var args: [String: Any] = ["comment": comment, "names": names, "language": language, "version": version, "dsn": dsn]
+        if let incident { args["id"] = incident }
+        if let picture { args["picture"] = picture.path }
+        return try Core.call("incidents.report", dictionary: args)
+    }
 }

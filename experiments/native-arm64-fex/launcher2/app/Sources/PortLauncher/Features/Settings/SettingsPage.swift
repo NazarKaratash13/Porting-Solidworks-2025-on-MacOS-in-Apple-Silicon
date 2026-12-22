@@ -86,6 +86,14 @@ struct LauncherColumn: View {
                                          set: { model.update(["launcher": ["check_updates": $0]]) }))
                     .toggleStyle(PortSwitchStyle()).labelsHidden()
             }
+            if model.env.reportDSN != nil {
+                SettingsRow(title: t("settings.reports"), detail: t("settings.reports.detail")) {
+                    PortSegmented(options: ["ask", "always", "never"],
+                                  selection: Binding(get: { launcher.reports ?? "ask" },
+                                                     set: { model.update(["launcher": ["reports": $0]]) }),
+                                  title: { t("settings.reports.\($0)") }, width: 260)
+                }
+            }
             SettingsRow(title: t("settings.finder_thumbnails"), showsDivider: true) {
                 Toggle("", isOn: Binding(get: { launcher.finderIntegration },
                                          set: { model.update(["launcher": ["finder_integration": $0]]) }))

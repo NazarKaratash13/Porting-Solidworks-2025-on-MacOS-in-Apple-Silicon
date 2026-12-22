@@ -2,7 +2,7 @@
 //! [`dispatch`], add a Swift wrapper in `PortKit/CoreAPI.swift`. Arguments and results are JSON.
 
 use crate::state::{self, Roots};
-use crate::{activity, catalog, drawings, fsx, i18n, kit, launchlog, legacy, recents, redact, settings, updates};
+use crate::{activity, catalog, drawings, fsx, i18n, incidents, kit, launchlog, legacy, recents, redact, settings, updates};
 use crate::{CoreError, CoreResult, CORE_VERSION};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
@@ -165,6 +165,26 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
         "kit.inspect" => to(kit::inspect(&arg::<String>(args, "path")?)?),
         "fs.disk_usage" => to(fsx::disk_usage(Path::new(&arg::<String>(args, "path")?))),
         "report.redact" => to(redact::redact(&arg::<String>(args, "text")?, &opt::<Vec<String>>(args, "names").unwrap_or_default())),
+        "incidents.list" => to(incidents::list(&state::roots()?)),
+        "incidents.mark" => {
+            incidents::mark(&state::roots()?, &arg::<String>(args, "id")?, &arg::<String>(args, "state")?)?;
+            to(true)
+        }
+        "incidents.preview" => {
+            to(incidents::preview(&state::roots()?, &arg::<String>(args, "id")?, &opt::<Vec<String>>(args, "names").unwrap_or_default())?)
+        }
+        "incidents.report" => to(incidents::report(
+            &state::roots()?,
+            &incidents::Request {
+                dsn: &arg::<String>(args, "dsn")?,
+                id: opt::<String>(args, "id").as_deref(),
+                comment: &opt::<String>(args, "comment").unwrap_or_default(),
+                names: &opt::<Vec<String>>(args, "names").unwrap_or_default(),
+                picture: opt::<String>(args, "picture").as_deref().map(Path::new),
+                language: &opt::<String>(args, "language").unwrap_or_default(),
+                version: &opt::<String>(args, "version").unwrap_or_default(),
+            },
+        )?),
         "launchlog.summarize" => {
             let text = match opt::<String>(args, "path") {
                 Some(p) => std::fs::read_to_string(p).map_err(|e| CoreError::io("log", e))?,
