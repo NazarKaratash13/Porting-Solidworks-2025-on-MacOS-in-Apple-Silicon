@@ -287,6 +287,20 @@ impl Screens {
             && file.is_file()
     }
 
+    /// Every on-screen window of SOLIDWORKS, one picture each (a message box over a hang).
+    fn all_windows(&mut self, into: &Path) {
+        if matches!(self.permission, Some(Err(_))) {
+            return;
+        }
+        let Some(pid) = self.pid() else { return };
+        for window in self.inventory(pid).iter().filter(|w| w.on_screen).take(12) {
+            let _ = Command::new("/usr/sbin/screencapture")
+                .args(["-x", "-o", "-l", &window.id.to_string()])
+                .arg(into.join(format!("window-{}.png", window.id)))
+                .status();
+        }
+    }
+
     /// ReplayHost asks macOS (CGPreflightScreenCaptureAccess) whether this process may record
     /// the screen; without that permission every window picture fails the same way.
     fn preflight(&self, pid: u32) -> Result<(), String> {
@@ -429,6 +443,31 @@ impl Restarter {
         let status = Command::new("/usr/bin/open").arg("-a").arg(app).args(["--args", "--launch"]).status().map_err(|e| e.to_string())?;
         if status.success() { Ok(()) } else { Err(format!("open -a завершился с кодом {:?}", status.code())) }
     }
+}
+
+/// Everything there is to see of a crash or a hang, taken before Wine is stopped. Answers the
+/// folder, relative to the run.
+fn diagnose(dir: &Path, number: usize, kind: &str, screens: &mut Screens, prefix: &Path, since: std::time::SystemTime) -> Option<String> {
+    let name = format!("diag/{number:02}-{kind}");
+    let into = dir.join(&name);
+    fs::create_dir_all(&into).ok()?;
+    let listed: String = processes()
+        .iter()
+        .filter(|(_, c)| [".exe", "wine", ENGINE].iter().any(|p| c.to_ascii_lowercase().contains(p)))
+        .map(|(pid, c)| format!("{pid} {c}\n"))
+        .collect();
+    let _ = fs::write(into.join("processes.txt"), listed);
+    if sldworks_running() {
+        screens.pid = None;
+        screens.all_windows(&into);
+        if let Some(pid) = screens.pid() {
+            // Where each thread stands: three seconds of the macOS sampler.
+            let _ = Command::new("/usr/bin/sample").args([&pid.to_string(), "3", "-file"]).arg(into.join("sample.txt")).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    }
+    let logs = crate::home().join("Library/Logs/SOLIDWORKS-ARM64");
+    crate::diag::collect_files(&into, prefix, &logs, dir, since);
+    Some(name)
 }
 
 fn sldworks_running() -> bool {
@@ -844,6 +883,7 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
         return Err(format!("нет {}", wine.display()));
     }
     let started = Instant::now();
+    let wall_start = std::time::SystemTime::now();
     let deadline = started + Duration::from_secs_f64(options.max_hours.max(0.05) * 3600.0);
     let (dir, created) = match &options.resume {
         Some(dir) => {
@@ -1035,6 +1075,11 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
                 _ => None,
             })
             .unwrap_or((reason.into(), String::new()));
+        let number = read_events(&dir).iter().filter(|e| matches!(e, Event::Problem { kind, .. } if kind == "DIAGNOSTICS")).count() + 1;
+        if let Some(folder) = diagnose(&dir, number, &last.0, &mut screens, &config.prefix, wall_start) {
+            let note = Event::Problem { kind: "DIAGNOSTICS".into(), severity: "info".into(), subject: last.1.clone(), detail: format!("{}: журнал, стеки и снимки окон в {folder}/", last.0) };
+            append(&dir, &note);
+        }
         // Progress is any new command record (a retried command counts too); the command that
         // hung is recorded and never run again. Stop only after three restarts in a row with none.
         let records = read_events(&dir).iter().filter(|e| matches!(e, Event::Command(_))).count();

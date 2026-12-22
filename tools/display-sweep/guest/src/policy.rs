@@ -130,6 +130,8 @@ pub struct Options {
     pub late_ms: u64,
     /// The tester: provoke every window a command opens and record what does not come back.
     pub stress: bool,
+    /// Look behind every tab of the windows a command opens.
+    pub deep: bool,
 }
 
 /// The order file: "context<TAB>command<TAB>rank" per line.
@@ -173,7 +175,7 @@ mod tests {
     use super::*;
 
     fn options() -> Options {
-        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true, order: Default::default(), late_ms: 1500, stress: false }
+        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true, order: Default::default(), late_ms: 1500, stress: false, deep: false }
     }
 
     #[test]

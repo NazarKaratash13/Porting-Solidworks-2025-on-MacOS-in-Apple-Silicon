@@ -316,6 +316,36 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
+/// The visible standard tab controls under these roots: (control, tabs, selected).
+pub fn tab_controls(roots: &[u64]) -> Vec<(u64, usize, usize)> {
+    const TCM_GETITEMCOUNT: u32 = 0x1304;
+    const TCM_GETCURSEL: u32 = 0x130B;
+    let mut out: Vec<(u64, usize, usize)> = Vec::new();
+    for &r in roots {
+        let mut list = vec![hwnd(r)];
+        list.extend(descendants(hwnd(r)));
+        for h in list {
+            if class_of(h).eq_ignore_ascii_case("SysTabControl32") && unsafe { IsWindowVisible(h) }.as_bool() {
+                let count = send(h, TCM_GETITEMCOUNT);
+                let selected = send(h, TCM_GETCURSEL);
+                if (2..=40).contains(&count) && selected < count && !out.iter().any(|(t, ..)| *t == handle(h)) {
+                    out.push((handle(h), count, selected));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Turn to a tab the way the keyboard does, so the dialog hears of it (TCM_SETCURFOCUS).
+pub fn select_tab(control: u64, index: usize) {
+    const TCM_SETCURFOCUS: u32 = 0x1330;
+    let mut out = 0usize;
+    unsafe {
+        let _ = SendMessageTimeoutW(hwnd(control), TCM_SETCURFOCUS, WPARAM(index), LPARAM(0), SMTO_ABORTIFHUNG, 3000, Some(&mut out));
+    }
+}
+
 /// Describe one group: the window (or new subtree) and the controls inside it.
 /// The text as a control shows it: "&&" is "&", a single "&" marks the access key.
 pub fn shown_text(text: &str) -> String {

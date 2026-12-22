@@ -23,6 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
 use crate::com::{self, Arg, Disp};
 use crate::win;
 
+#[path = "functions.rs"]
+mod functions;
+
 pub use crate::policy::{allowed, fits, Options};
 
 /// Ctrl+C in reference mode: finish the current command, restore the settings, pack what is there.
@@ -391,6 +394,11 @@ fn end_sketch(model: &Disp) -> com::Result<()> {
 }
 
 fn extrude(model: &Disp) -> com::Result<()> {
+    extrude_by(model, 0.01)
+}
+
+/// A blind boss of `depth` metres from the last sketch.
+fn extrude_by(model: &Disp, depth: f64) -> com::Result<()> {
     model.object("FeatureByPositionReverse", &[Arg::I(0)])?.call("Select2", &[Arg::B(false), Arg::I(0)])?;
     let features = model.object("FeatureManager", &[])?;
     // The call a recorded macro makes for a 10 mm blind boss.
@@ -398,7 +406,7 @@ fn extrude(model: &Disp) -> com::Result<()> {
     let result = features.call(
         "FeatureExtrusion2",
         &[
-            Arg::B(true), Arg::B(false), Arg::B(false), Arg::I(0), Arg::I(0), Arg::F(0.01), Arg::F(0.01),
+            Arg::B(true), Arg::B(false), Arg::B(false), Arg::I(0), Arg::I(0), Arg::F(depth), Arg::F(depth),
             Arg::B(false), Arg::B(false), Arg::B(false), Arg::B(false), angle, Arg::F(0.0174533),
             Arg::B(false), Arg::B(false), Arg::B(false), Arg::B(false), Arg::B(true), Arg::B(true), Arg::B(true),
             Arg::I(0), Arg::F(0.0), Arg::B(false),
@@ -542,6 +550,9 @@ impl Sweep {
                 record.capture = self.host.capture(*top, record.frame, &record.title);
             }
             windows.push(record);
+        }
+        if self.options.deep {
+            self.walk_tabs(&groups, view, &mut windows);
         }
         if self.options.stress {
             self.stress_windows(&groups, frame, view, &mut windows);
@@ -774,6 +785,31 @@ impl Sweep {
             ),
         );
         self.late_ms = (self.late_ms + 500).min(3000);
+    }
+
+    /// Every other tab of the windows just opened, described and pictured like a window of its
+    /// own; the tab that was selected is selected again, and the window is still closed by Cancel.
+    fn walk_tabs(&mut self, groups: &[(u64, Vec<u64>)], view: Option<Rect>, windows: &mut Vec<WindowRecord>) {
+        for (top, roots) in groups {
+            for (control, count, selected) in win::tab_controls(roots) {
+                for index in (0..count).filter(|i| *i != selected) {
+                    if !win::alive(control) {
+                        break;
+                    }
+                    win::select_tab(control, index);
+                    std::thread::sleep(Duration::from_millis(600));
+                    let mut record = win::describe(*top, roots, view);
+                    if self.private(&mut record) {
+                        record.capture = self.host.capture(*top, record.frame, &record.title);
+                    }
+                    record.title = format!("{} [вкладка {}]", record.title, index + 1);
+                    windows.push(record);
+                }
+                if win::alive(control) {
+                    win::select_tab(control, selected);
+                }
+            }
+        }
     }
 
     /// The tester on the windows just opened (they are still open).
@@ -1201,15 +1237,19 @@ pub fn run(options: Options) -> i32 {
             if options.limit == 0 { n } else { options.limit.min(n) }
         })
         .sum();
+    let tests: Vec<String> = if options.contexts.iter().any(|c| c == "functions") { functions::wanted(&options) } else { Vec::new() };
+    let planned = planned + tests.len();
     let done_before: usize = options
         .contexts
         .iter()
         .map(|c| {
             let list: Vec<&(String, i32)> = commands.iter().filter(|(name, _)| allowed(name, &options) && fits(name, c)).collect();
             let limit = if options.limit == 0 { list.len() } else { options.limit };
-            list.into_iter().take(limit).filter(|(name, _)| options.skip.contains(&(c.clone(), name.clone()))).count()
+            let commands = if c == "functions" { 0 } else { limit };
+            list.into_iter().take(commands).filter(|(name, _)| options.skip.contains(&(c.clone(), name.clone()))).count()
         })
-        .sum();
+        .sum::<usize>()
+        + tests.iter().filter(|name| options.skip.contains(&("functions".to_string(), (*name).clone()))).count();
     emit(&Event::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
         pid,
@@ -1333,6 +1373,9 @@ pub fn run(options: Options) -> i32 {
                 go = matches!(sweep.walk(context, frame, None), Next::Go);
             }
         }
+    }
+    if go && !sweep.options.use_open_document && contexts.iter().any(|c| c == "functions") {
+        go = matches!(sweep.functions(frame), Next::Go);
     }
     if !sweep.fatal && !sweep.process.as_ref().is_some_and(|p| p.exited()) {
         for title in others.iter().rev() {

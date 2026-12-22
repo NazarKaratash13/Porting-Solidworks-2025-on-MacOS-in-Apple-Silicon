@@ -29,6 +29,8 @@ pub enum Arg<'a> {
     S(&'a str),
     /// VBA's Nothing: an empty object argument (a callout, a selection data).
     Nothing,
+    /// VBA's Empty: a variant argument left unset (the unused arrays of FeatureFillet3).
+    Empty,
 }
 
 fn to_variant(arg: &Arg) -> VARIANT {
@@ -52,6 +54,7 @@ fn to_variant(arg: &Arg) -> VARIANT {
                 inner.vt = VT_BSTR;
                 inner.Anonymous.bstrVal = ManuallyDrop::new(BSTR::from(*s));
             }
+            Arg::Empty => {}
             Arg::Nothing => {
                 inner.vt = VT_DISPATCH;
                 inner.Anonymous.pdispVal = ManuallyDrop::new(None);
@@ -124,6 +127,35 @@ impl Value {
             (Ok(low), Ok(high)) if high >= low => (high - low + 1) as usize,
             _ => 0,
         }
+    }
+
+    /// The objects of a returned array (the bodies of a part).
+    pub fn disp_array(&self) -> Vec<Disp> {
+        let vt = self.vt();
+        let mut out = Vec::new();
+        if vt.0 & VT_ARRAY.0 == 0 {
+            return out;
+        }
+        let element = VARENUM(vt.0 & !VT_ARRAY.0);
+        let array = unsafe { self.0.Anonymous.Anonymous.Anonymous.parray };
+        if array.is_null() {
+            return out;
+        }
+        let (Ok(low), Ok(high)) = (unsafe { (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1)) }) else { return out };
+        for i in low..=high.min(low + 4096) {
+            if element == VT_DISPATCH {
+                let mut item: Option<IDispatch> = None;
+                if unsafe { SafeArrayGetElement(array, &i, &mut item as *mut _ as *mut _) }.is_ok() {
+                    out.extend(item.map(Disp));
+                }
+            } else if element == VT_VARIANT {
+                let mut item = VARIANT::default();
+                if unsafe { SafeArrayGetElement(array, &i, &mut item as *mut VARIANT as *mut _) }.is_ok() {
+                    out.extend(Value(item).dispatch());
+                }
+            }
+        }
+        out
     }
 
     pub fn f64_array(&self) -> Option<Vec<f64>> {

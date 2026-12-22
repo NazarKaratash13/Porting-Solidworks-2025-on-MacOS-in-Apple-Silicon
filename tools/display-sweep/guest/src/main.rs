@@ -10,7 +10,8 @@
 //!                [--tlb PATH] [--host] [--use-open-document]
 //!                [--skip FILE] [--wait-com SECONDS] [--seq-start N]   (continuing a run)
 //!                [--command-seconds S] [--drop-context NAME]
-//!                [--order FILE] [--late-ms MS]
+//!                [--order FILE] [--late-ms MS] [--stress] [--deep]
+//!                contexts also: assembly, drawing, functions (model tests with expected numbers)
 //!   sw-sweep.exe --reference [--limit N] [--contexts …]   on an ordinary Windows computer: a
 //!                reference run, pictures by PrintWindow, one folder and one zip beside the exe
 //!   sw-sweep.exe --inspect-pid PID [--host]     windows of one process, no COM
@@ -101,6 +102,7 @@ fn main() {
         order: Default::default(),
         late_ms: 1500,
         stress: false,
+        deep: false,
     };
     let mut reference = false;
     let mut dropped: Vec<String> = Vec::new();
@@ -144,7 +146,11 @@ fn main() {
             "--drop-context" => dropped.push(args.next().unwrap_or_default()),
             "--reference" => reference = true,
             "--no-select" => options.select = false,
-            "--stress" => options.stress = true,
+            "--stress" => {
+                options.stress = true;
+                options.deep = true;
+            }
+            "--deep" => options.deep = true,
             "--selftest-stress" => std::process::exit(selftest_stress::run()),
             "--seq-start" => options.seq_start = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),

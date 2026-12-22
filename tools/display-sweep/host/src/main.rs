@@ -6,6 +6,8 @@
 //!                       [--hang-seconds S] [--launcher-app APP] [--restart-command SH] [--no-restart]
 //!                       [--resume RUN_DIR] [--no-shots] [--shots-max-mb MB] [--retry-no-ui] [--max-gb GB] [--budget-hours H] [--all-commands]
 //!                       [-- GUEST ARGS...]
+//!   display-sweep night --full   everything at once: all contexts with the tester, every tab and
+//!                       the function tests (12 hours unless --max-hours says otherwise)
 //!   display-sweep analyze --run DIR [--baseline report.json]
 //!   display-sweep reference --zip sw-reference-….zip --run DIR   compare with a Windows reference
 //!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
@@ -17,6 +19,7 @@ mod analyze;
 #[cfg(test)]
 mod audit_tests;
 mod checks;
+mod diag;
 mod knowledge;
 mod night;
 mod reference;
@@ -127,7 +130,11 @@ fn night(mut args: Args) -> Result<i32, String> {
     if open_document {
         guest_args.push("--use-open-document".into());
     }
-    let stress = args.flag("--stress");
+    let full = args.flag("--full");
+    if full {
+        guest_args.extend(["--contexts", "none,part,sketch,assembly,drawing,functions"].map(OsString::from));
+    }
+    let stress = args.flag("--stress") || full;
     if stress {
         guest_args.push("--stress".into());
     }
@@ -144,7 +151,7 @@ fn night(mut args: Args) -> Result<i32, String> {
         wine_source: args.path("--wine-src"),
         register,
         baseline: args.path("--baseline"),
-        max_hours: budget.or(args.number("--max-hours")).unwrap_or(if quick { 0.25 } else { 6.0 }),
+        max_hours: budget.or(args.number("--max-hours")).unwrap_or(if quick { 0.25 } else if full { 12.0 } else { 6.0 }),
         budget_hours: budget,
         all_commands: args.flag("--all-commands"),
         guest_args_given: explicit || quick || open_document || stress,
