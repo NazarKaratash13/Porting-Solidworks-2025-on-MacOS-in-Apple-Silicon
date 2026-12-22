@@ -570,6 +570,13 @@ class ProductTests(unittest.TestCase):
         self.assertEqual(product.guest, r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe")
         self.assertEqual(product.file_key, r"HKEY_CURRENT_USER\Software\SolidWorks\SOLIDWORKS 2019")
 
+    def test_x86_memory_order_is_the_runtimes_unless_set(self):
+        self.assertEqual(launch.memory_order({}), {})
+        self.assertEqual(launch.memory_order({"x86_memory_order": True}), {"FEX_TSOENABLED": "1"})
+        self.assertEqual(launch.memory_order({"x86_memory_order": False}), {"FEX_TSOENABLED": "0"})
+        with self.assertRaises(RuntimeError):
+            launch.memory_order({"x86_memory_order": "yes"})
+
     def test_refuses_what_is_not_solidworks(self):
         for cfg in ({"year": 2018}, {"year": "2025"}, {"year": True}, {"program": "drive_c/../../bin/SLDWORKS.exe"},
                     {"program": "drive_c/windows/notepad.exe"}, {"program": "/Applications/SLDWORKS.exe"}):

@@ -175,6 +175,20 @@ class Registry:
         return entry[1] if entry else None
 
 
+def memory_order(cfg):
+    """Variables for "x86_memory_order" in the config: true or false sets it, no key leaves the runtime's default.
+
+    x86 lets other threads see a thread's writes in order, ARM does not. MetalSharp's FEX leaves that order
+    out by default since 9.0, for the speed of games; true restores it, slower, to see whether rare crashes
+    of SOLIDWORKS come from there."""
+    value = cfg.get("x86_memory_order")
+    if value is None:
+        return {}
+    if not isinstance(value, bool):
+        raise RuntimeError('"x86_memory_order" in the config is true or false')
+    return {"FEX_TSOENABLED": str(int(value))}
+
+
 @contextmanager
 def graphics_profile(reg, drive, optional=False):
     """Workarounds=0 for the WineMetalGL adapter SOLIDWORKS recorded in this prefix.
@@ -846,6 +860,7 @@ def main():
     env = {k:v for k,v in os.environ.items() if not k.startswith(
            ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_", "CADNATIVEUI_"))}
     env.update(FLAGS)
+    env.update(memory_order(cfg))
     if args.gl_stats:
         env.update(WINEMETALGL_STATS="1", WINEMETALGL_LOG="perf:2")
     if args.gl_log:

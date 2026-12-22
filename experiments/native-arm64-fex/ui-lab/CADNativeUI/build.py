@@ -95,6 +95,10 @@ def compile_driver(source, tools, stock, output, provenance=False):
         lock_patch = patch.with_name("winemac-flush-lock-order.patch")
         sp.run(["git", "apply", "--check", lock_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", lock_patch], cwd=source, check=True)
+        # Command+click is Ctrl+click where Command is Ctrl, not a switch of the cursor confinement.
+        click_patch = patch.with_name("winemac-command-click.patch")
+        sp.run(["git", "apply", "--check", click_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", click_patch], cwd=source, check=True)
     if provenance:
         trace_patch = patch.with_name("surface-provenance.patch")
         sp.run(["git", "apply", "--check", trace_patch], cwd=source, check=True)
