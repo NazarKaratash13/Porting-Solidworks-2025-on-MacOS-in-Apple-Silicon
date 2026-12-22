@@ -635,3 +635,21 @@ fn the_picture_of_a_view_is_on_its_sheet_or_counted() {
         );
     }
 }
+
+#[test]
+fn letters_of_a_replaced_font_keep_their_own_steps() {
+    let d = from_bytes(&drawing(), 1).unwrap();
+    let pdf = sw_drawing::pdf::write(&d, "", &mut sw_drawing::fonts::Fonts::new());
+    let start = pdf.windows(7).position(|w| w == b"stream\n").unwrap() + 7;
+    let page = match miniz_oxide::inflate::decompress_to_vec_zlib(&pdf[start..]) {
+        Ok(page) => String::from_utf8(page).unwrap(),
+        Err(e) => panic!("{e:?}"),
+    };
+    let Some(text) = page.lines().find(|l| l.ends_with("TJ")) else {
+        eprintln!("SKIP: no fonts on this computer");
+        return;
+    };
+    // Five letters and no shifts between them, though the file has a step for each letter of its own font.
+    assert_eq!(text.matches('<').count(), 5, "{text}");
+    assert!(!text.trim_end_matches(" TJ").contains(' '), "{text}");
+}

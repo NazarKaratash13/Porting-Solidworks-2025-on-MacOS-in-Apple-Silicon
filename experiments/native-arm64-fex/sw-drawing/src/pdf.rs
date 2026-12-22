@@ -293,6 +293,15 @@ fn text(t: &Text, fonts: &mut Fonts, state: &mut State, out: &mut String) {
     if !(size > 0.0 && size.is_finite() && stretch.is_finite()) {
         return;
     }
+    if !exact {
+        // The steps of the drawing's own font do not fit the letters of another one: they would run into each
+        // other. The stretched letters keep their own steps, and the text as a whole keeps its stored width.
+        for (glyph, advance) in glyphs.iter().zip(&mut advances) {
+            if let Some(glyph) = glyph {
+                *advance = glyph.advance * size * stretch;
+            }
+        }
+    }
     if state.fill != Some(t.color) {
         out.push_str(&color(t.color, "rg"));
         state.fill = Some(t.color);
