@@ -14,7 +14,7 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::UI::Controls::{LVM_GETITEMCOUNT, TB_BUTTONCOUNT, TVM_GETCOUNT};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetParent, GetWindowLongW, GetWindowRect,
+    EnumChildWindows, EnumWindows, GetAncestor, GetWindow, GW_CHILD, GW_HWNDNEXT, GetClassNameW, GetClientRect, GetParent, GetWindowLongW, GetWindowRect,
     GetDlgCtrlID, GetGUIThreadInfo, GetLayeredWindowAttributes, GetMenu, GUITHREADINFO, GetMenuItemCount, GetWindowThreadProcessId, IsWindow, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, IsWindowVisible, PostMessageW, SendMessageTimeoutW, CB_GETCOUNT, GA_ROOT,
     GWL_STYLE, LB_GETCOUNT, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_CANCELMODE, WM_GETFONT, WM_NULL, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_CLOSE, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
 };
@@ -490,7 +490,33 @@ fn outside_parent(h: HWND, rect: Rect) -> i32 {
     [p[0] - rect[0], rect[2] - p[2], p[1] - rect[1], rect[3] - p[3]].into_iter().max().unwrap_or(0).max(0)
 }
 
-/// Rectangles of the visible windows of `top` that are neither the view, nor inside it, nor hold it.
+/// `h` and its parents up to the top level, `h` first.
+fn chain(h: u64) -> Vec<u64> {
+    let mut out = vec![h];
+    let mut up = parent(h);
+    while up != 0 && !out.contains(&up) && out.len() < 64 {
+        out.push(up);
+        up = parent(up);
+    }
+    out
+}
+
+/// The children of `p` in z-order, topmost first.
+fn children_in_z_order(p: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut next = unsafe { GetWindow(hwnd(p), GW_CHILD) }.ok();
+    while let Some(h) = next {
+        if out.len() >= 4096 || out.contains(&handle(h)) {
+            break;
+        }
+        out.push(handle(h));
+        next = unsafe { GetWindow(h, GW_HWNDNEXT) }.ok();
+    }
+    out
+}
+
+/// Rectangles of the visible windows of `top` that are neither the view, nor inside it, nor hold
+/// it, and lie above it in z-order. A window behind the view is meant to be hidden by it.
 pub fn panels_beside(top: u64, view: u64) -> Vec<Rect> {
     let mut family = BTreeSet::from([view]);
     family.extend(descendants(hwnd(view)).into_iter().map(handle));
@@ -498,9 +524,11 @@ pub fn panels_beside(top: u64, view: u64) -> Vec<Rect> {
     while up != 0 && family.insert(up) {
         up = parent(up);
     }
+    let view_chain = chain(view);
     descendants(hwnd(top))
         .into_iter()
         .filter(|h| !family.contains(&handle(*h)) && unsafe { IsWindowVisible(*h) }.as_bool())
+        .filter(|h| sweep_core::protocol::on_top(&view_chain, &chain(handle(*h)), &children_in_z_order))
         .map(rect_of)
         .collect()
 }
