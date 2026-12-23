@@ -96,11 +96,56 @@ def lock(path, patience=45, pause=0.5):
         yield
 
 
+def set_aside(path):
+    """Keep a file nobody can vouch for under a new name instead of overwriting it."""
+    kept = path.with_name(f".swv3-fex-unknown-{path.name}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
+    path.rename(kept)
+    return kept
+
+
+def recover_staged_dll(source, target):
+    """Undo a substitution that a killed or crashed session left, before staging it again.
+
+    staged_dll keeps the replaced module as .swv3-fex-original-NAME (a hard link made before the
+    swap) or, for a module that was not there, a .swv3-fex-added-NAME marker. The original always
+    goes back. A target that is not the candidate is set aside under a new name rather than lost."""
+    original = target.with_name(f".swv3-fex-original-{target.name}")
+    added = target.with_name(f".swv3-fex-added-{target.name}")
+    for stage in target.parent.glob(".swv3-stage-*"):
+        if stage.is_file() and not stage.is_symlink():
+            stage.unlink()  # a (part of a) candidate copy that was never swapped in; the swap moves it away
+    notes = []
+    if original.is_symlink() or (original.exists() and not original.is_file()) or (added.exists() and original.exists()):
+        raise RuntimeError(f"Interrupted module substitution with unexpected files: restore {target.name} by hand")
+    if original.is_file():
+        if target.is_file() and not target.is_symlink() and os.path.samefile(original, target):
+            original.unlink()  # killed between the link and the swap: the target is still the original
+        else:
+            if target.is_symlink() or target.exists():
+                if not target.is_file() or target.is_symlink() or digest(target) != digest(source):
+                    notes.append(f"kept {set_aside(target).name}")
+            original.replace(target)
+        notes.insert(0, f"restored the original {target.name}")
+    elif added.exists():
+        if target.is_file() and not target.is_symlink():
+            if digest(target) == digest(source):
+                target.unlink()
+            else:
+                notes.append(f"kept {set_aside(target).name}")
+        added.unlink()
+        notes.insert(0, f"removed the added {target.name}")
+    if notes:
+        print(f"Recovered an interrupted module substitution ({'; '.join(notes)})", flush=True)
+    return notes
+
+
 @contextmanager
 def staged_dll(source, target, original_known=None):
     if target.resolve() != target or not source.is_file() or source.resolve() != source:
         raise RuntimeError(f"Invalid candidate or target for {target.name}")
+    recover_staged_dll(source, target)
     original = target.with_name(f".swv3-fex-original-{target.name}")
+    added = target.with_name(f".swv3-fex-added-{target.name}")
     if original.exists() or original.is_symlink() or target.with_name(f".memory-p0-original-{target.name}").exists():
         raise RuntimeError("Interrupted module substitution: restore the original first")
     existed = target.is_file()
@@ -118,6 +163,8 @@ def staged_dll(source, target, original_known=None):
         shutil.copyfile(source, temp)
         if existed:
             original.hardlink_to(target)
+        else:
+            added.touch()  # so a crash before the clean exit can still remove the module
         temp.replace(target)
         try:
             yield
@@ -126,6 +173,7 @@ def staged_dll(source, target, original_known=None):
                 original.replace(target)
             else:
                 target.unlink()
+                added.unlink(missing_ok=True)
     finally:
         temp.unlink(missing_ok=True)
 
