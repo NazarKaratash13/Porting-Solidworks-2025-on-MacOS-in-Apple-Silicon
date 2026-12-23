@@ -10,6 +10,7 @@
 
 pub mod activity;
 pub mod api;
+pub mod autorecover;
 pub mod catalog;
 pub mod dates;
 pub mod drawings;
