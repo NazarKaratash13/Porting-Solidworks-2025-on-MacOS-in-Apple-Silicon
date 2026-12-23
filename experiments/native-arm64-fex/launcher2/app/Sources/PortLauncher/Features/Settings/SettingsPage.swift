@@ -192,12 +192,13 @@ struct ProgramColumn: View {
 
 // MARK: Quick launch
 
+/// Shown only with an engine that can prepare programs.
 struct QuickLaunchRow: View {
     @Environment(AppModel.self) private var model
     @Environment(Localizer.self) private var t
 
     var body: some View {
-        if let program = model.focusProduct.flatMap({ model.defaultProgram(of: $0.id) }) {
+        if model.engine.capabilities.prepares, let program = model.focusProduct.flatMap({ model.defaultProgram(of: $0.id) }) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: Space.xs + 2) {
                     Text(t("settings.quick_launch")).font(Typography.sectionTitle).foregroundStyle(Palette.ink)
@@ -206,7 +207,7 @@ struct QuickLaunchRow: View {
                 }
                 Spacer()
                 Button(t("settings.prepare")) {
-                    if model.engine.capabilities.prepares { model.modal = .prepare(program) } else { model.unavailable("prepare") }
+                    model.modal = .prepare(program)
                 }
                 .buttonStyle(.secondary)
             }
@@ -347,7 +348,9 @@ struct PortFilesSection: View {
                     }
                     Spacer()
                     sizeView(item.path, f)
-                    Button(t("action.move")) { model.unavailable("move_files") }.buttonStyle(.port(.secondary, .small))
+                    if model.engine.capabilities.movesFiles {
+                        Button(t("action.move")) { model.unavailable("move_files") }.buttonStyle(.port(.secondary, .small))
+                    }
                     IconButton(systemImage: "magnifyingglass", help: t("action.reveal"), size: 28) { SystemServices.reveal([item.path]) }
                 }
                 .frame(minHeight: Metrics.settingsRowHeight + 8)
@@ -357,7 +360,9 @@ struct PortFilesSection: View {
             HStack {
                 Text(t("files.port.note")).font(Typography.small).foregroundStyle(Palette.sub)
                 Spacer()
-                Button(t("files.port.move_all")) { model.unavailable("move_files") }.buttonStyle(.port(.secondary, .small))
+                if model.engine.capabilities.movesFiles {
+                    Button(t("files.port.move_all")) { model.unavailable("move_files") }.buttonStyle(.port(.secondary, .small))
+                }
             }
             .padding(.top, Space.m)
         }

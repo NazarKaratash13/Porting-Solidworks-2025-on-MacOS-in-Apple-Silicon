@@ -567,22 +567,24 @@ struct VerifyStep: View {
                     .padding(.top, Space.l)
                 StepPage(title: t("installer.done.title", ["product": product]),
                          message: t("installer.done.message", ["version": program.versionLabel])) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Hairline()
-                        HStack {
-                            VStack(alignment: .leading, spacing: Space.xs + 2) {
-                                Text(t("settings.quick_launch")).font(Typography.bodyStrong).foregroundStyle(Palette.ink)
-                                Text(t("installer.done.prepare_hint")).font(Typography.caption).foregroundStyle(Palette.sub)
-                                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .leading)
+                    if model.engine.capabilities.prepares {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Hairline()
+                            HStack {
+                                VStack(alignment: .leading, spacing: Space.xs + 2) {
+                                    Text(t("settings.quick_launch")).font(Typography.bodyStrong).foregroundStyle(Palette.ink)
+                                    Text(t("installer.done.prepare_hint")).font(Typography.caption).foregroundStyle(Palette.sub)
+                                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260, alignment: .leading)
+                                }
+                                Spacer()
+                                if installer.prepared {
+                                    StatusLabel(text: t("prepare.done"), tone: .success)
+                                } else {
+                                    Button(t("settings.prepare")) { prepare(program) }.buttonStyle(.secondary)
+                                }
                             }
-                            Spacer()
-                            if installer.prepared {
-                                StatusLabel(text: t("prepare.done"), tone: .success)
-                            } else {
-                                Button(t("settings.prepare")) { prepare(program) }.buttonStyle(.secondary)
-                            }
+                            .padding(.top, Space.xl)
                         }
-                        .padding(.top, Space.xl)
                     }
                 }
             }
