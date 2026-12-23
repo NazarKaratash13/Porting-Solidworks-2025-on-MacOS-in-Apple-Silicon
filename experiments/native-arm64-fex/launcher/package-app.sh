@@ -47,7 +47,16 @@ for attempt in 1 2 3; do
     [[ "$attempt" -lt 3 ]] || exit 1
     sleep 10
 done
-hdiutil verify -quiet "$stage/$stem.dmg"
+# Verifying has also failed there with no message, on a commit whose other run passed (run 51305837674). The image
+# itself is not made again: a damaged one fails all three times.
+for attempt in 1 2 3; do
+    if hdiutil verify -quiet "$stage/$stem.dmg" 2> "$stage/hdiutil.err"; then
+        break
+    fi
+    printf 'hdiutil verify failed (attempt %s): %s\n' "$attempt" "$(cat "$stage/hdiutil.err")" >&2
+    [[ "$attempt" -lt 3 ]] || exit 1
+    sleep 10
+done
 if [[ -n "$profile" ]]; then
     xcrun notarytool submit "$stage/$stem.dmg" --keychain-profile "$profile" --wait
     xcrun stapler staple "$stage/$stem.dmg"
