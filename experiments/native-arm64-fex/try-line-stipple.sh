@@ -144,9 +144,10 @@ config["prefix"] = sys.argv[4] or config["prefix"]
 target.write_text(json.dumps(config, indent=2))
 EOF
 
+# -B: the app's own Python would write __pycache__ into the app, which breaks its code signature.
 python=""
 for candidate in "$engine/../python/bin/python3.11" /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
-    if [ -x "$candidate" ] && "$candidate" -I -c 'import sys,platform; sys.exit(not (sys.version_info >= (3, 11) and platform.machine() == "arm64"))'; then
+    if [ -x "$candidate" ] && "$candidate" -I -B -c 'import sys,platform; sys.exit(not (sys.version_info >= (3, 11) and platform.machine() == "arm64"))'; then
         python=$candidate
         break
     fi
@@ -154,7 +155,7 @@ done
 [ -n "$python" ] || { echo "No arm64 Python 3.11 or later." >&2; exit 1; }
 [ "$#" -gt 0 ] || set -- --graphics balanced
 if [ "$prepare" = 1 ]; then
-    "$python" -I - "$work" "$engine" "$python" "$session" "$@" > "$work/start.command" <<'EOF'
+    "$python" -I -B - "$work" "$engine" "$python" "$session" "$@" > "$work/start.command" <<'EOF'
 import shlex, sys
 work, engine, python, session, *options = sys.argv[1:]
 print(f"""#!/bin/sh
