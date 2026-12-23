@@ -27,6 +27,7 @@ use crate::win;
 mod functions;
 
 pub use crate::policy::{allowed, fits, Options};
+use crate::policy::{changed, rewritten};
 
 /// Ctrl+C in reference mode: finish the current command, restore the settings, pack what is there.
 pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -324,15 +325,10 @@ fn backup_settings(dir: &str, tag: &str) -> Option<String> {
     ok.then_some(path)
 }
 
-fn changed(before: &BTreeMap<(String, String), Value>, after: &BTreeMap<(String, String), Value>) -> Vec<(String, String)> {
-    let keys: BTreeSet<&(String, String)> = before.keys().chain(after.keys()).collect();
-    keys.into_iter().filter(|k| before.get(*k) != after.get(*k)).cloned().collect()
-}
-
 /// Put back the values the run changed: old values rewritten, new ones deleted. Returns the
 /// ones that could not be restored. SOLIDWORKS keeps some settings in memory and writes them
 /// when it quits, so a later write by SOLIDWORKS itself cannot be undone from here.
-fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)]) -> Vec<String> {
+fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)], quit: bool) -> Vec<String> {
     let mut failed = Vec::new();
     for (path, name) in keys {
         let full = if path.is_empty() { SETTINGS_ROOT.to_string() } else { format!("{SETTINGS_ROOT}\\{path}") };
@@ -341,6 +337,11 @@ fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)]
             RegOpenKeyExW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(full.as_str()), None, KEY_WRITE, &mut key)
         };
         if opened.0 != 0 {
+            // The key is not there: nothing to delete. And after SOLIDWORKS has quit, keys it
+            // had made for the session alone are gone with it.
+            if quit || !before.contains_key(&(path.clone(), name.clone())) {
+                continue;
+            }
             failed.push(format!("{path}\\{name}"));
             continue;
         }
@@ -349,7 +350,8 @@ fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)]
             Some((kind, data)) => unsafe { RegSetValueExW(key, &value_name, None, REG_VALUE_TYPE(*kind), Some(data)) },
             None => unsafe { RegDeleteValueW(key, &value_name) },
         };
-        if status.0 != 0 {
+        // 2 = ERROR_FILE_NOT_FOUND: the value to delete is gone already.
+        if status.0 != 0 && !(status.0 == 2 && !before.contains_key(&(path.clone(), name.clone()))) {
             failed.push(format!("{path}\\{name}"));
         }
         unsafe {
@@ -1601,8 +1603,13 @@ pub fn run(options: Options) -> i32 {
             }
         }
     }
-    // SOLIDWORKS writes some settings only when it quits: on the user's own installation a walk
-    // that reached its end closes it the ordinary way first, so those are put back too.
+    // What the walk changed goes back while SOLIDWORKS still runs, compared with the snapshot
+    // taken while it ran.
+    let walk_changed = changed(&sweep.registry_before, &settings());
+    let mut failed = restore(&sweep.registry_before, &walk_changed, false);
+    // It writes some settings again when it quits: on the user's own installation a walk that
+    // reached its end closes it the ordinary way and puts those values back once more. Nothing
+    // else it writes on the way out is touched.
     if go && !sweep.fatal && sweep.options.careful && !crate::control::cut() && sweep.foreign_documents() == Some(0) && !sweep.process.as_ref().is_some_and(|p| p.exited()) {
         let _ = app.call("ExitApp", &[]);
         let until = Instant::now() + Duration::from_secs(150);
@@ -1612,32 +1619,29 @@ pub fn run(options: Options) -> i32 {
         }
         if sweep.process.as_ref().is_some_and(|p| p.exited()) {
             problem("CLOSED", "info", "SOLIDWORKS", "после обхода SOLIDWORKS закрыт обычным выходом");
+            // The process is gone; the last writes of the registry may follow a moment later.
+            std::thread::sleep(Duration::from_secs(3));
+            let again = rewritten(&walk_changed, &sweep.registry_before, &settings());
+            failed = restore(&sweep.registry_before, &again, true);
         } else {
             problem("EXIT_HUNG", "high", "выход из SOLIDWORKS", "SOLIDWORKS не закрылся за 150 с после команды выхода");
         }
     }
-    let changed = changed(&sweep.registry_before, &settings());
-    if !changed.is_empty() {
-        let failed = restore(&sweep.registry_before, &changed);
-        let shown: Vec<String> = changed.iter().take(8).map(|(p, n)| format!("{p}\\{n}")).collect();
+    if !walk_changed.is_empty() {
+        let shown: Vec<String> = walk_changed.iter().take(8).map(|(p, n)| format!("{p}\\{n}")).collect();
         if failed.is_empty() {
             problem(
                 "SETTINGS_RESTORED",
                 "info",
                 "реестр SOLIDWORKS",
-                format!(
-                    "обход изменил значений: {}; возвращены те, что видны до выхода SOLIDWORKS (при выходе он может записать часть настроек заново; копия до обхода: {}): {}",
-                    changed.len(),
-                    backup.as_deref().unwrap_or("не сделана"),
-                    shown.join("; ")
-                ),
+                format!("обход изменил значений: {}; возвращены (копия до обхода: {}): {}", walk_changed.len(), backup.as_deref().unwrap_or("не сделана"), shown.join("; ")),
             );
         } else {
             problem(
                 "SETTINGS_CHANGED",
                 "medium",
                 "реестр SOLIDWORKS",
-                format!("обход изменил значений: {}; не удалось вернуть {}: {}", changed.len(), failed.len(), failed.iter().take(8).cloned().collect::<Vec<_>>().join("; ")),
+                format!("обход изменил значений: {}; не удалось вернуть {}: {}", walk_changed.len(), failed.len(), failed.iter().take(8).cloned().collect::<Vec<_>>().join("; ")),
             );
         }
     }

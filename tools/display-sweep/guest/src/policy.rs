@@ -152,6 +152,28 @@ pub struct Options {
     pub deep: bool,
 }
 
+/// Registry values under HKCU\Software\SolidWorks: (subkey, name) to (type, bytes).
+pub type Settings = std::collections::BTreeMap<(String, String), (u32, Vec<u8>)>;
+
+/// What SOLIDWORKS writes down about its own sessions. Not settings: put back, "SW Event Log"
+/// would tell the next start that the last one did not finish (seen on the Mac on 23.12).
+fn session_record(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.contains("sw event log") || path.contains("addin performance")
+}
+
+/// The values that differ between two snapshots, session records left out.
+pub fn changed(before: &Settings, after: &Settings) -> Vec<(String, String)> {
+    let keys: std::collections::BTreeSet<&(String, String)> = before.keys().chain(after.keys()).collect();
+    keys.into_iter().filter(|k| !session_record(&k.0) && before.get(*k) != after.get(*k)).cloned().collect()
+}
+
+/// Of the values the walk changed and put back, those that SOLIDWORKS wrote again on its way out.
+/// Everything else it writes while quitting is its own and stays.
+pub fn rewritten(walk: &[(String, String)], before: &Settings, now: &Settings) -> Vec<(String, String)> {
+    walk.iter().filter(|k| before.get(*k) != now.get(*k)).cloned().collect()
+}
+
 /// The order file: "context<TAB>command<TAB>rank" per line.
 pub fn parse_order(text: &str) -> std::collections::BTreeMap<(String, String), u8> {
     text.lines()
@@ -232,6 +254,21 @@ mod tests {
         for name in ["swCommands_Fillet", "swCommands_Mass_Properties", "swCommands_Measure", "swCommands_InsertSurfaceFillet"] {
             assert!(allowed(name, &o), "{name}");
         }
+    }
+
+    #[test]
+    fn what_solidworks_writes_on_exit_stays_and_what_the_walk_changed_goes_back() {
+        let values = |list: &[(&str, &str, u8)]| -> Settings { list.iter().map(|(p, n, v)| ((p.to_string(), n.to_string()), (4, vec![*v]))).collect() };
+        // Snapshots: while running before the walk, after the walk, after SOLIDWORKS quit.
+        let before = values(&[("2025\\View", "Grid", 0), ("2025\\SW Event Log", "Finished Last Time", 0), ("2025\\General", "Sessions", 7)]);
+        let after = values(&[("2025\\View", "Grid", 1), ("2025\\SW Event Log", "Finished Last Time", 0), ("2025\\General", "Sessions", 7)]);
+        let walk = changed(&before, &after);
+        assert_eq!(walk, [("2025\\View".to_string(), "Grid".to_string())]);
+        let quit = values(&[("2025\\View", "Grid", 1), ("2025\\SW Event Log", "Finished Last Time", 1), ("2025\\General", "Sessions", 8)]);
+        // Only the walk's own change is put back again; the exit's 0 → 1 and the counter stay.
+        assert_eq!(rewritten(&walk, &before, &quit), walk);
+        assert!(rewritten(&walk, &before, &before).is_empty());
+        assert!(!changed(&before, &quit).iter().any(|k| k.0.ends_with("SW Event Log")));
     }
 
     #[test]
