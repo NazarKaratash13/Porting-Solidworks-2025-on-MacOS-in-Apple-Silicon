@@ -62,7 +62,7 @@ class FakeModel(dt.Model):
 
 
 class FakeExcel:
-    opened, open_books, written = [], set(), []
+    opened, open_books, written, window, looks = [], set(), [], dt.View("saved"), 0
 
     @classmethod
     def open(cls, path):
@@ -73,6 +73,11 @@ class FakeExcel:
         return path in cls.open_books
 
     running = staticmethod(lambda: True)
+
+    @classmethod
+    def view(cls, path, sheet, area, patient=False):
+        cls.looks += 1
+        return cls.window
 
     @classmethod
     def write(cls, path, changes):
@@ -94,6 +99,7 @@ class ServiceTests(unittest.TestCase):
         self.settings = {}
         FakeModel.parts = {MODEL: self.part}
         FakeExcel.opened, FakeExcel.open_books, FakeExcel.written = [], set(), []
+        FakeExcel.window, FakeExcel.looks = dt.View("saved"), 0
         self.enterContext(patch.object(dt, "Model", FakeModel))
         self.enterContext(patch.object(dt, "embedded_workbook", lambda path: None))
         self.enterContext(patch("builtins.print"))
@@ -138,7 +144,7 @@ class ServiceTests(unittest.TestCase):
 
     def step(self):
         for link in self.service.links.values():
-            link.due = 0
+            link.due = link.look_due = 0
         self.service.step()
 
     def test_the_command_makes_a_workbook_next_to_the_model_and_opens_it(self):
@@ -213,6 +219,138 @@ class ServiceTests(unittest.TestCase):
         self.step()
         self.assertEqual([change.value for change in FakeExcel.written], [11.0])
         self.assertEqual(self.path.read_bytes(), before)
+
+    def type(self, *changes):
+        """Changes in the Excel window that are not saved: `edit` without the file. Cells as Excel gives them."""
+        table = self.table()
+        if FakeExcel.window.cells:
+            table.sheet.cells = dict(FakeExcel.window.cells)
+        numbers = {column.header: number for number, column in table.columns.items()}
+        for row, column, value in changes:
+            cell = table.rows.get(row, row), numbers.get(column, column)
+            table.sheet.cells[cell] = value
+            if value is None:
+                del table.sheet.cells[cell]
+        FakeExcel.open_books = {self.path}
+        FakeExcel.window = dt.View("unsaved", {cell: dt.as_text(value) for cell, value in table.sheet.cells.items()})
+
+    def steps(self):
+        self.step()  # sees the edit
+        self.step()  # sees that it stayed
+
+    def asked(self):
+        return [entry[1] for entry in self.application.log if entry[0] == "SendMsgToUser2"]
+
+    def test_an_edit_reaches_the_model_before_the_workbook_is_saved(self):
+        before = self.path.read_bytes()
+        self.type(("Small", "Width@Sketch1", 12.5), ("Large", "$STATE@Hole", "U"))
+        self.step()
+        self.assertEqual(self.part["Small", "Width@Sketch1"], 10.0)  # perhaps still being changed
+        self.step()
+        self.assertEqual((self.part["Small", "Width@Sketch1"], self.part["Large", "$STATE@Hole"]), (12.5, "U"))
+        self.step()
+        self.assertEqual((self.path.read_bytes(), FakeExcel.written, self.asked()), (before, [], []))
+        self.assertEqual(sum(entry[0] == "EditRebuild3" for entry in self.document.log), 1)
+
+    def test_saving_afterwards_changes_nothing_more(self):
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.steps()
+        self.edit(("Small", "Width@Sketch1", 12.5))
+        FakeExcel.window = dt.View("saved")
+        self.steps()
+        FakeExcel.open_books = set()
+        self.steps()
+        self.assertEqual((self.part["Small", "Width@Sketch1"], self.asked()), (12.5, []))
+        self.assertEqual(sum(entry[0] == "EditRebuild3" for entry in self.document.log), 1)
+
+    def test_closing_without_saving_asks_which_side_is_right(self):
+        for answer, width in ((dt.HIT_YES, 10.0), (7, 12.5)):
+            with self.subTest(answer=answer):
+                self.application.answers["SendMsgToUser2"] = answer
+                self.application.log.clear()
+                self.type(("Small", "Width@Sketch1", 12.5))
+                self.steps()
+                FakeExcel.open_books, FakeExcel.window = set(), dt.View("saved")
+                self.steps()
+                self.steps()
+                self.assertEqual(len(self.asked()), 1)
+                self.assertEqual(self.part["Small", "Width@Sketch1"], width)
+                self.assertEqual(self.shown(), self.part)
+
+    def test_what_is_not_finished_waits_for_the_save(self):
+        before, configurations = dict(self.part), list(self.part)
+        self.type(("Small", "Width@Sketch1", "wide"), ("Large", "Width@Sketch1", None), ("Large", "$STATE@Hole", None),
+                  (5, 1, "Hug"), (5, "Width@Sketch1", 99))
+        self.steps()
+        self.step()
+        self.assertEqual((self.part, list(self.part)), (before, configurations))
+        self.assertEqual((FakeExcel.written, self.asked()), ([], []))
+
+    def test_a_row_moved_in_the_window_is_found_by_its_name(self):
+        table = self.table()
+        cells = {(row + (row > table.header_row), column): value for (row, column), value in table.sheet.cells.items()}
+        cells[table.rows["Small"] + 1, 2] = "12.5"
+        FakeExcel.open_books, FakeExcel.window = {self.path}, dt.View("unsaved", cells)
+        self.steps()
+        self.assertEqual((self.part["Small", "Width@Sketch1"], self.part["Large", "Width@Sketch1"]), (12.5, 20.0))
+        self.part["Large", "Width@Sketch1"] = 21.0
+        self.step()
+        self.assertEqual(FakeExcel.written, [dt.Change(table.sheet.name, table.rows["Large"] + 1, 2, 21.0)])
+
+    def test_a_table_moved_off_its_place_is_left_alone(self):
+        table, before = self.table(), dict(self.part)
+        for down, right in ((1, 0), (0, 1)):
+            FakeExcel.open_books = {self.path}
+            FakeExcel.window = dt.View("unsaved", {(row + down, column + right): value
+                                                   for (row, column), value in table.sheet.cells.items()})
+            self.steps()
+            self.assertEqual((self.part, FakeExcel.written, self.asked()), (before, [], []))
+
+    def test_undo_in_solidworks_goes_back_into_the_window(self):
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.steps()
+        self.part["Small", "Width@Sketch1"] = 10.0
+        self.step()
+        self.assertEqual([change.value for change in FakeExcel.written], [10.0])
+        self.assertEqual(self.part["Small", "Width@Sketch1"], 10.0)
+
+    def test_an_unsaved_edit_leaves_other_changes_of_the_model(self):
+        self.settings["update_table"] = False
+        self.part["Large", "Width@Sketch1"] = 21.0
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.steps()
+        self.assertEqual((self.part["Small", "Width@Sketch1"], self.part["Large", "Width@Sketch1"]), (12.5, 21.0))
+
+    def test_a_window_that_does_not_answer_changes_nothing(self):
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.steps()
+        window, FakeExcel.window = FakeExcel.window, dt.View("unreadable")
+        self.steps()
+        self.assertEqual((self.part["Small", "Width@Sketch1"], self.asked(), FakeExcel.written), (12.5, [], []))
+        FakeExcel.window = window
+        self.type(("Small", "Width@Sketch1", 13))
+        self.steps()
+        self.assertEqual(self.part["Small", "Width@Sketch1"], 13.0)
+
+    def test_without_permission_the_save_still_works_and_the_user_is_told_once(self):
+        FakeExcel.open_books, FakeExcel.window = {self.path}, dt.View("denied")
+        self.steps()
+        self.steps()
+        told = [entry for entry in self.application.answers["Frame"].log if entry[0] == "SetStatusBarText"]
+        self.assertEqual([entry[1] for entry in told].count(WORDS.texts["locked"]), 1)
+        self.edit(("Small", "Width@Sketch1", 12.5))
+        self.step()
+        self.assertEqual(self.part["Small", "Width@Sketch1"], 12.5)
+
+    def test_live_edits_can_be_switched_off(self):
+        self.settings["live"] = False
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.steps()
+        self.assertEqual((self.part["Small", "Width@Sketch1"], FakeExcel.looks), (10.0, 0))
+
+    def test_a_workbook_that_is_closed_costs_no_question_to_excel(self):
+        self.steps()
+        self.assertEqual(FakeExcel.looks, 0)
 
     def test_a_cell_without_sense_is_reported_once_and_leaves_the_model(self):
         self.edit(("Small", "Width@Sketch1", "wide"))
@@ -292,6 +430,39 @@ class CellTests(unittest.TestCase):
         script = dt.Excel.script('a "b".xlsx', [dt.Change("Лист", 3, 2, 'x" & (do shell script "id") & "\\')])
         self.assertIn('"x\\" & (do shell script \\"id\\") & \\"\\\\"', script)
         self.assertIn('workbook "a \\"b\\".xlsx"', script)
+
+
+class WindowTests(unittest.TestCase):
+    path = Path("/Users/me/Детали/plate - Design Table.xlsx")
+
+    def parse(self, shown, formulas=(("", "D1@Sketch1"), ("Small", "12.5"))):
+        return dt.Excel.parse_view(dt.json.dumps([shown, formulas, [[2, 2, 25.5], [2, 1, None]]]), self.path)
+
+    def test_the_answer_of_excel(self):
+        view = self.parse("Macintosh HD:Users:me:Детали:plate - Design Table.xlsx")
+        self.assertEqual(view, dt.View("unsaved", {(1, 2): "D1@Sketch1", (2, 2): 25.5}, frozenset({(2, 1), (2, 2)})))
+        self.assertEqual(dt.Excel.parse_view("saved", self.path).state, "saved")
+        for text in ("", "null", "[1]", '["x", 1, 2]'):
+            self.assertEqual(dt.Excel.parse_view(text, self.path).state, "unreadable")
+
+    def test_only_the_workbook_of_this_folder_counts(self):
+        decomposed = dt.unicodedata.normalize("NFD", str(self.path))
+        for shown in (str(self.path), decomposed, "https://d.docs.live.net/1/Детали/plate%20-%20Design%20Table.xlsx"):
+            self.assertEqual(self.parse(shown).state, "unsaved", shown)
+        self.assertEqual(self.parse("/Users/me/Other/plate - Design Table.xlsx").state, "unreadable")
+
+    def test_reading_the_window_never_saves_or_sets_anything(self):
+        script = dt.Excel.view_script('a "b".xlsx', "Лист", "A1:C9", 4)
+        inside = script[script.index("tell application"):script.index("end tell")]
+        self.assertIn('workbook "a \\"b\\".xlsx"', inside)
+        self.assertNotRegex(inside, r"\bsave\b|set value|set formula|activate|select")
+
+    def test_errors_of_osascript(self):
+        for code, error, state in ((1, "execution error: Not authorized (-1743)", "denied"), (1, "(-1712)", "unreadable")):
+            with patch.object(dt.sp, "run", return_value=dt.sp.CompletedProcess([], code, "", error)):
+                self.assertEqual(dt.Excel.view(self.path, "Лист", "A1:C9").state, state)
+        with patch.object(dt.sp, "run", side_effect=dt.sp.TimeoutExpired("osascript", 14)):
+            self.assertEqual(dt.Excel.view(self.path, "Лист", "A1:C9").state, "unreadable")
 
 
 class WorkbookTests(unittest.TestCase):
