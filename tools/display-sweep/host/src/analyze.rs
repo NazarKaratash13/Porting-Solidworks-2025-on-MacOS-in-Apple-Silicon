@@ -596,8 +596,13 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
             last_of.insert((c.context.as_str(), c.name.as_str()), i);
         }
     }
+    // The app version each part of a continued run was made with (APP_VERSION marks).
+    let mut version: Option<&str> = None;
+    let mut unmarked = false;
     for (index, event) in run.events.iter().enumerate() {
+        let from = findings.len();
         match event {
+            Event::Problem { kind, subject, .. } if kind == "APP_VERSION" => version = Some(subject),
             Event::Hello { revision, planned: p, allowed: a, .. } => {
                 report.revision = revision.clone();
                 planned = *p;
@@ -638,6 +643,19 @@ pub fn analyze(run: &Run, report: &mut Report, options: &Options) {
             Event::Restart { number, reason, command } => restarts.push(format!("{number}: {reason} на «{command}»")),
             Event::Capture { .. } | Event::Begin { .. } | Event::Alive { .. } => {}
         }
+        match version {
+            Some(version) => findings[from..].iter_mut().for_each(|f| f.detail = format!("{} [приложение {version}]", f.detail)),
+            None => unmarked |= findings.len() > from,
+        }
+    }
+    let mut versions: Vec<&str> = run.events.iter().filter_map(|e| match e {
+        Event::Problem { kind, subject, .. } if kind == "APP_VERSION" => Some(subject.as_str()),
+        _ => None,
+    }).collect();
+    versions.dedup();
+    if !versions.is_empty() {
+        let before = if unmarked { "; находки без пометки получены до первой отметки, на прежней версии" } else { "" };
+        report.coverage.insert("app".into(), serde_json::json!({"версии приложения по порядку": format!("{}{before}", versions.join(", "))}));
     }
     if saw_commands {
         report.coverage.insert(
@@ -871,5 +889,16 @@ mod tests {
         assert_eq!(out[0].kind, "VIEW_MISSING");
         assert!(dir.join("views/view-01-sketch-front-diff.png").is_file());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_continued_run_says_which_findings_are_of_the_newer_app() {
+        let problem = |kind: &str, subject: &str| Event::Problem { kind: kind.into(), severity: "high".into(), subject: subject.into(), detail: "d".into() };
+        let run = Run { dir: std::env::temp_dir(), events: vec![problem("COMMAND_HUNG", "part / a"), problem("APP_VERSION", "0.9.1"), problem("COMMAND_HUNG", "part / b")] };
+        let mut report = Report::new(String::new());
+        analyze(&run, &mut report, &Options::default());
+        let details: Vec<_> = report.findings.iter().map(|f| f.detail.as_str()).collect();
+        assert_eq!(details, ["d", "d [приложение 0.9.1]"]);
+        assert!(report.coverage["app"].to_string().contains("на прежней версии"));
     }
 }

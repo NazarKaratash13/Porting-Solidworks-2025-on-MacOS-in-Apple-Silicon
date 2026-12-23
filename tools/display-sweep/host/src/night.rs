@@ -563,6 +563,18 @@ fn is_license_program(command: &str) -> bool {
     path.len() == end && LICENSE_PROGRAMS.contains(&name)
 }
 
+/// The version of the launcher app, which the port's changes come with: a run continued after an
+/// update says from where its results are of the newer one.
+fn app_version(app: &Path) -> Option<String> {
+    let out = Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+        .arg(app.join("Contents/Info.plist"))
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|v| !v.is_empty())
+}
+
 fn license_window() -> bool {
     processes().iter().any(|(_, c)| is_license_program(c))
 }
@@ -1096,6 +1108,10 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             .into_iter()
             .find(|p| p.join("Contents/MacOS").is_dir())
     });
+    if let Some(version) = app.as_deref().and_then(app_version) {
+        println!("Приложение: {version}");
+        append(&dir, &Event::Problem { kind: "APP_VERSION".into(), severity: "info".into(), subject: version, detail: "всё, что записано дальше, получено на этой версии приложения".into() });
+    }
     let mut restarter = Restarter { app, command: options.restart_command.clone(), wine_server: server.clone(), prefix: config.prefix.clone() };
     let mut notes: Vec<String> = Vec::new();
     let root = crate::control::root(&config.prefix);

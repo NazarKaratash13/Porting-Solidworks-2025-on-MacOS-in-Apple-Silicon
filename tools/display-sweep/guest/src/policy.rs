@@ -26,6 +26,8 @@ pub const DENY: &[&str] = &[
 pub const CAREFUL_DENY: &[&str] = &[
     "option", "setting", "units", "keyboard", "shortcut", "instant", "snap", "autorelation", "toolbox", "library", "spell",
     "template", "default", "language", "performance", "benchmark", "subscri", "serial", "transfer", "register", "make",
+    // A design table opens Excel, where the user may have their own workbook.
+    "designtable", "design_table", "excel",
 ];
 
 /// Whole names (after swCommands_) of toolbars and CommandManager tabs. They are not commands:
@@ -248,7 +250,7 @@ mod tests {
         let mut o = options();
         o.careful = true;
         o.allow = vec!["swCommands_Options".into()];
-        for name in ["swCommands_Options", "swCommands_Instant3D", "swCommands_Units", "swCommands_MakeDrawingFromPart", "swCommands_QuickSnaps", "swCommands_ToolboxSettings", "swCommands_Print"] {
+        for name in ["swCommands_Options", "swCommands_Instant3D", "swCommands_Units", "swCommands_MakeDrawingFromPart", "swCommands_QuickSnaps", "swCommands_ToolboxSettings", "swCommands_Print", "swCommands_Insert_Design_Table", "swCommands_EditDesignTable"] {
             assert!(!allowed(name, &o) && forbidden(name, &o), "{name}");
         }
         for name in ["swCommands_Fillet", "swCommands_Mass_Properties", "swCommands_Measure", "swCommands_InsertSurfaceFillet"] {
