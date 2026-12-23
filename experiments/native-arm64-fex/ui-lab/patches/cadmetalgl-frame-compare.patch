@@ -1,0 +1,917 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5522287..205a387 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -102,6 +102,7 @@ add_library(wmgl_portable STATIC
+     src/core/shader/subroutines.cpp
+     src/core/compat/arb_program.cpp
+     src/core/util/crash.cpp
++    src/core/util/frame_compare.cpp
+     src/core/util/log.cpp
+     src/core/util/metalfx_config.cpp
+     src/core/util/settings.cpp
+@@ -170,7 +171,7 @@ install(TARGETS winemetalgl_core LIBRARY DESTINATION lib)
+ 
+ # Host tests (no GPU, no Wine).
+ add_executable(wmgl_host_tests tests/host/main.cpp tests/host/shader_tests.cpp tests/host/format_tests.cpp
+-    tests/host/fp64_tests.cpp tests/host/metalfx_tests.cpp tests/host/arb_program_tests.cpp tests/host/line_stipple_tests.cpp tests/host/log_tests.cpp tests/host/settings_tests.cpp tests/host/version_tests.cpp)
++    tests/host/fp64_tests.cpp tests/host/metalfx_tests.cpp tests/host/arb_program_tests.cpp tests/host/line_stipple_tests.cpp tests/host/frame_compare_tests.cpp tests/host/log_tests.cpp tests/host/settings_tests.cpp tests/host/version_tests.cpp)
+ target_link_libraries(wmgl_host_tests PRIVATE wmgl_portable)
+ 
+ # GPU tests: drive the core on pbuffers and headless layers (Metal, no Wine).
+diff --git a/src/core/api/buffer.mm b/src/core/api/buffer.mm
+index fe71676..a907f4c 100644
+--- a/src/core/api/buffer.mm
++++ b/src/core/api/buffer.mm
+@@ -696,6 +696,7 @@ GLboolean UnmapBuffer(Context& ctx, GLenum target) {
+         buffer->shadowWrite(buffer->mapOffset, buffer->mapLength, staging.contents);
+         retire(buffer->retiredStaging, staging, serial);
+     }
++    if (g_compareCalls) compareUnmap(*buffer);
+     const bool written = buffer->mapAccess & GL_MAP_WRITE_BIT;
+     const GLintptr mapOffset = buffer->mapOffset;
+     const GLsizeiptr mapLength = buffer->mapLength;
+diff --git a/src/core/api/fixed_vertex.mm b/src/core/api/fixed_vertex.mm
+index 2c0cbde..2aefd2d 100644
+--- a/src/core/api/fixed_vertex.mm
++++ b/src/core/api/fixed_vertex.mm
+@@ -499,7 +499,7 @@ static bool immediateFastPathEnabled() {
+ }
+ 
+ void drawBatch(Context& ctx, const ImmediateBatch& batch, bool list) {
+-    if (immediateFastPathEnabled() && !list && !ctx.listCompiler && !g_captureCalls && !g_traceCalls &&
++    if (immediateFastPathEnabled() && !list && !ctx.listCompiler && !g_captureCalls && !g_compareCalls && !g_traceCalls &&
+         batch.usesLivePositions() && ctx.draw().drawImmediate(batch))
+         return;
+     if (!batch.stripIndices.empty()) {
+@@ -799,7 +799,7 @@ void recordImmediateBoundary(std::string_view boundary) {
+ 
+ MergeResult immediateMergeResult(const Context& ctx, const ImmediateBatch& batch) {
+     if (!immediateDrawGroupDepth) return MergeResult::OutsideTransport;
+-    if (g_traceCalls || g_captureCalls) return MergeResult::Trace;
++    if (g_traceCalls || g_captureCalls || g_compareCalls) return MergeResult::Trace;
+     if (ctx.listCompiler) return MergeResult::DisplayList;
+     const auto& state = ctx.state;
+     const bool indexedStrip = indexedImmediateEnabled() && batch.mode == GL_TRIANGLE_STRIP;
+@@ -1026,7 +1026,7 @@ void immediateCapabilityBoundary(Context& ctx, GLenum capability, bool enabled)
+     const bool queued = ctx.immediate && !ctx.immediate->queued.livePositions.empty();
+     if (!queued && !diagnoseCapabilities) return;
+     const bool ordinary = !ctx.listCompiler && !(ctx.immediate && ctx.immediate->active) &&
+-                          !g_traceCalls && !g_captureCalls;
++                          !g_traceCalls && !g_captureCalls && !g_compareCalls;
+     const auto change = ordinary && (diagnoseCapabilities || skipRepeated)
+                             ? capabilityChange(ctx, capability, enabled) : CapabilityChange::Unknown;
+     const bool skipped = queued && skipRepeated && change == CapabilityChange::Same;
+diff --git a/src/core/api/state.mm b/src/core/api/state.mm
+index 223bf8f..d6a157d 100644
+--- a/src/core/api/state.mm
++++ b/src/core/api/state.mm
+@@ -752,6 +752,7 @@ void Flush(Context& ctx) {
+         const bool presented = surface->presentFront(ctx.stream(), "front-flush");
+         if (stats::g_reporting)
+             stats::deferFrontFrame("front-flush", surface->width(), surface->height(), presented);
++        compareFrameBoundary(&ctx, "front-flush", surface->width(), surface->height());
+     }
+     // With no other context to see the commands, the commit waits for the
+     // pass in progress to end (CommandStream::deferFlush): engines flush
+@@ -766,6 +767,7 @@ void Finish(Context& ctx) {
+     finishUnlocked(ctx);
+     if (surface && stats::g_reporting)
+         stats::deferFrontFrame("front-finish", surface->width(), surface->height(), presented);
++    if (surface) compareFrameBoundary(&ctx, "front-finish", surface->width(), surface->height());
+ }
+ 
+ const GLubyte* GetString(Context& ctx, GLenum name) {
+diff --git a/src/core/context.h b/src/core/context.h
+index 01ad81f..f51be60 100644
+--- a/src/core/context.h
++++ b/src/core/context.h
+@@ -2,6 +2,7 @@
+ #pragma once
+ 
+ #include <array>
++#include <atomic>
+ #include <deque>
+ #include <memory>
+ #include <string>
+@@ -18,6 +19,7 @@ extern "C" void objc_autoreleasePoolPop(void* token);
+ #include "core/share_group.h"
+ #include "core/state.h"
+ #include "core/surface.h"
++#include "core/util/frame_compare.h"
+ #include "core/util/name_table.h"
+ 
+ namespace wmgl {
+@@ -251,6 +253,27 @@ extern bool g_captureCalls;
+ // At each present: starts or ends a capture.
+ void captureFrameBoundary(Context* ctx);
+ 
++// Frame comparison: when ~/Library/Logs/WineMetalGL/compare-frames appears, the calls of the next 400 frames, or
++// those of 60 seconds, are compared with the frames before them (core/util/frame_compare.h): which are the same,
++// and what differs. The text goes to ~/Library/Logs/WineMetalGL/<program>-compare-<time>.txt (and the trigger goes).
++extern bool g_compareCalls;
++extern std::atomic<int> g_compareStillSample;  // the frame being drawn is this still sample (Surface::still; 0: none)
++// The call being compared: made by the generated entry point before the call runs, added when it goes.
++struct ComparedCall {
++    ComparedCall(Context& ctx, const char* command);
++    ~ComparedCall();
++    // The image of a texture upload, from client memory (from a buffer: its offset).
++    void pixels(const void* data, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth, bool threeD);
++    // One pixel, of a clear.
++    void pixel(const void* data, GLenum format, GLenum type);
++    FrameCall call;
++    Context& ctx;
++};
++// What the program wrote to a mapped buffer, before it is unmapped.
++void compareUnmap(const Buffer& buffer);
++// At each present, and each flush that shows the front buffer, `how` it was presented: starts, continues or ends a comparison.
++void compareFrameBoundary(Context* ctx, const char* how, int width, int height);
++
+ // An Objective-C autorelease pool for the scope of a GL call. Metal hands
+ // back some objects autoreleased (encoders, command buffers, pass
+ // descriptors, and the receivers of `contents`, which ARC retains and
+@@ -307,3 +330,6 @@ void waitForGpuUnlocked(Context& ctx, uint64_t serial, bool keepBusy = false);
+ void finishUnlocked(Context& ctx);
+ 
+ }  // namespace wmgl
++
++// Whether frames are being compared (g_compareCalls), for the GPU tests: the library exports only wmgl_ names.
++extern "C" __attribute__((visibility("default"))) bool wmgl_comparing_frames(void);
+diff --git a/src/core/context.mm b/src/core/context.mm
+index ad24feb..39be32c 100644
+--- a/src/core/context.mm
++++ b/src/core/context.mm
+@@ -5,12 +5,16 @@
+ #include <cstdarg>
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cstdio>
+ #include <cstdlib>
++#include <memory>
++#include <mutex>
+ 
+ #include "core/compat/display_list.h"
+ #include "core/compat/immediate.h"
+ #include "core/draw.h"
++#include "core/format/pixel_transfer.h"
+ #include "core/metal/device.h"
+ #include "core/program.h"
+ #include "core/util/log.h"
+@@ -347,6 +351,98 @@ void captureFrameBoundary(Context* ctx) {
+     }
+ }
+ 
++bool g_compareCalls = false;
++std::atomic<int> g_compareStillSample{0};
++
++namespace {
++constexpr unsigned kComparedFrames = 400;
++constexpr time_t kComparedSeconds = 60;
++std::mutex g_compareLock;  // contexts of several share groups draw at the same time
++std::unique_ptr<FrameCompare> g_compare;
++FILE* g_compareFile = nullptr;
++time_t g_compareEnds = 0;
++}  // namespace
++
++ComparedCall::ComparedCall(Context& context, const char* command) : ctx(context) {
++    call.command = command;
++    if (ctx.state.program) call.program = ctx.state.program->name;
++    if (ctx.state.drawFramebuffer) call.framebuffer = ctx.state.drawFramebuffer->name;
++}
++
++ComparedCall::~ComparedCall() {
++    std::lock_guard<std::mutex> lock(g_compareLock);
++    if (g_compare) g_compare->add(call);
++}
++
++void ComparedCall::pixels(const void* data, GLenum format, GLenum type, GLsizei width, GLsizei height, GLsizei depth,
++                          bool threeD) {
++    if (ctx.state.pixelUnpackBuffer) return call.address(data);
++    const list::Pixels image = list::capturePixels(ctx, data, format, type, width, height, depth, threeD);
++    call.bytes(image.data(), image.bytes.size());
++}
++
++void ComparedCall::pixel(const void* data, GLenum format, GLenum type) {
++    call.bytes(data, transferLayout(format, type, 1, 1, 1, {}).bytesNeeded);
++}
++
++void compareUnmap(const Buffer& buffer) {
++    if (!buffer.mapPointer || !(buffer.mapAccess & GL_MAP_WRITE_BIT) || (buffer.mapAccess & GL_MAP_PERSISTENT_BIT)) return;
++    FrameCall call;
++    call.command = "(written while mapped)";
++    call.value(buffer.name);
++    call.value(static_cast<uint64_t>(buffer.mapOffset));
++    call.value(static_cast<uint64_t>(buffer.mapLength));
++    call.bytes(buffer.mapPointer, static_cast<size_t>(buffer.mapLength));
++    std::lock_guard<std::mutex> lock(g_compareLock);
++    if (g_compare) g_compare->add(call);
++}
++
++void compareFrameBoundary(Context* ctx, const char* how, int width, int height) {
++    // Persistent mappings show no call when the program writes to them. The share group is locked before
++    // g_compareLock, as in the calls.
++    uint64_t mapped = 0;
++    size_t buffers = 0, bytes = 0;
++    if (g_compareCalls && ctx) {
++        ShareLock share(*ctx);
++        ctx->share().buffers.forEach([&](GLuint name, const Buffer* buffer) {
++            if (!buffer->mapPointer || !(buffer->mapAccess & GL_MAP_PERSISTENT_BIT)) return;
++            ++buffers;
++            bytes += static_cast<size_t>(buffer->mapLength);
++            mapped ^= hashBytes(buffer->mapPointer, static_cast<size_t>(buffer->mapLength), name);
++        });
++    }
++    std::lock_guard<std::mutex> lock(g_compareLock);
++    if (g_compare) {
++        char note[96];
++        std::snprintf(note, sizeof(note), "%s %dx%d still sample %d at %.3f s", how, width, height, g_compareStillSample.load(),
++                      std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
++        g_compare->endFrame(g_compareFile, note, mapped, buffers, bytes);
++        if (g_compare->frames() < kComparedFrames && ::time(nullptr) < g_compareEnds) return;
++        g_compareCalls = false;
++        g_compare.reset();
++        std::fclose(g_compareFile);
++        g_compareFile = nullptr;
++        WMGL_INFO(General, "frame comparison written");
++        return;
++    }
++    static unsigned presents = 0;
++    if (++presents % 10) return;
++    const char* home = std::getenv("HOME");
++    if (!home) return;
++    const std::string dir = std::string(home) + "/Library/Logs/WineMetalGL/";
++    const std::string trigger = dir + "compare-frames";
++    if (::access(trigger.c_str(), F_OK) != 0) return;
++    ::unlink(trigger.c_str());
++    char path[1024];
++    std::snprintf(path, sizeof(path), "%s%s-compare-%lld.txt", dir.c_str(), logProgramName().c_str(),
++                  static_cast<long long>(::time(nullptr)));
++    if (!(g_compareFile = std::fopen(path, "w"))) return;
++    g_compare = std::make_unique<FrameCompare>();
++    g_compareEnds = ::time(nullptr) + kComparedSeconds;
++    g_compareCalls = true;
++    WMGL_INFO(General, "comparing the GL calls of frames, to %s", path);
++}
++
+ void logCallArguments(Context& ctx, const char* format, ...) {
+     char line[1024];
+     va_list args;
+@@ -477,3 +573,5 @@ RefPtr<Buffer>* Context::bufferBinding(GLenum target) {
+ }
+ 
+ }  // namespace wmgl
++
++extern "C" bool wmgl_comparing_frames(void) { return wmgl::g_compareCalls; }
+diff --git a/src/core/driver.mm b/src/core/driver.mm
+index 2028f2f..ba8b074 100644
+--- a/src/core/driver.mm
++++ b/src/core/driver.mm
+@@ -223,6 +223,7 @@ WMGL_EXPORT void wmgl_surface_destroy(wmgl_surface* surface) {
+ 
+ WMGL_EXPORT int wmgl_surface_still(wmgl_surface* handle, int sample, int count) {
+     Surface* surface = asSurface(handle);
++    g_compareStillSample = sample;
+     return surface ? surface->still(sample, count) : 0;
+ }
+ 
+@@ -256,6 +257,7 @@ WMGL_EXPORT void wmgl_surface_flush(wmgl_surface* handle, unsigned int flags, in
+         const bool presented = ctx && ctx->drawSurface() == surface && surface->presentFront(ctx->stream(), "wgl-flush");
+         stats::endFrame("wgl-flush", surface->width(), surface->height(), presented);
+         captureFrameBoundary(ctx);
++        compareFrameBoundary(ctx, "wgl-flush", surface->width(), surface->height());
+     }
+ }
+ 
+@@ -270,6 +272,7 @@ WMGL_EXPORT int wmgl_surface_swap(wmgl_surface* handle) {
+         ctx->markDirty(kDirtyFramebuffer);
+         stats::endFrame("wgl-swap", surface->width(), surface->height(), presented);
+         captureFrameBoundary(ctx);
++        compareFrameBoundary(ctx, "wgl-swap", surface->width(), surface->height());
+         return presented ? 1 : 0;
+     }
+     // SwapBuffers on a DC whose surface is not current here: present what it has.
+@@ -421,14 +424,14 @@ WMGL_EXPORT void wmgl_batch_begin(void) {
+ }
+ 
+ WMGL_EXPORT int wmgl_batch_vertex3fv_span(const void* first, size_t count, size_t stride) {
+-    if (g_traceCalls || g_captureCalls || stats::g_enabled) return 0;
++    if (g_traceCalls || g_captureCalls || g_compareCalls || stats::g_enabled) return 0;
+     Context* ctx = currentContext();
+     return ctx && compat::emitLocalVertex3fvSpan(*ctx, first, count, stride);
+ }
+ 
+ WMGL_EXPORT int wmgl_batch_normal_vertex3fv_span(const void* first, size_t count, size_t stride,
+                                                 size_t payloadOffset, unsigned normalOpcode, size_t vertices) {
+-    if (g_traceCalls || g_captureCalls || stats::g_enabled) return 0;
++    if (g_traceCalls || g_captureCalls || g_compareCalls || stats::g_enabled) return 0;
+     Context* ctx = currentContext();
+     return ctx && compat::emitLocalNormalVertex3fvSpan(*ctx, first, count, stride, payloadOffset,
+                                                      normalOpcode, vertices);
+diff --git a/src/core/util/frame_compare.cpp b/src/core/util/frame_compare.cpp
+new file mode 100644
+index 0000000..0c3d911
+--- /dev/null
++++ b/src/core/util/frame_compare.cpp
+@@ -0,0 +1,188 @@
++#include "core/util/frame_compare.h"
++
++#include <algorithm>
++#include <map>
++#include <string_view>
++
++namespace wmgl {
++
++uint64_t hashBytes(const void* data, size_t bytes, uint64_t seed) {
++    constexpr uint64_t kPrime = 0x9e3779b97f4a7c15ull;
++    uint64_t h = (seed ^ bytes) * kPrime + 0x632be59bd9b4e019ull;
++    const auto* p = static_cast<const uint8_t*>(data);
++    const auto mix = [&h](uint64_t word) {
++        h = (h ^ word) * kPrime;
++        h ^= h >> 32;
++    };
++    for (; bytes >= 8; bytes -= 8, p += 8) {
++        uint64_t word;
++        std::memcpy(&word, p, 8);
++        mix(word);
++    }
++    if (bytes) {
++        uint64_t word = 0;
++        std::memcpy(&word, p, bytes);
++        mix(word);
++    }
++    return h;
++}
++
++namespace {
++
++bool startsWith(const char* text, const char* prefix) { return !std::strncmp(text, prefix, std::strlen(prefix)); }
++
++void writeCall(std::FILE* out, size_t index, const FrameCall& call, const char* what) {
++    std::fprintf(out, "    %zu %s(", index, call.command);
++    for (int i = 0; i < call.count; ++i) {
++        if (call.reals & (1u << i)) {
++            double value;
++            std::memcpy(&value, &call.shown[i], sizeof(value));
++            std::fprintf(out, "%s%g", i ? ", " : "", value);
++        } else {
++            std::fprintf(out, "%s0x%llx", i ? ", " : "", static_cast<unsigned long long>(call.shown[i]));
++        }
++    }
++    std::fprintf(out, ") data %016llx program %u fbo %u%s%s\n", static_cast<unsigned long long>(call.data), call.program,
++                 call.framebuffer, call.opaque ? " opaque" : "", what);
++}
++
++void writeCounts(std::FILE* out, const char* title, const std::map<std::string_view, size_t>& counts) {
++    if (counts.empty()) return;
++    std::fprintf(out, "  %s:", title);
++    for (const auto& [name, n] : counts) std::fprintf(out, " %.*s %zu", static_cast<int>(name.size()), name.data(), n);
++    std::fputc('\n', out);
++}
++
++// The calls at the start, and of the rest at the end, that `a` and `b` have in common.
++void commonEnds(const std::vector<FrameCall>& a, const std::vector<FrameCall>& b, size_t& prefix, size_t& suffix) {
++    const size_t least = std::min(a.size(), b.size());
++    prefix = suffix = 0;
++    while (prefix < least && a[prefix] == b[prefix]) ++prefix;
++    while (suffix < least - prefix && a[a.size() - 1 - suffix] == b[b.size() - 1 - suffix]) ++suffix;
++}
++
++bool sameCommands(const std::vector<FrameCall>& a, const std::vector<FrameCall>& b) {
++    return a.size() == b.size() &&
++           std::equal(a.begin(), a.end(), b.begin(), [](const FrameCall& x, const FrameCall& y) { return x.sameCommand(y); });
++}
++
++}  // namespace
++
++bool isDrawCommand(const char* command) {
++    return startsWith(command, "glDraw") ? !startsWith(command, "glDrawBuffer") && !startsWith(command, "glDrawPixels")
++                                         : startsWith(command, "glMultiDraw") || !std::strcmp(command, "glBegin");
++}
++
++bool isReadCommand(const char* command) {
++    static const char* const kReads[] = {"glFinish",     "glClientWaitSync", "glReadPixels",       "glReadnPixels",
++                                         "glGetTexImage", "glGetTextureImage", "glGetTextureSubImage", "glGetBufferSubData",
++                                         "glGetNamedBufferSubData", "glGetQueryObject", "glGetSynciv", "glMapBuffer",
++                                         "glMapNamedBuffer"};
++    return std::any_of(std::begin(kReads), std::end(kReads), [command](const char* read) { return startsWith(command, read); });
++}
++
++std::string framebufferRuns(const std::vector<FrameCall>& calls, size_t most) {
++    std::string text;
++    size_t runs = 0;
++    for (size_t i = 0; i < calls.size(); ++runs) {
++        const uint32_t framebuffer = calls[i].framebuffer;
++        size_t count = 0, draws = 0;
++        uint64_t hash = 0;
++        for (; i < calls.size() && calls[i].framebuffer == framebuffer; ++i, ++count) {
++            draws += isDrawCommand(calls[i].command);
++            const uint64_t call[2] = {calls[i].arguments, calls[i].data};
++            hash = hashBytes(call, sizeof(call), hashBytes(calls[i].command, std::strlen(calls[i].command), hash));
++        }
++        if (runs >= most) continue;
++        char run[96];
++        std::snprintf(run, sizeof(run), "%s%u: %zu calls %zu draws %08x", runs ? ", " : "", framebuffer, count, draws,
++                      static_cast<unsigned>(hash));
++        text += run;
++    }
++    if (runs > most) text += ", and " + std::to_string(runs - most) + " more";
++    return text;
++}
++
++void FrameCompare::endFrame(std::FILE* out, std::string note, uint64_t mapped, size_t mappedBuffers, size_t mappedBytes) {
++    FrameRecord frame = std::move(current_);
++    current_ = FrameRecord();
++    current_.calls.reserve(frame.calls.size());
++    frame.number = ++frames_;
++    frame.note = std::move(note);
++    frame.mapped = mapped;
++    frame.mappedBuffers = mappedBuffers;
++    frame.mappedBytes = mappedBytes;
++
++    size_t draws = 0, opaque = 0;
++    std::map<std::string_view, size_t> reads, unknown;
++    for (const FrameCall& call : frame.calls) {
++        draws += isDrawCommand(call.command);
++        if (isReadCommand(call.command)) ++reads[call.command];
++        if (call.opaque) ++opaque, ++unknown[call.command];
++    }
++    std::fprintf(out, "frame %llu %s: %zu calls, %zu draws, %zu persistently mapped buffers of %zu bytes\n",
++                 static_cast<unsigned long long>(frame.number), frame.note.c_str(), frame.calls.size(), draws,
++                 frame.mappedBuffers, frame.mappedBytes);
++    if (!frame.calls.empty()) std::fprintf(out, "  framebuffers: %s\n", framebufferRuns(frame.calls, kRuns).c_str());
++    writeCounts(out, "reads or waits", reads);
++    writeCounts(out, "compared by address only", unknown);
++
++    // The kept frame with the most calls in common, the newest of equals.
++    const FrameRecord* like = nullptr;
++    size_t prefix = 0, suffix = 0;
++    for (auto kept = kept_.rbegin(); kept != kept_.rend(); ++kept) {
++        size_t p, s;
++        commonEnds(frame.calls, kept->calls, p, s);
++        if (!like || p + s > prefix + suffix || (p + s == prefix + suffix && kept->calls.size() == frame.calls.size() &&
++                                                 like->calls.size() != frame.calls.size())) {
++            like = &*kept;
++            prefix = p;
++            suffix = s;
++        }
++    }
++    if (like && !frame.calls.empty()) {
++        const auto number = static_cast<unsigned long long>(like->number);
++        const char* memory = like->mapped == frame.mapped ? "" : "; mapped buffers changed";
++        if (prefix == frame.calls.size() && like->calls.size() == frame.calls.size()) {
++            std::fprintf(out, "  the same calls and data as frame %llu%s\n", number, memory);
++        } else if (sameCommands(frame.calls, like->calls)) {
++            std::map<std::string_view, size_t> changed;
++            size_t differing = 0;
++            for (size_t i = prefix; i < frame.calls.size() - suffix; ++i) {
++                if (frame.calls[i] == like->calls[i]) continue;
++                ++differing;
++                ++changed[frame.calls[i].command];
++            }
++            std::fprintf(out, "  the same commands as frame %llu, %zu with other arguments or data, first %zu, last %zu%s\n",
++                         number, differing, prefix, frame.calls.size() - suffix - 1, memory);
++            writeCounts(out, "changed", changed);
++            size_t listed = 0;
++            for (size_t i = prefix; i < frame.calls.size() - suffix && listed < kListed; ++i) {
++                const FrameCall &now = frame.calls[i], &then = like->calls[i];
++                if (now == then) continue;
++                ++listed;
++                writeCall(out, i, now, now.arguments == then.arguments ? " (data)" : now.data == then.data ? " (arguments)"
++                                                                                                         : " (both)");
++                writeCall(out, i, then, " was");
++            }
++        } else {
++            std::fprintf(out, "  as frame %llu for the first %zu calls and the last %zu; between them %zu calls instead of %zu%s\n",
++                         number, prefix, suffix, frame.calls.size() - prefix - suffix, like->calls.size() - prefix - suffix, memory);
++            for (size_t i = prefix; i < std::min(frame.calls.size() - suffix, prefix + kListed); ++i)
++                writeCall(out, i, frame.calls[i], "");
++            std::fprintf(out, "   instead of\n");
++            for (size_t i = prefix; i < std::min(like->calls.size() - suffix, prefix + kListed); ++i)
++                writeCall(out, i, like->calls[i], "");
++        }
++    }
++    if (frame.calls.size() <= kShortFrame) {
++        std::fprintf(out, "  all its calls:\n");
++        for (size_t i = 0; i < frame.calls.size(); ++i) writeCall(out, i, frame.calls[i], "");
++    }
++    std::fflush(out);
++
++    kept_.push_back(std::move(frame));
++    if (kept_.size() > kKept) kept_.pop_front();
++}
++
++}  // namespace wmgl
+diff --git a/src/core/util/frame_compare.h b/src/core/util/frame_compare.h
+new file mode 100644
+index 0000000..529970c
+--- /dev/null
++++ b/src/core/util/frame_compare.h
+@@ -0,0 +1,94 @@
++// Compares the GL calls of successive frames, to see what a program changes when it draws the same picture
++// again: a CAD program that lights up one face redraws the whole model. Diagnostics only (compareFrameBoundary,
++// core/context.h); plain C++ without Metal.
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <deque>
++#include <string>
++#include <vector>
++
++namespace wmgl {
++
++// 64 bits that depend on every byte (not cryptographic). `seed` chains calls.
++uint64_t hashBytes(const void* data, size_t bytes, uint64_t seed);
++
++// One GL call: its command, its first arguments, and hashes of all arguments and of the memory they point to.
++struct FrameCall {
++    static constexpr int kShown = 6;
++    const char* command = nullptr;  // a literal: the same command has the same address
++    uint64_t arguments = 0, data = 0;
++    uint64_t shown[kShown] = {};
++    uint8_t count = 0;    // arguments in `shown`
++    uint8_t reals = 0;    // bit i: shown[i] is a double
++    bool opaque = false;  // points to memory of a size that is not known: only the address was compared
++    uint32_t program = 0, framebuffer = 0;
++
++    bool sameCommand(const FrameCall& o) const { return command == o.command; }
++    bool operator==(const FrameCall& o) const {
++        return command == o.command && arguments == o.arguments && data == o.data;
++    }
++
++    void value(uint64_t v) { add(v, false); }
++    void real(double v) {
++        uint64_t bits;
++        std::memcpy(&bits, &v, sizeof(bits));
++        add(bits, true);
++    }
++    void bytes(const void* p, size_t size) {
++        const uint64_t head[2] = {p != nullptr, size};
++        data = hashBytes(head, sizeof(head), data);
++        if (p) data = hashBytes(p, size, data);
++    }
++    void address(const void* p) {
++        add(reinterpret_cast<uintptr_t>(p), false);
++        opaque = true;
++    }
++
++private:
++    void add(uint64_t v, bool real) {
++        arguments = hashBytes(&v, sizeof(v), arguments);
++        if (count >= kShown) return;
++        if (real) reals |= static_cast<uint8_t>(1u << count);
++        shown[count++] = v;
++    }
++};
++
++struct FrameRecord {
++    uint64_t number = 0;
++    std::string note;             // how it was presented, its size
++    std::vector<FrameCall> calls;
++    uint64_t mapped = 0;          // hash of the persistently mapped buffers when the frame ended
++    size_t mappedBuffers = 0, mappedBytes = 0;
++};
++
++// Keeps the last frames and writes, for each new one, how it differs from the kept one most like it.
++class FrameCompare {
++public:
++    static constexpr size_t kKept = 8;        // frames a new one is compared with
++    static constexpr size_t kListed = 40;     // differing calls listed for each frame
++    static constexpr size_t kRuns = 60;       // runs of calls to one framebuffer listed for each frame
++    static constexpr size_t kShortFrame = 200;  // frames of so few calls are listed whole
++
++    void add(const FrameCall& call) { current_.calls.push_back(call); }
++    // Ends the frame: writes about it to `out` and keeps it. mapped*: see FrameRecord.
++    void endFrame(std::FILE* out, std::string note, uint64_t mapped, size_t mappedBuffers, size_t mappedBytes);
++    size_t frames() const { return frames_; }
++
++private:
++    FrameRecord current_;
++    std::deque<FrameRecord> kept_;
++    size_t frames_ = 0;
++};
++
++// The calls in the order they came, as runs that drew to one framebuffer: "0: 12 calls 3 draws <hash>, ...".
++std::string framebufferRuns(const std::vector<FrameCall>& calls, size_t most);
++
++// Whether the command starts a draw, and whether it can wait for the GPU or read what it wrote.
++bool isDrawCommand(const char* command);
++bool isReadCommand(const char* command);
++
++}  // namespace wmgl
+diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
+index 86e7ece..3feb5e1 100644
+--- a/tests/gpu/surface_failure_tests.mm
++++ b/tests/gpu/surface_failure_tests.mm
+@@ -808,6 +808,82 @@ static void stillSamplesAverage(int interval) {
+ TEST(gpu_window_still_samples_average) { stillSamplesAverage(1); }
+ TEST(gpu_window_still_samples_average_without_swap_interval) { stillSamplesAverage(0); }
+ 
++// ~/Library/Logs/WineMetalGL/compare-frames (context.h): a scene drawn again with a highlight over it is found the
++// same, a scene with something else in it is not, and data that changes behind the same calls is seen.
++TEST(gpu_window_frame_comparison) {
++    @autoreleasepool {
++        NSFileManager* files = [NSFileManager defaultManager];
++        NSString* home = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
++        NSString* logs = [home stringByAppendingPathComponent:@"Library/Logs/WineMetalGL"];
++        CHECK([files createDirectoryAtPath:logs withIntermediateDirectories:YES attributes:nil error:nil]);
++        const char* realHome = std::getenv("HOME");
++        const std::string oldHome = realHome ? realHome : "";
++        DoubleBufferedWindow fx(1, false);
++        CHECK(fx.ok);
++        if (!fx.ok) return;
++        const GLuint program = gpu::program(
++            "#version 330\nin vec2 position; void main(){ gl_Position=vec4(position*0.5,0,1); }",
++            "#version 330\nuniform vec4 tint; out vec4 color; void main(){ color=tint; }");
++        const GLint tint = glGetUniformLocation(program, "tint");
++        gpu::quad();
++        glUseProgram(program);
++        GLuint buffer = 0;
++        glGenBuffers(1, &buffer);
++        glBindBuffer(GL_UNIFORM_BUFFER, buffer);
++        glBufferData(GL_UNIFORM_BUFFER, 64, nullptr, GL_DYNAMIC_DRAW);
++        const auto scene = [&](float red, char mapped) {
++            glClear(GL_COLOR_BUFFER_BIT);
++            void* memory = glMapBufferRange(GL_UNIFORM_BUFFER, 0, 64, GL_MAP_WRITE_BIT);
++            CHECK(memory != nullptr);
++            if (memory) std::memset(memory, mapped, 64);
++            glUnmapBuffer(GL_UNIFORM_BUFFER);
++            const float color[4] = {red, 0, 0, 1};
++            glUniform4fv(tint, 1, color);
++            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++            wmgl_surface_swap(fx.surface);
++        };
++        setenv("HOME", home.fileSystemRepresentation, 1);
++        NSString* trigger = [logs stringByAppendingPathComponent:@"compare-frames"];
++        [files createFileAtPath:trigger contents:nil attributes:nil];
++        for (int i = 0; !wmgl_comparing_frames() && i < 10; ++i) scene(0, 0);  // looked for at every tenth present
++        CHECK(wmgl_comparing_frames());
++        CHECK(![files fileExistsAtPath:trigger]);
++        scene(0, 0);                              // frame 1
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);    // frame 2, the highlight
++        wmgl_surface_swap(fx.surface);
++        scene(0, 0);                              // frame 3, as 1
++        scene(1, 0);                              // frame 4, another uniform
++        scene(1, 7);                              // frame 5, other mapped data
++        chooseColor(GL_FRONT);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);    // frame 6, shown by a flush
++        glFlush();
++        chooseColor(GL_BACK);
++        for (int i = 0; wmgl_comparing_frames() && i < 1000; ++i) scene(1, 7);
++        CHECK(!wmgl_comparing_frames());
++        if (realHome) setenv("HOME", oldHome.c_str(), 1);
++        else unsetenv("HOME");
++        CHECK_EQ(glGetError(), GL_NO_ERROR);
++        NSString* text = nil;
++        for (NSString* name in [files contentsOfDirectoryAtPath:logs error:nil])
++            if ([name containsString:@"-compare-"])
++                text = [NSString stringWithContentsOfFile:[logs stringByAppendingPathComponent:name]
++                                                 encoding:NSUTF8StringEncoding error:nil];
++        [files removeItemAtPath:home error:nil];
++        CHECK(text != nil);
++        if (!text) return;
++        NSArray<NSString*>* frames = [text componentsSeparatedByString:@"\nframe "];
++        CHECK(frames.count >= 6);
++        if (frames.count < 6) return;
++        const bool found = [frames[1] containsString:@"1 calls, 1 draws"] &&
++                           [frames[2] containsString:@"the same calls and data as frame 1\n"] &&
++                           [frames[3] containsString:@"changed: glUniform4fv 1\n"] &&
++                           [frames[4] containsString:@"changed: (written while mapped) 1\n"] &&
++                           [frames[5] containsString:@"front-flush"] && [frames[5] containsString:@" 1 draws"];
++        CHECK(found);
++        if (!found) std::printf("%.6000s\n", text.UTF8String);
++    }
++}
++
+ // WMGL_BENCH_WINDOW=3516x2024: what SMAA and the still samples add to a frame of that size. Not a check:
+ // without the variable it does nothing. The frame itself is a clear and 600 thin slanted bars.
+ TEST(gpu_bench_window) {
+diff --git a/tests/host/frame_compare_tests.cpp b/tests/host/frame_compare_tests.cpp
+new file mode 100644
+index 0000000..9d7c010
+--- /dev/null
++++ b/tests/host/frame_compare_tests.cpp
+@@ -0,0 +1,123 @@
++// The comparison of frames' GL calls (core/util/frame_compare.h).
++#include <cstdio>
++#include <string>
++
++#include "core/util/frame_compare.h"
++#include "test.h"
++
++using namespace wmgl;
++
++namespace {
++
++const char kUniform[] = "glUniform4fv", kDraw[] = "glDrawArrays", kFinish[] = "glFinish";
++
++FrameCall uniform(int location, float value) {
++    FrameCall call;
++    call.command = kUniform;
++    call.value(static_cast<uint64_t>(location));
++    const float data[4] = {value, 0, 0, 1};
++    call.bytes(data, sizeof(data));
++    return call;
++}
++
++FrameCall draw(int first) {
++    FrameCall call;
++    call.command = kDraw;
++    call.value(4);
++    call.value(static_cast<uint64_t>(first));
++    return call;
++}
++
++void scene(FrameCompare& compare, int draws, int lit = -1) {
++    for (int i = 0; i < draws; ++i) {
++        compare.add(uniform(0, i == lit ? 1.0f : 0.5f));
++        compare.add(draw(i));
++    }
++}
++
++std::string end(FrameCompare& compare, uint64_t mapped = 0) {
++    std::FILE* out = std::tmpfile();
++    compare.endFrame(out, "test", mapped, 0, 0);
++    std::string text(static_cast<size_t>(std::ftell(out)), '\0');
++    std::rewind(out);
++    text.resize(std::fread(text.data(), 1, text.size(), out));
++    std::fclose(out);
++    return text;
++}
++
++bool has(const std::string& text, const char* what) { return text.find(what) != std::string::npos; }
++
++}  // namespace
++
++TEST(frame_compare_hash) {
++    const char text[] = "0123456789abcdef";
++    CHECK(hashBytes(text, 16, 0) == hashBytes(text, 16, 0));
++    CHECK(hashBytes(text, 16, 0) != hashBytes(text, 15, 0));
++    CHECK(hashBytes(text, 16, 0) != hashBytes(text + 1, 15, 0));
++    CHECK(hashBytes(text, 16, 0) != hashBytes(text, 16, 1));
++    const char zeros[16] = {};
++    CHECK(hashBytes(zeros, 7, 0) != hashBytes(zeros, 8, 0));
++    CHECK(hashBytes(zeros, 8, 0) != hashBytes(zeros, 16, 0));
++}
++
++TEST(frame_compare_same_scene_after_a_highlight) {
++    FrameCompare compare;
++    scene(compare, 300);
++    CHECK(has(end(compare), "600 calls, 300 draws"));
++    compare.add(draw(7));  // the highlight, over the scene
++    const std::string overlay = end(compare);
++    CHECK(has(overlay, "1 calls, 1 draws"));
++    CHECK(has(overlay, "all its calls"));
++    scene(compare, 300);
++    CHECK(has(end(compare), "the same calls and data as frame 1\n"));
++    scene(compare, 300);
++    CHECK(has(end(compare, 5), "the same calls and data as frame 3; mapped buffers changed"));
++}
++
++TEST(frame_compare_lit_inside_the_scene) {
++    FrameCompare compare;
++    scene(compare, 300);
++    end(compare);
++    scene(compare, 300, 12);
++    const std::string text = end(compare);
++    CHECK(has(text, "the same commands as frame 1, 1 with other arguments or data, first 24, last 24"));
++    CHECK(has(text, "changed: glUniform4fv 1"));
++    CHECK(has(text, "(data)"));
++}
++
++TEST(frame_compare_more_calls) {
++    FrameCompare compare;
++    scene(compare, 300);
++    end(compare);
++    scene(compare, 200);
++    compare.add(draw(1000));
++    FrameCall finish;
++    finish.command = kFinish;
++    compare.add(finish);
++    for (int i = 200; i < 300; ++i) {
++        compare.add(uniform(0, 0.5f));
++        compare.add(draw(i));
++    }
++    const std::string text = end(compare);
++    CHECK(has(text, "as frame 1 for the first 400 calls and the last 200; between them 2 calls instead of 0"));
++    CHECK(has(text, "reads or waits: glFinish 1"));
++}
++
++TEST(frame_compare_framebuffer_runs) {
++    std::vector<FrameCall> calls{draw(0), draw(1), draw(2)};
++    calls[1].framebuffer = calls[2].framebuffer = 14;
++    const std::string runs = framebufferRuns(calls, 8);
++    CHECK(has(runs, "0: 1 calls 1 draws") && has(runs, ", 14: 2 calls 2 draws"));
++    CHECK(has(framebufferRuns(calls, 1), ", and 1 more"));
++    std::vector<FrameCall> other = calls;
++    CHECK(framebufferRuns(other, 8) == runs);
++    other[2] = draw(3);
++    other[2].framebuffer = 14;
++    CHECK(framebufferRuns(other, 8) != runs);
++}
++
++TEST(frame_compare_commands) {
++    CHECK(isDrawCommand("glDrawElements") && isDrawCommand("glMultiDrawElementsIndirect") && isDrawCommand("glBegin"));
++    CHECK(!isDrawCommand("glDrawBuffers") && !isDrawCommand("glUniform1i"));
++    CHECK(isReadCommand("glGetQueryObjectuiv") && isReadCommand("glMapBufferRange") && !isReadCommand("glFlush"));
++}
+diff --git a/tools/gen/gl_gen.py b/tools/gen/gl_gen.py
+index f55e779..8c3504d 100644
+--- a/tools/gen/gl_gen.py
++++ b/tools/gen/gl_gen.py
+@@ -302,6 +302,65 @@ def list_recorder(cmd, info, api_name):
+     return "bool record_%s(%s) {\n%s\n}\n" % (api_name, sig, "\n".join(body))
+ 
+ 
++# Pointers that are offsets into a bound buffer in every modern program, compared as numbers.
++BUFFER_OFFSETS = {"indices", "indirect", "pointer"}
++
++
++def comparison(cmd, info):
++    """C++ that hashes a command's arguments, and the memory they point to, for the frame comparison."""
++    params, lens = info["params"], info["lens"]
++    names = [n for _, n in params]
++    out = []
++    for (ptype, pname), length in zip(params, lens):
++        t0 = ptype.replace("const", "").strip()
++        if t0 in ("GLfloat", "GLdouble", "GLclampf", "GLclampd"):
++            out.append("compared.call.real(static_cast<double>(%s));" % pname)
++        elif "*" not in ptype and (t0.startswith("GLDEBUGPROC") or t0 in (
++                "GLsync", "GLVULKANPROCNV", "GLeglImageOES", "GLeglClientBufferEXT")):
++            out.append("compared.call.address(reinterpret_cast<const void*>(%s));" % pname)
++        elif "*" not in ptype:
++            out.append("compared.call.value(static_cast<uint64_t>(%s));" % pname)
++        elif "const" not in ptype:
++            continue  # the command writes there
++        elif pname in BUFFER_OFFSETS and length != "count":
++            out.append("compared.call.value(reinterpret_cast<uintptr_t>(%s));" % pname)
++        else:
++            m = re.match(r"COMPSIZE\((.*)\)$", length or "")
++            comp = [x for x in m.group(1).split(",") if x] if m else []
++            count = None
++            if ptype.count("*") == 1:
++                if len(comp) in (3, 4, 5) and comp[:2] == ["format", "type"] and all(c in names for c in comp):
++                    dims = comp[2:] + ["1"] * (3 - len(comp[2:]))
++                    out.append("compared.pixels(%s, format, type, %s, %s);" % (
++                        pname, ", ".join(dims), "true" if len(comp) == 5 else "false"))
++                    continue
++                if pname == "pixels" and all(c in names for c in ("format", "type", "width")):
++                    dims = [c if c in names else "1" for c in ("width", "height", "depth")]
++                    out.append("compared.pixels(pixels, format, type, %s, %s);" % (
++                        ", ".join(dims), "true" if "depth" in names else "false"))
++                    continue
++                if pname == "data" and re.match(r"glClear(Named)?(Buffer|Tex)(Sub)?(Data|Image)$", cmd):
++                    out.append("compared.pixel(data, format, type);")
++                    continue
++                if base_type(ptype) == "GLchar" and not length:
++                    out.append("compared.call.bytes(%s, %s ? std::strlen(%s) : 0);" % ((pname,) * 3))
++                    continue
++                if comp == ["pname"]:
++                    count = "wmgl::list::pnameCount(pname)"
++                elif cmd.startswith("glClear") and comp == ["buffer"]:
++                    count = "(buffer == GL_COLOR ? 4 : 1)"
++                elif not comp and length and re.match(r"^[A-Za-z0-9_*]+$", length) and \
++                        all(tok.isdigit() or tok in names for tok in length.split("*")):
++                    count = "(%s)" % length
++            if count:
++                out.append("compared.call.bytes(%s, %s > 0 ? static_cast<size_t>(%s) * sizeof(%s) : 0);" % (
++                    pname, count, count, base_type(ptype)))
++            else:
++                out.append("compared.call.address(%s);" % pname)
++    return ("    if (__builtin_expect(wmgl::g_compareCalls, 0)) {\n        wmgl::ComparedCall compared(*ctx, \"%s\");\n"
++            % cmd + "".join("        " + line + "\n" for line in out) + "    }\n")
++
++
+ def main():
+     parser = argparse.ArgumentParser()
+     parser.add_argument("--registry", required=True)
+@@ -399,7 +458,7 @@ def main():
+ 
+     with open(os.path.join(args.out, "gl_entry.gen.cpp"), "w") as out:
+         out.write("// Generated by tools/gen/gl_gen.py. Do not edit.\n\n")
+-        out.write('#include "gl_api.gen.h"\n#include "gl_list.gen.h"\n#include "core/compat/display_list.h"\n'
++        out.write('#include <cstring>\n\n#include "gl_api.gen.h"\n#include "gl_list.gen.h"\n#include "core/compat/display_list.h"\n'
+                   '#include "core/compat/immediate.h"\n')
+         out.write('#include "core/context.h"\n#include "core/proc_table.h"\n#include "core/stats.h"\n\nnamespace {\n\n')
+         for cmd in names:
+@@ -415,7 +474,8 @@ def main():
+             out.write('    if (__builtin_expect(!ctx, 0)) { wmgl::noCurrentContext("%s"); return%s; }\n' % (
+                 cmd, (" " + dflt) if dflt else ""))
+             if cmd == "glVertex3fv":
+-                out.write("    if (!wmgl::g_traceCalls && !wmgl::g_captureCalls && !wmgl::stats::g_enabled &&\n"
++                out.write("    if (!wmgl::g_traceCalls && !wmgl::g_captureCalls && !wmgl::g_compareCalls &&\n"
++                          "        !wmgl::stats::g_enabled &&\n"
+                           "        wmgl::compat::emitLocalVertex3fv(*ctx, v)) return;\n")
+             # Objects Metal autoreleases during the call go when it returns
+             # (declared first: drained after the lock is released).
+@@ -436,6 +496,7 @@ def main():
+                 out.write("    if (__builtin_expect(ctx->immediate && !ctx->immediate->queued.livePositions.empty(), 0)"
+                           + unchanged_normal + ') wmgl::compat::flushImmediateDraws(*ctx, "%s");\n' % cmd)
+             out.write('    ctx->currentCommand = "%s";\n' % cmd)
++            out.write(comparison(cmd, commands[cmd]))
+             if not ALLOWED_IN_BEGIN.match(impl) and not ALLOWED_IN_BEGIN.match(cmd):
+                 # GL_COMPILE delays this error until replay. With
+                 # COMPILE_AND_EXECUTE it must also be raised immediately.
