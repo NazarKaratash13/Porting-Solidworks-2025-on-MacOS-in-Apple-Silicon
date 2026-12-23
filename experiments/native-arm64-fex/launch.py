@@ -42,12 +42,12 @@ FLAGS = dict.fromkeys((
            # GL_ARB_vertex_shader, so RealView stayed "on" without its shaders. SOLIDWORKS reads
            # the whole string, as it does from Windows drivers.
            "WINEMETALGL_EXTENSIONS_LENGTH": "0",
-           # Edges of the 3D view are smoothed as a frame is shown (SMAA, ui-lab/patches/
+           # Edges of the 3D view are smoothed as a frame is shown (SMAA, patches/
            # cadmetalgl-smooth-present.patch; an older core ignores it). Views with --smooth-view
            # have smooth edges already and are left alone. --gl-env WINEMETALGL_SMAA=0 turns it off.
            "WINEMETALGL_SMAA": "1",
            # A view nobody turns is drawn 16 more times, each shifted by a part of a pixel, and shows
-           # their average (ui-lab/patches/cadmetalgl-still-samples.patch and -still-frames.patch):
+           # their average (patches/cadmetalgl-still-samples.patch and -still-frames.patch):
            # more samples than any Apple GPU has, and none of their cost while it moves.
            "WINEMETALGL_STILL_SAMPLES": "16"}
 

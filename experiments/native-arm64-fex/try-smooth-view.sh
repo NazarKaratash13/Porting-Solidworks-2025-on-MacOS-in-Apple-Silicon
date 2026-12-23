@@ -1,9 +1,9 @@
 #!/bin/sh
 # Try the smoother, quicker 3D view in SOLIDWORKS without changing the installed app: builds CADMetalGL with
-#   ui-lab/patches/cadmetalgl-smooth-present.patch   smooth edges, no queue of frames, sRGB, cheaper 4x
-#   ui-lab/patches/cadmetalgl-still-samples.patch    16 samples per pixel once the view stands still (the core)
-#   ui-lab/patches/cadmetalgl-still-frames.patch     the same, the Wine side: asks SOLIDWORKS for those frames
-#   ui-lab/patches/cadmetalgl-geometry-scratch.patch 64 MB instead of over 1 GB for the outlines SOLIDWORKS draws at rest
+#   patches/cadmetalgl-smooth-present.patch   smooth edges, no queue of frames, sRGB, cheaper 4x
+#   patches/cadmetalgl-still-samples.patch    16 samples per pixel once the view stands still (the core)
+#   patches/cadmetalgl-still-frames.patch     the same, the Wine side: asks SOLIDWORKS for those frames
+#   patches/cadmetalgl-geometry-scratch.patch 64 MB instead of over 1 GB for the outlines SOLIDWORKS draws at rest
 # runs the core's tests and starts SOLIDWORKS once from a copy of the app's overlay. Same options as
 # try-line-stipple.sh, which does the work.
 #

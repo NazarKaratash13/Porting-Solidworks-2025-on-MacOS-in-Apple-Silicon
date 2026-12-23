@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "port-cli"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "port-core",
  "serde_json",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "port-core"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "base64",
  "ed25519-dalek",

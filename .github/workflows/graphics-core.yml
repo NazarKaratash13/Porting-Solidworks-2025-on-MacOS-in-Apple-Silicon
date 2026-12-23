@@ -70,7 +70,7 @@ jobs:
                        patches/cadmetalgl-window-shape-holes patches/cadmetalgl-swap-copy \
                        patches/cadmetalgl-choose-swap-copy patches/cadmetalgl-moving-holes \
                        patches/cadmetalgl-four-samples patches/cadmetalgl-sharp-reflections \
-                       patches/cadmetalgl-window-size ui-lab/patches/cadmetalgl-still-frames; do
+                       patches/cadmetalgl-window-size patches/cadmetalgl-still-frames; do
             git apply --whitespace=nowarn --exclude=include/winemetalgl/driver.h "$patches/$patch.patch"
           done
       - name: Still frames
