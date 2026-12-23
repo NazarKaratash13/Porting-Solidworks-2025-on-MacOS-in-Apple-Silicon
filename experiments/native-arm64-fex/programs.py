@@ -15,7 +15,7 @@ downloaded: `install` runs an installer the user got from SOLIDWORKS, in a prefi
 unpacks the Toolbox models of such an installation kit."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 import errno
 import fcntl
 import hashlib
@@ -45,8 +45,9 @@ MOVING = "moving"
 MOVED = "moved"  # folders left at their old place by `move --keep-old`: [{"from", "to", "id"}]
 INSTALL_SPACE = 25 << 30  # the installer's files and the installation
 PREPARE_SPACE = 2 << 30  # native images take a few hundred megabytes
-PREPARED = ".port-native-images.json"  # in the prefix: the assemblies `prepare` has compiled
+PREPARED = ".port-native-images.json"  # in the prefix: what `prepare` has compiled and what it could not
 COMPILE_TIMEOUT = 600
+WORKER, WORKER_TIMEOUT = "mscorsvw.exe", 60  # ngen's workers can stay behind and keep Wine running
 SERVER_STOP_TIMEOUT = 20  # pinned wineserver -k normally waits at most about 10.5 seconds
 # Wine's settings in the prefix the port is tested with: sharp text and lines on Retina displays, and no
 # Windows dialog offering Wine's own .NET and browser while the prefix is made.
@@ -903,70 +904,113 @@ def toolbox(cfg, release, cache, prefix, source):
 # Quick start
 
 def ngen(session, tool, action, assembly, guest):
-    """Run ngen for one assembly. A cancel takes effect after it: ngen is not stopped halfway, and Wine's
-    server is never killed, which could lose what it has not written yet."""
+    """Run ngen for one assembly: (process group, status). A cancel takes effect after it: ngen is not stopped
+    halfway, and Wine's server is never killed, which could lose what it has not written yet."""
     command = [session.wine, guest(tool), action, guest(assembly), "/nologo"]
     process = sp.Popen(command, env=session.env, cwd=assembly.parent, stdin=sp.DEVNULL,
                        stdout=sys.stderr, stderr=sys.stderr, start_new_session=True)
     try:
-        return process.wait(COMPILE_TIMEOUT)
+        return process.pid, process.wait(COMPILE_TIMEOUT)
     except KeyboardInterrupt:
         process.wait(COMPILE_TIMEOUT)
         raise
+
+
+def end_workers(groups):
+    """Ask the workers (mscorsvw.exe) that have outlived their ngen to quit; only those of the given process groups."""
+    listing = sp.run(["/bin/ps", "-axo", "pid=,pgid=,command="], stdout=sp.PIPE, text=True, errors="replace",
+                     check=True, timeout=30).stdout
+    for line in listing.splitlines():
+        pid, group, command = (line.split(None, 2) + ["", "", ""])[:3]
+        if group.isdigit() and int(group) in groups and WORKER in command.lower():
+            print(f"stopping {command} ({pid})", file=sys.stderr)
+            with suppress(ProcessLookupError):
+                os.kill(int(pid), signal.SIGTERM)
+
+
+def finish_wine(session, groups):
+    try:
+        session.wait(WORKER_TIMEOUT)
+    except sp.TimeoutExpired:
+        end_workers(groups)
+        session.wait(WORKER_TIMEOUT)
+
+
+def prepared(prefix):
+    """What earlier runs did: the names of the assemblies they compiled, and {name: size and date} of those
+    that ngen could not compile, which are not tried again until they change."""
+    try:
+        data = json.loads((prefix / PREPARED).read_text())
+        added = [name for name in data["added"] if isinstance(name, str) and Path(name).name == name]
+        return added, {name: mark for name, mark in data["refused"].items() if isinstance(mark, list)}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return [], {}
 
 
 def prepare(cfg, release, cache, prefix, *, plan=False, undo=False):
     """Compile the .NET parts of SOLIDWORKS that have no native image yet (native_images.py), or with `undo`
     remove the images an earlier run has added."""
     prefix = prefix.resolve(strict=True)
-    entry = owner(cfg, prefix)
-    executable = Product(entry).executable(prefix)
-    record = prefix / PREPARED
-    try:
-        added = [name for name in json.loads(record.read_text()) if isinstance(name, str) and Path(name).name == name]
-    except (OSError, ValueError, TypeError):
-        added = []
+    executable = Product(owner(cfg, prefix)).executable(prefix)
     tool = native_images.compiler(prefix)
     if tool is None:
         raise Problem("dotnet", str(prefix / native_images.FRAMEWORK))
     drive_c = prefix / "drive_c"
-    guest = lambda path: "C:\\" + "\\".join(path.relative_to(drive_c).parts)
+
+    def guest(path):
+        return "C:\\" + "\\".join(path.relative_to(drive_c).parts)
+
+    def mark(path):
+        state = path.stat()
+        return [state.st_size, state.st_mtime_ns]
+
+    def todo():
+        return [path for path in native_images.missing(prefix, executable) if refused.get(path.name) != mark(path)]
+
+    added, refused = prepared(prefix)
     if plan:
-        tell(finished=True, count=len(native_images.missing(prefix, executable)), added=len(added))
+        tell(finished=True, count=len(todo()), added=len(added))
         return
     with ExitStack() as stack:
         for path in prefix_lock_paths(cfg, prefix):
             held = idle_lock(path)
             if held:
                 stack.enter_context(held)
-        work = [executable.parent / name for name in added] if undo else native_images.missing(prefix, executable)
+        added, refused = prepared(prefix)
+        work = [executable.parent / name for name in added] if undo else todo()
         if not work:
             tell(finished=True, count=0, failed=0)
             return
         if not undo and shutil.disk_usage(prefix).free < PREPARE_SPACE:
             raise Problem("space", str(PREPARE_SPACE))
         tell(stage="compile", bytes=0, total=len(work))
-        session, failed = Wine(cfg, release, cache, prefix), 0
+        session, groups, statuses = Wine(cfg, release, cache, prefix), set(), {}
+        if not undo:
+            # Recorded first, so that `undo` also finds an image whose compilation was cut off.
+            write_json(prefix / PREPARED, {"added": added + [path.name for path in work], "refused": refused})
         try:
             for index, assembly in enumerate(work, 1):
-                # Recorded first, so that `undo` also finds an image whose compilation was cut off.
-                if not undo and assembly.name not in added:
-                    added.append(assembly.name)
-                    write_json(record, added)
-                status = ngen(session, tool, "uninstall" if undo else "install", assembly, guest)
-                present = assembly.stem.casefold() in native_images.compiled(prefix)
-                if present == undo:
-                    failed += 1
-                    print(f"ngen {assembly.name}: status {status}", file=sys.stderr)
-                if undo and not present or not undo and not present and status:
-                    added = [name for name in added if name != assembly.name]
-                    write_json(record, added)
+                group, statuses[assembly] = ngen(session, tool, "uninstall" if undo else "install", assembly, guest)
+                groups.add(group)
                 tell(stage="compile", bytes=index, total=len(work))
         finally:
-            session.wait(COMPILE_TIMEOUT)
-    if failed == len(work):
-        raise Problem("failed", f"ngen: {failed}")
-    tell(finished=True, count=len(work) - failed, failed=failed)
+            try:
+                finish_wine(session, groups)
+            finally:
+                # Judged at the end: an image stays as long as another one needs it.
+                images = native_images.compiled(prefix)
+                left = [path for path in work if (path.stem.casefold() in images) == undo]
+                if undo:
+                    added, refused = [path.name for path in left], {}
+                else:
+                    added += [path.name for path in work if path not in left]
+                    refused.update((path.name, mark(path)) for path in left if statuses.get(path))
+                write_json(prefix / PREPARED, {"added": added, "refused": refused})
+                for path in left:
+                    print(f"ngen {path.name}: status {statuses.get(path)}", file=sys.stderr)
+    if not undo and not added:
+        raise Problem("failed", f"ngen: {len(left)}")
+    tell(finished=True, count=len(work) - len(left), failed=len(left))
 
 
 def main():

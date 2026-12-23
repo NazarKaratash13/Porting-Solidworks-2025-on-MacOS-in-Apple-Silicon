@@ -98,10 +98,12 @@ class PrepareTests(unittest.TestCase):
         messages = self.prepare()
         self.assertEqual(messages[-1], {"finished": True, "count": 2, "failed": 1})
         self.assertEqual(messages[-2], {"stage": "compile", "bytes": 3, "total": 3})
-        self.assertEqual(self.recorded(), ["First.dll", "Second.dll"])
+        self.assertEqual(self.recorded()["added"], ["First.dll", "Second.dll"])
+        self.assertEqual(list(self.recorded()["refused"]), ["Broken.dll"])
+        self.assertEqual(self.prepare(), [{"finished": True, "count": 0, "failed": 0}])
         self.assertEqual(self.prepare(undo=True)[-1], {"finished": True, "count": 2, "failed": 0})
         self.assertEqual(native_images.compiled(self.prefix), {"ready"})
-        self.assertEqual(self.recorded(), [])
+        self.assertEqual(self.recorded(), {"added": [], "refused": {}})
 
     def test_nothing_left(self):
         for name in ("Broken", "First", "Second"):
@@ -130,6 +132,26 @@ class PrepareTests(unittest.TestCase):
             self.prepare()
         self.assertEqual(len(calls), 2)
         self.assertEqual(len(self.waits), 1)
+
+    def test_a_refused_part_is_tried_again_once_it_changes(self):
+        self.prepare()
+        with (self.program.parent / "Broken.dll").open("ab") as file:
+            file.write(b"\0")
+        self.assertEqual(self.prepare(plan=True)[-1]["count"], 1)
+
+    def test_ends_only_its_own_leftover_workers(self):
+        command = ["/bin/sh", "-c", "sleep 60; : mscorsvw.exe"]
+        own, other = (programs.sp.Popen(command, start_new_session=True) for _ in range(2))
+        try:
+            with patch.object(sys, "stderr", io.StringIO()):
+                programs.end_workers({own.pid})
+            self.assertEqual(own.wait(10), -programs.signal.SIGTERM)
+            self.assertIsNone(other.poll())
+        finally:
+            for process in (own, other):
+                with contextlib.suppress(ProcessLookupError):
+                    programs.os.killpg(process.pid, programs.signal.SIGKILL)
+                process.wait()
 
     def test_says_when_dotnet_is_absent(self):
         native_images.compiler(self.prefix).unlink()
