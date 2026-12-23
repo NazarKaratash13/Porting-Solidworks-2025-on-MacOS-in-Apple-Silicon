@@ -165,6 +165,10 @@ pub struct ViewRecord {
     /// Panels lying over the view (FeatureManager, PropertyManager): not compared.
     #[serde(default)]
     pub covered: Vec<Rect>,
+    /// `covered` holds only windows above the view in z-order. False in runs recorded before the
+    /// guest checked it: there a window behind the view (meant to be hidden) may be among them.
+    #[serde(default)]
+    pub covered_on_top: bool,
 }
 
 /// The parts of the view that other windows cover. A window over half the view or more is what
@@ -179,6 +183,29 @@ pub fn covering(view: Rect, others: &[Rect]) -> Vec<Rect> {
     out.sort();
     out.dedup();
     out
+}
+
+/// Whether the window `panel` lies on top of the window `view` in the window tree. Each chain runs
+/// from the window itself up to the top level (`[self, parent, grandparent, …]`); `children(p)`
+/// gives the children of `p` in Win32 z-order, topmost first (GetWindow GW_CHILD, GW_HWNDNEXT).
+/// The two windows are compared through their ancestors that are siblings under the nearest common
+/// parent. A window behind the view is meant to be hidden by it: it is no panel over the view.
+/// When the order cannot be told (no common parent, a window missing from the list), it is not
+/// counted as on top.
+pub fn on_top(view_chain: &[u64], panel_chain: &[u64], children: &dyn Fn(u64) -> Vec<u64>) -> bool {
+    let Some((pi, common)) = panel_chain.iter().enumerate().skip(1).find(|(_, a)| view_chain.contains(a)) else {
+        return false;
+    };
+    let vi = view_chain.iter().position(|a| a == common).unwrap_or(0);
+    if vi == 0 {
+        return false; // the view holds the panel: it is part of the view
+    }
+    let (p, v) = (panel_chain[pi - 1], view_chain[vi - 1]);
+    let order = children(*common);
+    match (order.iter().position(|c| *c == p), order.iter().position(|c| *c == v)) {
+        (Some(a), Some(b)) => a < b,
+        _ => false,
+    }
 }
 
 pub fn parse_line(line: &str) -> Option<Event> {
@@ -283,6 +310,27 @@ pub fn unwrap_coordinate(v: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_windows_above_the_view_count_as_panels_over_it() {
+        // Frame 1 holds an MDI client 2 (holding the view 3) and the panes 4 and 5; 4 is above the
+        // client in z-order, 5 below it. Pane 4 holds a tree 6.
+        let children = |p: u64| -> Vec<u64> {
+            match p {
+                1 => vec![4, 2, 5],
+                2 => vec![3],
+                _ => vec![],
+            }
+        };
+        let view = [3, 2, 1];
+        assert!(on_top(&view, &[4, 1], &children));
+        assert!(on_top(&view, &[6, 4, 1], &children));
+        assert!(!on_top(&view, &[5, 1], &children));
+        // A child of the view, a window of another frame, a window missing from the list: no.
+        assert!(!on_top(&view, &[7, 3, 2, 1], &children));
+        assert!(!on_top(&view, &[8, 9], &children));
+        assert!(!on_top(&view, &[10, 1], &children));
+    }
 
     #[test]
     fn a_wrapped_negative_coordinate_is_restored() {
