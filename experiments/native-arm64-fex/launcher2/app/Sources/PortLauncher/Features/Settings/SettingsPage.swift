@@ -320,18 +320,23 @@ struct PortFilesSection: View {
         let id: String
         let title: String
         let path: String
+        /// The folder's name in a new place; nil for what config.json does not name (ANSYS Student).
+        var name: String?
     }
 
     private var items: [Item] {
         var list: [Item] = []
-        if let runtime = model.programList.runtimeApp { list.append(Item(id: "runtime", title: t("files.port.runtime"), path: runtime)) }
+        if let runtime = model.programList.runtimeApp { list.append(Item(id: "runtime", title: t("files.port.runtime"), path: runtime,
+                                                                              name: (runtime as NSString).lastPathComponent)) }
         for program in model.programList.programs {
             if let prefix = program.prefix, !list.contains(where: { $0.path == prefix }) {
-                list.append(Item(id: program.id, title: t("files.port.program", ["program": model.title(of: program)]), path: prefix))
+                list.append(Item(id: program.id, title: t("files.port.program", ["program": model.title(of: program)]), path: prefix,
+                                 name: program.source == "legacy" ? model.title(of: program) : nil))
             }
         }
         if let workspace = model.programList.workspace {
-            list.append(Item(id: "workspace", title: t("files.port.workspace", ["drive": "W:"]), path: workspace))
+            list.append(Item(id: "workspace", title: t("files.port.workspace", ["drive": "W:"]), path: workspace,
+                             name: (workspace as NSString).lastPathComponent))
         }
         return list
     }
@@ -348,8 +353,9 @@ struct PortFilesSection: View {
                     }
                     Spacer()
                     sizeView(item.path, f)
-                    if model.engine.capabilities.movesFiles {
-                        Button(t("action.move")) { model.unavailable("move_files") }.buttonStyle(.port(.secondary, .small))
+                    if model.engine.capabilities.movesFiles, let name = item.name {
+                        Button(t("action.move")) { model.mover.choose([MoveItem(path: item.path, name: name)]) }
+                            .buttonStyle(.port(.secondary, .small)).disabled(model.mover.isMoving)
                     }
                     IconButton(systemImage: "magnifyingglass", help: t("action.reveal"), size: 28) { SystemServices.reveal([item.path]) }
                 }
@@ -357,14 +363,34 @@ struct PortFilesSection: View {
                 .onAppear { model.measure(item.path) }
                 Hairline()
             }
+            ForEach(model.mover.kept) { kept in
+                KeptFolderRow(kept: kept)
+                Hairline()
+            }
             HStack {
                 Text(t("files.port.note")).font(Typography.small).foregroundStyle(Palette.sub)
                 Spacer()
-                if model.engine.capabilities.movesFiles {
-                    Button(t("files.port.move_all")) { model.unavailable("move_files") }.buttonStyle(.port(.secondary, .small))
+                if model.mover.isMoving {
+                    Button(t("move.show")) { model.modal = .moveFiles }.buttonStyle(.port(.secondary, .small))
+                } else if model.engine.capabilities.movesFiles, !everything.isEmpty {
+                    Button(t("files.port.move_all")) { model.mover.choose(everything) }.buttonStyle(.port(.secondary, .small))
                 }
             }
             .padding(.top, Space.m)
+        }
+    }
+
+    /// The programs and the Wine runtime. The documents stay: they are the user's own folder.
+    private var everything: [MoveItem] {
+        var taken: Set<String> = []
+        return items.filter { $0.id != "workspace" }.compactMap { item in
+            guard let first = item.name else { return nil }
+            var name = first, number = 2
+            while !taken.insert(name).inserted {
+                name = "\(first) (\(number))"
+                number += 1
+            }
+            return MoveItem(path: item.path, name: name)
         }
     }
 

@@ -93,6 +93,12 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             legacy::remove_custom(&state::roots()?, &arg::<String>(args, "program")?)?;
             to(true)
         }
+        "programs.moved" => {
+            let (roots, old, new) = (state::roots()?, arg::<String>(args, "from")?, arg::<String>(args, "to")?);
+            legacy::moved(&roots, &old, &new)?;
+            recents::moved(&roots, &old, &new)?;
+            to(true)
+        }
         "programs.record_launch" => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
             legacy::record_launch(&state::roots()?, &arg::<String>(args, "program")?, arg(args, "ok")?, opt(args, "code"), now)?;

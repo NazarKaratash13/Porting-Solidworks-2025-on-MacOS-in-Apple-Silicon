@@ -16,7 +16,7 @@ final class NativeEngine: PortEngine {
     private var launches: [UUID: AnyCancellable] = [:]
     private var products: [UUID: String] = [:]
     nonisolated let kind = "python"
-    nonisolated let capabilities = EngineCapabilities(prepares: false)
+    nonisolated let capabilities = EngineCapabilities(movesFiles: true, prepares: false)
 
     nonisolated func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent> {
         let (stream, events) = AsyncStream.makeStream(of: LaunchEvent.self)
@@ -120,5 +120,48 @@ final class NativeEngine: PortEngine {
 
     func showInstallerWizard() async {}
     func cancelInstall() async {}
+
+    // MARK: Moving
+
+    nonisolated func move(_ items: [MoveItem], to folder: URL) -> AsyncStream<MoveEvent> {
+        let (stream, events) = AsyncStream.makeStream(of: MoveEvent.self)
+        Task { @MainActor in
+            defer { events.finish() }
+            for item in items {
+                let end = await backend.move(item.path, to: folder, name: item.name) { stage, fraction in
+                    events.yield(.progress(path: item.path, stage: stage, fraction: fraction))
+                }
+                switch end {
+                case .done(let path, let left):
+                    events.yield(.moved(from: item.path, to: path ?? folder.appendingPathComponent(item.name).path, kept: left != nil))
+                case .cancelled:
+                    events.yield(.cancelled)
+                    return
+                case .failed(let reason):
+                    events.yield(.failed(reason))
+                    return
+                }
+            }
+            events.yield(.finished)
+        }
+        return stream
+    }
+
+    func cancelMove() async { backend.cancelMove() }
+
+    func keptFolders() async -> [KeptFolder] { backend.keptFolders.map { KeptFolder(old: $0.old, current: $0.current) } }
+
+    func restore(_ kept: KeptFolder) async -> String? { Self.reason(await backend.restoreFolder(old: kept.old)) }
+
+    func discard(_ kept: KeptFolder) async -> String? {
+        let end = await backend.discardFolder(old: kept.old)
+        if case .done(_, let left?) = end { return left }
+        return Self.reason(end)
+    }
+
+    private static func reason(_ end: PortBackend.MoveEnd) -> String? {
+        if case .failed(let reason) = end { return reason }
+        return nil
+    }
 }
 #endif

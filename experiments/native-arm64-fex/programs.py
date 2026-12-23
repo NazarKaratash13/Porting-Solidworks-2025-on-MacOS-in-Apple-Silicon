@@ -4,7 +4,9 @@
     programs.py scan PREFIX...
     programs.py install --config CONFIG.json --release DIR --cache DIR --prefix NEW --installer SETUP.exe [--from PREFIX]
     programs.py toolbox --config CONFIG.json --release DIR --cache DIR --prefix PREFIX KIT
-    programs.py move --config CONFIG.json SOURCE FOLDER [--name NAME]
+    programs.py move --config CONFIG.json SOURCE FOLDER [--name NAME] [--keep-old]
+    programs.py restore --config CONFIG.json OLD
+    programs.py discard --config CONFIG.json OLD
     programs.py recover --config CONFIG.json
 
 Every command prints one JSON object per line; the last one holds "finished" or "error". Nothing is
@@ -38,6 +40,7 @@ from windows_image import Image
 
 VERSION_RESOURCE = 16
 MOVING = "moving"
+MOVED = "moved"  # folders left at their old place by `move --keep-old`: [{"from", "to", "id"}]
 INSTALL_SPACE = 25 << 30  # the installer's files and the installation
 SERVER_STOP_TIMEOUT = 20  # pinned wineserver -k normally waits at most about 10.5 seconds
 # Wine's settings in the prefix the port is tested with: sharp text and lines on Retina displays, and no
@@ -300,26 +303,53 @@ def check_destination(source, folder, target):
             raise Problem("space", str(needed + (1 << 30)))
 
 
-def move(config_path, source, folder, name=None):
+def lock_programs(stack, config):
+    """Hold the locks of all installed programs: none runs, and none starts meanwhile."""
+    # A lock may lie in the folder that moves, so it is held through its file, not its name.
+    paths = set()
+    for entry in entries(config):
+        if entry.get("prefix"):
+            paths.update(prefix_lock_paths(config, entry["prefix"]))
+    for path in paths:
+        held = idle_lock(path)
+        if held:
+            stack.enter_context(held)
+
+
+def redirected(config, source, target, kept=()):
+    """The configuration led from `source` to `target`, with `kept` added to the old folders that remain."""
+    old = config.get(MOVED, [])
+    changed = rewritten({key: value for key, value in config.items() if key != MOVED}, source, target)
+    # Only where a folder has gone to follows this move; its old place stays what it is.
+    old = [item | {"to": rewritten(item["to"], source, target)} for item in old]
+    if old or kept:
+        changed[MOVED] = [*old, *kept]
+    return changed
+
+
+def kept_folder(path, target):
+    return {"from": str(path), "to": str(target), "id": path.stat().st_ino}
+
+
+def move(config_path, source, folder, name=None, keep_old=False):
     """Move a folder of the installation and lead the launcher's configuration to it.
 
     On the same disk it is renamed. To another disk it is copied and compared, and the old folder goes
-    only after the configuration names the new one; until then everything works from the old place."""
+    only after the configuration names the new one; until then everything works from the old place.
+    With `keep_old` it does not go at all: `restore` returns to it, `discard` deletes it."""
     source, folder = Path(source).resolve(strict=True), Path(folder).resolve(strict=True)
     target = folder / (name or source.name)
     with ExitStack() as stack:
         config = json.loads(config_path.read_text())
-        # The lock may lie in the folder that moves, so it is held through its file, not its name.
-        for path in {lock_path(entry) for entry in entries(config) if entry.get("prefix")}:
-            held = idle_lock(path)
-            if held:
-                stack.enter_context(held)
+        lock_programs(stack, config)
         check_destination(source, folder, target)
-        changed = rewritten(config, source, target)
+        copied = source.stat().st_dev != folder.stat().st_dev
+        changed = redirected(config, source, target,
+                             [kept_folder(source, target)] if copied and keep_old else [])
         record = {"from": str(source), "to": str(target)}
         write_json(config_path, config | {MOVING: record})
         try:
-            if source.stat().st_dev == folder.stat().st_dev:
+            if not copied:
                 source.rename(target)
                 relink(target, source, target)
             else:
@@ -343,7 +373,7 @@ def move(config_path, source, folder, name=None):
                 relink(source, target, source)
             write_json(config_path, config)
             raise
-        if source.exists():
+        if source.exists() and not keep_old:
             tell(stage="clean")
             try:
                 shutil.rmtree(source, ignore_errors=True)
@@ -351,6 +381,87 @@ def move(config_path, source, folder, name=None):
                 pass  # the move is complete; what is left of the old folder is reported
     left = str(source) if source.exists() else None
     tell(finished=True, path=str(target), left=left)
+
+
+def kept(config, old):
+    """The record of the folder `old` that a move left behind."""
+    for record in config.get(MOVED, []):
+        if record["from"] == str(old):
+            return record
+    raise Problem("missing", str(old))
+
+
+def present(path, inode=None):
+    """A real folder at `path`, and the one that was recorded, not another put there since."""
+    try:
+        state = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(state.st_mode) and inode in (None, state.st_ino)
+
+
+def lock_left(stack, config, folder):
+    """Hold the lock of a prefix that no configuration names any more. Other folders have none: a lock
+    file inside the Wine bundle would break its signature."""
+    if (folder / "system.reg").is_file():
+        for path in prefix_lock_paths(config, folder):
+            held = idle_lock(path)
+            if held:
+                stack.enter_context(held)
+
+
+def restore(config_path, old):
+    """Go back to the folder a move has left at its old place. The copy stays and becomes the one left over."""
+    with ExitStack() as stack:
+        config = json.loads(config_path.read_text())
+        record = kept(config, old)
+        source, target = Path(record["from"]), Path(record["to"])
+        if not present(source, record.get("id")):
+            raise Problem("missing", str(source))
+        lock_programs(stack, config)
+        lock_left(stack, config, source)
+        config[MOVED] = [item for item in config[MOVED] if item is not record]
+        # A copy on a disk that is not connected cannot be deleted from here: it is not kept track of.
+        copy_left = [kept_folder(target, source)] if present(target) else []
+        changed = redirected(config, target, source, copy_left)
+        if not changed.get(MOVED):
+            changed.pop(MOVED, None)
+        write_json(config_path, changed)
+    tell(finished=True, path=str(source), left=str(target) if copy_left else None)
+
+
+def uses(value, folder):
+    """Whether any path of a configuration lies in `folder`."""
+    if isinstance(value, dict):
+        return any(uses(item, folder) for item in value.values())
+    if isinstance(value, list):
+        return any(uses(item, folder) for item in value)
+    return isinstance(value, str) and value.startswith("/") and any(
+        inside(path, folder) for path in (Path(value), Path(os.path.realpath(value))))
+
+
+def discard(config_path, old):
+    """Delete the folder a move has left at its old place, which the user has confirmed."""
+    with ExitStack() as stack:
+        config = json.loads(config_path.read_text())
+        record = kept(config, old)
+        source, target = Path(record["from"]), Path(record["to"])
+        rest = {key: value for key, value in config.items() if key != MOVED}
+        others = [item for item in config[MOVED] if item is not record]
+        if present(source, record.get("id")):
+            if not present(target):
+                raise Problem("missing", str(target))  # the only copy at hand is the old one
+            if uses(rest, source) or uses([item["to"] for item in others], source) or inside(target, source):
+                raise Problem("inside", str(source))
+            lock_programs(stack, config)
+            lock_left(stack, config, source)
+            tell(stage="clean")
+            shutil.rmtree(source, ignore_errors=True)
+        # Something else at that place is not ours to delete: only the record goes.
+        if not present(source, record.get("id")):
+            write_json(config_path, rest | ({MOVED: others} if others else {}))
+    left = present(source, record.get("id"))
+    tell(finished=True, path=str(target), left=str(source) if left else None)
 
 
 def recover(config_path):
@@ -361,7 +472,10 @@ def recover(config_path):
         source, target = Path(record["from"]), Path(record["to"])
         if target.exists() and not source.exists():
             relink(target, source, target)
-            config = rewritten(config, source, target)
+            config = redirected(config, source, target)
+        elif target.exists():
+            # The compared copy was in place and only the configuration was missing.
+            config = redirected(config, source, target, [kept_folder(source, target)])
         else:
             shutil.rmtree(target.with_name(f".{target.name}.partial"), ignore_errors=True)
         write_json(config_path, config)
@@ -809,6 +923,12 @@ def main():
     item.add_argument("source", type=Path)
     item.add_argument("folder", type=Path)
     item.add_argument("--name")
+    item.add_argument("--keep-old", action="store_true", help="Leave the old folder when the files were copied")
+    for command, text in (("restore", "Return to the folder a move has left at its old place"),
+                          ("discard", "Delete the folder a move has left at its old place")):
+        item = commands.add_parser(command, help=text)
+        item.add_argument("--config", type=Path, required=True)
+        item.add_argument("old", type=Path)
     item = commands.add_parser("run", help="Run a Windows program of the user's with the generic profile")
     item.add_argument("--config", type=Path, required=True)
     item.add_argument("--release", type=Path, required=True, help="The CADNativeUI modules of the launcher")
@@ -831,7 +951,11 @@ def main():
             tell(finished=True, prefixes=[{"prefix": str(path), "programs": [
                 program | {"toolbox": toolbox_ready(path, program)} for program in installed(path)]} for path in args.prefixes])
         elif args.command == "move":
-            move(args.config, args.source, args.folder, args.name)
+            move(args.config, args.source, args.folder, args.name, args.keep_old)
+        elif args.command == "restore":
+            restore(args.config, args.old)
+        elif args.command == "discard":
+            discard(args.config, args.old)
         elif args.command == "recover":
             recover(args.config)
         elif args.command == "run":

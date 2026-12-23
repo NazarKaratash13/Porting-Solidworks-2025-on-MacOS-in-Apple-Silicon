@@ -23,6 +23,7 @@ final class AppModel {
     let launches: LaunchController
     let updates: UpdateController
     let installer = InstallerModel()
+    let mover = MoveController()
 
     var products: [Product] = []
     var settings: PortSettings
@@ -78,6 +79,7 @@ final class AppModel {
         launches.model = self
         updates.model = self
         installer.model = self
+        mover.model = self
     }
 
     static var emptySettings: PortSettings {
@@ -99,8 +101,10 @@ final class AppModel {
         if let native = engine as? NativeEngine {
             native.backend.setLanguage(t.language)
             await native.backend.restore()
+            reloadPrograms()  // an interrupted move may have been finished
         }
         #endif
+        await mover.refresh()
         if env.arguments.contains("--launch"), let program = defaultProgram(of: "solidworks") {
             launchWithoutFile(program)
         }
@@ -364,6 +368,16 @@ final class AppModel {
         Task {
             let size = await Task.detached(priority: .utility) { CoreAPI.diskUsage(path: path) }.value
             folderSizes[path] = size
+        }
+    }
+
+    /// Reads the port's folders again after a move.
+    func portFilesChanged() async {
+        folderSizes = [:]
+        reloadPrograms()
+        await reloadRecents()
+        for path in Set([programList.runtimeApp, programList.workspace].compactMap { $0 } + programList.programs.compactMap(\.prefix)) {
+            measure(path)
         }
     }
 

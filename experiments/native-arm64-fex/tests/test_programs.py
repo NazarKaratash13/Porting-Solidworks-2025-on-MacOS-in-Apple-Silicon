@@ -774,6 +774,104 @@ class ProgramTests(unittest.TestCase):
             self.toolbox(empty)
         self.assertEqual(problem.exception.code, "toolboxKit")
 
+    def second_disk(self):
+        """Another file system: a disk image on the Mac, the memory disk elsewhere."""
+        if sys.platform == "darwin":
+            return self.disk("APFS")
+        memory = Path("/dev/shm")
+        if not memory.is_dir() or memory.stat().st_dev == self.root.stat().st_dev:
+            self.skipTest("no second file system")
+        self.enterContext(patch("programs.copy", lambda source, target: sp.run(["cp", "-a", source, target], check=True)))
+        self.enterContext(patch("programs.contents", lambda path: Path(path).read_bytes()))
+        return Path(self.enterContext(tempfile.TemporaryDirectory(dir=memory))).resolve()
+
+    def keep(self):
+        """Moves the prefix to another disk with the old folder kept; returns the new place."""
+        (self.prefix / "system.reg").write_text("WINE REGISTRY")
+        target = self.second_disk() / "SOLIDWORKS 2025"
+        messages = self.call(programs.move, self.config, self.prefix, target.parent, target.name, True)
+        self.assertEqual(messages[-1], {"finished": True, "path": str(target), "left": str(self.prefix)})
+        return target
+
+    def test_the_old_folder_stays_until_it_is_discarded(self):
+        target = self.keep()
+        config = self.read()
+        self.assertEqual((config["prefix"], config["programs"][0]["prefix"]), (str(target), str(target / "nested")))
+        self.assertEqual([(item["from"], item["to"]) for item in config[programs.MOVED]], [(str(self.prefix), str(target))])
+        self.assertEqual((self.prefix / "inside/й.txt").read_text(), "text")
+        messages = self.call(programs.discard, self.config, self.prefix)
+        self.assertEqual(messages[-1], {"finished": True, "path": str(target), "left": None})
+        self.check_moved(target)
+        self.assertNotIn(programs.MOVED, self.read())
+
+    def test_returns_to_the_old_folder(self):
+        before, target = self.read(), self.keep()
+        self.call(programs.restore, self.config, self.prefix)
+        config = self.read()
+        left = config.pop(programs.MOVED)
+        self.assertEqual(config, before)
+        self.assertEqual([(item["from"], item["to"]) for item in left], [(str(target), str(self.prefix))])
+        self.call(programs.discard, self.config, target)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.read(), before)
+        self.assertTrue((self.prefix / "inside/й.txt").is_file())
+
+    def test_returns_when_the_new_disk_is_gone(self):
+        before, target = self.read(), self.keep()
+        target.rename(target.with_name("elsewhere"))
+        with self.assertRaises(programs.Problem):  # the old folder is the only copy at hand
+            self.call(programs.discard, self.config, self.prefix)
+        self.assertTrue((self.prefix / "inside/й.txt").is_file())
+        self.call(programs.restore, self.config, self.prefix)
+        self.assertEqual(self.read(), before)
+
+    def test_deletes_only_the_folder_it_left(self):
+        target = self.keep()
+        for path in (self.other, target, self.root):
+            with self.subTest(path=path), self.assertRaises(programs.Problem):
+                self.call(programs.discard, self.config, path)
+        self.prefix.rename(self.root / "aside")
+        self.prefix.mkdir()  # another folder at the old place
+        (self.prefix / "mine.txt").write_text("mine")
+        self.call(programs.discard, self.config, self.prefix)
+        self.assertEqual((self.prefix / "mine.txt").read_text(), "mine")
+        self.assertNotIn(programs.MOVED, self.read())
+
+    def test_a_kept_folder_in_use_is_not_deleted(self):
+        target = self.keep()
+        config = self.read()
+        self.save(config | {"local_workspace": str(self.prefix / "drive_c")})
+        with self.assertRaises(programs.Problem) as caught:
+            self.call(programs.discard, self.config, self.prefix)
+        self.assertEqual(caught.exception.code, "inside")
+        self.save(config)
+        for path in (self.lock, target / ".swv3-fex.lock", self.prefix / ".swv3-fex.lock"):
+            for command in (programs.discard, programs.restore):
+                with self.subTest(path=path, command=command.__name__), path.open("w") as file:
+                    fcntl.flock(file, fcntl.LOCK_EX)
+                    with self.assertRaises(programs.Problem) as caught:
+                        self.call(command, self.config, self.prefix)
+                    self.assertEqual(caught.exception.code, "busy")
+        self.assertEqual(self.read(), config)
+        self.assertTrue((self.prefix / "inside/й.txt").is_file())
+
+    def test_a_later_move_keeps_track_of_the_old_folder(self):
+        target = self.keep()
+        self.call(programs.move, self.config, target, target.parent, "Renamed", True)
+        record, = self.read()[programs.MOVED]
+        self.assertEqual((record["from"], record["to"]), (str(self.prefix), str(target.with_name("Renamed"))))
+        self.call(programs.discard, self.config, self.prefix)
+        self.check_moved(target.with_name("Renamed"))
+
+    def test_recovers_a_move_cut_off_before_the_configuration(self):
+        before, target = self.read(), self.keep()
+        self.save(before | {programs.MOVING: {"from": str(self.prefix), "to": str(target)}})
+        self.call(programs.recover, self.config)
+        config = self.read()
+        self.assertEqual(config["prefix"], str(target))
+        self.assertEqual(config[programs.MOVED][0]["from"], str(self.prefix))
+        self.assertTrue((self.prefix / "inside/й.txt").is_file())
+
     def test_recovers_an_interrupted_move(self):
         target = self.other / "SOLIDWORKS 2025"
         before = self.read()

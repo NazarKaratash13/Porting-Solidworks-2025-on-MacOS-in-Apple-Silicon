@@ -67,6 +67,11 @@ public enum CoreAPI {
         let _: Bool = try Core.call("programs.remove_custom", ["program": program])
     }
 
+    /// The programs the user added and the recent documents follow a folder of the port that has moved.
+    public static func programsMoved(from: String, to: String) throws {
+        let _: Bool = try Core.call("programs.moved", ["from": from, "to": to])
+    }
+
     public static func installedLanguages(program: String) -> [String] {
         (try? Core.call("programs.languages", ["program": program], as: [String].self)) ?? []
     }
