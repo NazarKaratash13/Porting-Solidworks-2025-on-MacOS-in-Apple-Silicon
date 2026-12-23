@@ -71,7 +71,7 @@ profiles are left alone. Parallel immediate-mode workers and experimental
 diagnostic logging are off. No proprietary executable is patched and no
 hardware capability or GPU identity is overridden. Following a forced process
 kill, preserve the `SWV3Profile-*` registry backup and `.swv3-fex-original-*`
-DLL backups. The launcher reports any unfinished registry transaction before opening Wine or staging DLLs. Verify and restore the original settings before launching again; do not delete the registry backup just to dismiss the warning.
+DLL backups. The next launch finishes an unfinished registry transaction before staging DLLs: it removes the `Workarounds=0` value it had added and restores the `Current` key from `current.reg`, as a clean exit does, and checks the result (`transaction.json` in the folder records the step the session reached). The state the crash left is exported to `before-recovery.reg` first. When anything is unexpected (an unreadable journal, an incomplete backup, files of someone else, a failed check) the launch stops and every file is kept; do not delete the registry backup just to dismiss that warning. A folder from a launcher older than this has no journal: its `Current` key is restored and the vendor value is left as found. Staged modules are recovered the same way before they are staged again: the `.swv3-fex-original-*` module goes back in place (a `.swv3-fex-added-*` marker means there was none, and the copy is removed). A module in place that is not the current candidate, for example after an update, is kept as `.swv3-fex-unknown-*` rather than overwritten.
 
 ## Measured result on MyCNC
 
