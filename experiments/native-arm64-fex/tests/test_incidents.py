@@ -15,7 +15,8 @@ from launch import Registry, release_watcher, digest
 
 FEX = Path(__file__).resolve().parents[1]
 MINGW = shutil.which("x86_64-w64-mingw32-gcc")
-WINE = next((w for w in ("/usr/lib/wine/wine64", shutil.which("wine64") or "") if w and Path(w).is_file()), None)
+# SW_TEST_WINE: the wine of the port on a Mac (…/MetalSharp-Wine.app/Contents/MacOS/wine), its server beside it.
+WINE = os.environ.get("SW_TEST_WINE") or next((w for w in ("/usr/lib/wine/wine64", shutil.which("wine64") or "") if w and Path(w).is_file()), None)
 
 
 class NoRegistry:
@@ -164,7 +165,11 @@ class IncidentTests(unittest.TestCase):
             release_watcher(release)
 
 
-@unittest.skipUnless(MINGW and WINE and os.environ.get("DISPLAY"), "needs MinGW, Wine and a display")
+SERVER = str(Path(WINE).with_name("wineserver")) if os.environ.get("SW_TEST_WINE") else "wineserver"
+
+
+@unittest.skipUnless(MINGW and WINE and (os.environ.get("DISPLAY") or os.environ.get("SW_TEST_WINE")),
+                     "needs MinGW, Wine and a display")
 class WineTests(unittest.TestCase):
     """The recorder against programs that go wrong on purpose, in an ordinary Wine."""
 
@@ -179,13 +184,15 @@ class WineTests(unittest.TestCase):
             sp.run([*flags, FEX / "incident-recorder" / source, "-o", root / name, "-luser32"], check=True)
         cls.env = {k: v for k, v in os.environ.items() if not k.startswith("WINE")} | {
             "WINEPREFIX": str(cls.prefix), "WINEDEBUG": "-all,err+all", "WINEDLLOVERRIDES": "winedbg.exe=d;mscoree,mshtml="}
-        sp.run([WINE, "wineboot", "-i"], env=cls.env, check=True, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=120)
+        if SERVER != "wineserver":
+            cls.env["WINESERVER"] = SERVER
+        sp.run([WINE, "wineboot", "-i"], env=cls.env, check=True, stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=300)
         cls.wait()
         shutil.copyfile(root / "faulty.exe", cls.prefix / "drive_c/faulty.exe")
 
     @classmethod
     def wait(cls):
-        sp.run(["wineserver", "-w"], env=cls.env, check=True, timeout=60)
+        sp.run([SERVER, "-w"], env=cls.env, check=True, timeout=60)
 
     def session(self, mode, *times):
         folder = self.root / mode
@@ -202,7 +209,10 @@ class WineTests(unittest.TestCase):
             self.wait()
         self.wait()
         self.assertEqual(incidents.debugger_of(self.prefix), incidents.WINE_DEBUGGER)
-        return [json.loads(p.read_text()) for p in folder.glob("2*/incident.json")]
+        found = [json.loads(p.read_text()) for p in folder.glob("2*/incident.json")]
+        if os.environ.get("SW_TEST_KEEP"):
+            shutil.copytree(folder, Path(os.environ["SW_TEST_KEEP"]) / mode) if folder.is_dir() else None
+        return found
 
     def test_a_bad_read_has_its_function_and_its_caller(self):
         incident, = self.session("read")

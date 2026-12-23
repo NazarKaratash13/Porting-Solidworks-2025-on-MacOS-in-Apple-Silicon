@@ -43,3 +43,5 @@ python3 -m unittest discover -s experiments/native-arm64-fex/tests -p test_incid
 ```
 
 Тесты `WineTests` собирают `tests/faulty.c`, который падает, зависает и портит окна нарочно. Им нужны MinGW, Wine и дисплей (на Linux подходит Xvfb), иначе они пропускаются.
+
+На Mac тем же тестам нужен движок порта: `SW_TEST_WINE=…/MetalSharp-Wine.app/Contents/MacOS/wine`. Они сами создают пустой префикс и удаляют его. `SW_TEST_KEEP=<папка>` сохраняет записанные отчёты.
