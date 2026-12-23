@@ -1,0 +1,548 @@
+diff --git a/src/wine/include/wmgl_wine.h b/src/wine/include/wmgl_wine.h
+index c33f56a..abfa009 100644
+--- a/src/wine/include/wmgl_wine.h
++++ b/src/wine/include/wmgl_wine.h
+@@ -201,6 +201,15 @@ struct wmgl_swap_buffers_params
+     UINT64 hdc;
+     struct wmgl_window_placement window;
+     BOOL ret;
++    UINT still;      /* out: still samples the core would like (still.c) */
++};
++
++/* still_frame: the next frame of a window is a still sample (wmgl_surface_still). */
++struct wmgl_still_frame_params
++{
++    UINT64 hwnd;
++    UINT sample, count;
++    UINT ret;        /* out: how many are wanted after the last frame */
+ };
+ 
+ struct wmgl_swap_interval_params
+diff --git a/src/wine/pe/still.c b/src/wine/pe/still.c
+new file mode 100644
+index 0000000..e0cc28d
+--- /dev/null
++++ b/src/wine/pe/still.c
+@@ -0,0 +1,218 @@
++/* A picture that stands still, drawn again.
++ *
++ * An Apple GPU has 4 samples per pixel (M1 to M4), and SOLIDWORKS pays for them
++ * in every frame. A view nobody turns can have more for nothing: once it has
++ * stood still for a moment, its window is asked to paint a few more times, the
++ * core draws each frame shifted by another part of a pixel and shows their
++ * average (wmgl_surface_still, include/winemetalgl/driver.h). Painting is what
++ * the program does anyway when a window above it goes away. Input stops it:
++ * the timer's messages come after the user's, one frame is asked for at a
++ * time, and none while a mouse button is down. */
++#include "wmgl_pe.h"
++
++#define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
++
++#define STILL_DELAY 150    /* ms without a frame of the program's own before the first one asked for */
++#define STILL_NEXT 10      /* ms to the next one: input goes first */
++#define STILL_SLOWEST 200  /* ms: a window that takes longer to paint, its GPU time included, is left alone */
++#define STILL_LONGEST 1500 /* ms for all of them: fewer when the window is slow */
++#define STILL_FEWEST 4
++#define STILL_ROUNDS 3     /* without input between them: the painting itself may make the program draw */
++#define STILL_FAILURES 3   /* paints that gave no frame, before the window is left alone */
++
++struct still_view
++{
++    HWND hwnd;
++    UINT_PTR timer;
++    UINT period;    /* the timer's */
++    UINT count;     /* frames wanted */
++    UINT sample;    /* the last one drawn */
++    UINT frames;    /* the program's swaps during a paint asked for */
++    UINT answer;    /* the core's after the last of them */
++    UINT rounds, failures;
++    DWORD drawn;    /* when the program last drew by itself */
++    DWORD input;    /* the last input when the frames were last asked for */
++    DWORD spent;    /* ms the frames took so far */
++    BOOL asking;
++    const char *reason;  /* why no frame is asked for, as last logged */
++};
++
++/* Of the thread's own windows: the timers and the paints are its messages. */
++static __thread struct still_view views[4];
++
++/* GetTickCount moves in steps of 16 ms, about a frame. */
++static DWORD milliseconds(void)
++{
++    LARGE_INTEGER ticks, frequency;
++    QueryPerformanceCounter( &ticks );
++    QueryPerformanceFrequency( &frequency );
++    return ticks.QuadPart / frequency.QuadPart * 1000 + ticks.QuadPart % frequency.QuadPart * 1000 / frequency.QuadPart;
++}
++
++static DWORD last_input(void)
++{
++    LASTINPUTINFO info = { .cbSize = sizeof(info) };
++    return GetLastInputInfo( &info ) ? info.dwTime : 0;
++}
++
++static void CALLBACK still_timer( HWND hwnd, UINT message, UINT_PTR id, DWORD now );
++
++static void set_timer( struct still_view *view, UINT period )
++{
++    if (view->timer && view->period == period) return;
++    view->timer = SetTimer( NULL, view->timer, period, still_timer );
++    view->period = period;
++}
++
++static void stop( struct still_view *view )
++{
++    if (view->timer) KillTimer( NULL, view->timer );
++    view->timer = 0;
++    view->sample = 0;
++}
++
++static UINT tell_core( HWND hwnd, UINT sample, UINT count )
++{
++    struct wmgl_still_frame_params params = { .hwnd = (UINT64)(ULONG_PTR)hwnd, .sample = sample, .count = count };
++    if (wmgl_unix_call( unix_wmgl_still_frame, &params )) return 0;
++    return params.ret;
++}
++
++/* What there is to wait for: the user, or the window's own painting. NULL: nothing. */
++static const char *not_quiet( HWND hwnd )
++{
++    if (!IsWindowVisible( hwnd )) return "it is hidden";
++    if (GetInputState()) return "input waits";
++    if (GetUpdateRect( hwnd, NULL, FALSE )) return "it has something to paint";
++    if ((GetAsyncKeyState( VK_LBUTTON ) | GetAsyncKeyState( VK_MBUTTON ) | GetAsyncKeyState( VK_RBUTTON )) & 0x8000)
++        return "a mouse button is down";
++    return NULL;
++}
++
++/* A line for every change: a picture that does not get better looks like one that was not asked to. */
++static void note( struct still_view *view, const char *reason )
++{
++    if (reason && reason != view->reason) WMGL_TRACE( "window %p: no still samples now: %s\n", view->hwnd, reason );
++    view->reason = reason;
++}
++
++static void ask_for_frame( struct still_view *view )
++{
++    const HWND hwnd = view->hwnd;
++    const UINT sample = view->sample + 1;
++    DWORD start;
++
++    if (sample == 1)
++    {
++        view->input = last_input();
++        view->rounds++;
++        view->spent = 0;
++    }
++    tell_core( hwnd, sample, view->count );
++    view->frames = view->answer = 0;
++    view->asking = TRUE;
++    start = milliseconds();
++    RedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_NOERASE | RDW_NOCHILDREN | RDW_UPDATENOW );
++    view->spent += milliseconds() - start;
++    view->asking = FALSE;
++    if (view->hwnd != hwnd) return;  /* destroyed while painting */
++    if (view->frames != 1 || !view->answer)
++    {
++        tell_core( hwnd, 0, 0 );
++        if (++view->failures == STILL_FAILURES)
++            WMGL_INFO( "window %p: painting it gives %u frames, answer %u: no still samples\n", hwnd, view->frames,
++                       view->answer );
++        stop( view );
++        return;
++    }
++    view->failures = 0;
++    view->sample = sample;
++    if (sample == 1)
++    {
++        if (view->spent > STILL_SLOWEST)
++        {
++            WMGL_TRACE( "window %p: no still samples, one takes %lu ms\n", hwnd, view->spent );
++            stop( view );
++            return;
++        }
++        if (view->spent * view->count > STILL_LONGEST) view->count = max( STILL_FEWEST, STILL_LONGEST / view->spent );
++    }
++    if (sample < view->count)
++    {
++        set_timer( view, STILL_NEXT );
++        return;
++    }
++    WMGL_TRACE( "window %p: %u still samples in %lu ms\n", hwnd, sample, view->spent );
++    stop( view );
++}
++
++static void CALLBACK still_timer( HWND hwnd, UINT message, UINT_PTR id, DWORD now )
++{
++    struct still_view *view = NULL;
++    const char *reason;
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(views); i++)
++        if (views[i].timer == id) view = &views[i];
++    if (!view)
++    {
++        KillTimer( NULL, id );
++        return;
++    }
++    if (view->asking) return;  /* painting runs a message loop of its own */
++    if (!IsWindow( view->hwnd ))
++    {
++        stop( view );
++        memset( view, 0, sizeof(*view) );
++        return;
++    }
++    if (milliseconds() - view->drawn < STILL_DELAY) return;  /* the timer comes again */
++    note( view, reason = not_quiet( view->hwnd ) );
++    if (reason)
++    {
++        view->sample = 0;
++        set_timer( view, STILL_DELAY );
++        return;
++    }
++    ask_for_frame( view );
++}
++
++/* After every swap: the program has drawn the window. `wanted`: how many still samples the core would like. */
++void wmgl_still_swapped( HWND hwnd, UINT wanted )
++{
++    struct still_view *view = NULL, *unused = NULL;
++    unsigned int i;
++
++    if (!hwnd) return;
++    for (i = 0; i < ARRAY_SIZE(views); i++)
++    {
++        if (views[i].hwnd == hwnd) view = &views[i];
++        else if (!unused && !views[i].asking && (!views[i].hwnd || !IsWindow( views[i].hwnd ))) unused = &views[i];
++    }
++    if (view && view->asking)
++    {
++        view->frames++;
++        view->answer = wanted;
++        return;
++    }
++    if (!view)
++    {
++        if (!wanted || !unused || GetWindowThreadProcessId( hwnd, NULL ) != GetCurrentThreadId()) return;
++        view = unused;
++        stop( view );
++        memset( view, 0, sizeof(*view) );
++        view->hwnd = hwnd;
++    }
++    view->sample = 0;
++    view->drawn = milliseconds();
++    if (view->input != last_input()) view->rounds = 0;
++    if (!wanted || view->failures >= STILL_FAILURES || view->rounds >= STILL_ROUNDS)
++    {
++        note( view, !wanted ? "the core wants none" : view->failures >= STILL_FAILURES ? "painting did not give them"
++                                                                                       : "no input since the last ones" );
++        stop( view );
++        return;
++    }
++    view->count = wanted;
++    set_timer( view, STILL_DELAY );
++}
+diff --git a/src/wine/pe/winemetalgl.c b/src/wine/pe/winemetalgl.c
+index 633d422..8e67367 100644
+--- a/src/wine/pe/winemetalgl.c
++++ b/src/wine/pe/winemetalgl.c
+@@ -1251,6 +1251,7 @@ BOOL WINAPI wglSwapBuffers( HDC hdc )
+     if (!(InterlockedIncrement( (LONG *)&window_checks ) % 64)) forget_destroyed_windows();
+     window_placement( hdc, &params.window );
+     if (wmgl_unix_call( unix_wmgl_swap_buffers, &params )) return FALSE;
++    wmgl_still_swapped( (HWND)(ULONG_PTR)params.window.hwnd, params.still );
+     return params.ret;
+ }
+ 
+diff --git a/src/wine/pe/wmgl_pe.h b/src/wine/pe/wmgl_pe.h
+index 1da9571..27b4718 100644
+--- a/src/wine/pe/wmgl_pe.h
++++ b/src/wine/pe/wmgl_pe.h
+@@ -168,6 +168,9 @@ void WINAPI glPixelStorei( GLenum pname, GLint param );
+ void upscalegl_init( HMODULE module, const char *setting );
+ BOOL upscalegl_render_size( HWND hwnd, int width, int height, int *render_width, int *render_height );
+ 
++/* A picture that stands still, drawn again with more samples (still.c): after every swap. */
++void wmgl_still_swapped( HWND hwnd, UINT wanted );
++
+ /* Logging (winemetalgl.c): through winemetalgl.so into the core's log
+  * (category "pe"), to stderr before the unix side is up. Levels: 0 error,
+  * 1 warning, 2 info, 3 trace; wmgl_log_max is the highest the log keeps. */
+diff --git a/src/wine/unix/unix_main.c b/src/wine/unix/unix_main.c
+index 14596de..0dbff93 100644
+--- a/src/wine/unix/unix_main.c
++++ b/src/wine/unix/unix_main.c
+@@ -77,6 +77,7 @@ static BOOL load_core(void)
+ #undef LOAD
+     *(void **)&wmgl.version = dlsym( handle, "wmgl_version" );
+     *(void **)&wmgl.surface_retain = dlsym( handle, "wmgl_surface_retain" );
++    *(void **)&wmgl.surface_still = dlsym( handle, "wmgl_surface_still" );
+     *(void **)&wmgl.surface_set_output = dlsym( handle, "wmgl_surface_set_output" );
+     if (!dlsym( handle, "wmgl_log_write" ))
+         WMGL_ERR( "this WineMetalGL core is older than the module (it has no log): messages go to stderr\n" );
+diff --git a/src/wine/unix/unix_wgl.c b/src/wine/unix/unix_wgl.c
+index efc821e..945cd4c 100644
+--- a/src/wine/unix/unix_wgl.c
++++ b/src/wine/unix/unix_wgl.c
+@@ -719,6 +719,7 @@ NTSTATUS wmgl_unix_swap_buffers( void *args )
+      * compositor would; SwapBuffers itself succeeds. Presenting may wait for
+      * a drawable: not under the lock. */
+     wmgl.surface_swap( surface );
++    params->still = wmgl.surface_still ? wmgl.surface_still( surface, 0, 0 ) : 0;
+     if (frame) wmgl_window_frame_presented( frame );
+     if (retained) wmgl.surface_destroy( surface );
+     params->ret = TRUE;
+@@ -728,6 +729,20 @@ done:
+     return STATUS_SUCCESS;
+ }
+ 
++/* The window's picture stands still, and the PE side has the program draw it again (still.c). */
++NTSTATUS wmgl_unix_still_frame( void *args )
++{
++    struct wmgl_still_frame_params *params = args;
++    struct window *window;
++
++    params->ret = 0;
++    pthread_mutex_lock( &wgl_lock );
++    if (wmgl.surface_still && (window = find_window( params->hwnd, FALSE )) && window->surface)
++        params->ret = wmgl.surface_still( window->surface, params->sample, params->count );
++    pthread_mutex_unlock( &wgl_lock );
++    return STATUS_SUCCESS;
++}
++
+ NTSTATUS wmgl_unix_swap_interval( void *args )
+ {
+     struct wmgl_swap_interval_params *params = args;
+@@ -737,6 +752,8 @@ NTSTATUS wmgl_unix_swap_interval( void *args )
+     params->ret = FALSE;
+     if (current_context && (window = find_window( current_draw_hwnd, FALSE )) && window->surface)
+     {
++        if (window->interval != params->interval)
++            WMGL_TRACE( "window %#llx: swap interval %d\n", (unsigned long long)window->hwnd, params->interval );
+         window->interval = params->interval;
+         wmgl.surface_flush( window->surface, WMGL_FLUSH_INTERVAL, window->width, window->height, window->interval );
+         params->ret = TRUE;
+diff --git a/src/wine/unix/wmgl_unix.h b/src/wine/unix/wmgl_unix.h
+index d9480f4..b23b01e 100644
+--- a/src/wine/unix/wmgl_unix.h
++++ b/src/wine/unix/wmgl_unix.h
+@@ -33,6 +33,7 @@ struct wmgl_core
+     void (*surface_destroy)( void *surface );
+     void (*surface_flush)( void *surface, unsigned int flags, int width, int height, int interval );
+     int (*surface_swap)( void *surface );
++    int (*surface_still)( void *surface, int sample, int count );  /* NULL on older cores */
+     void (*surface_set_output)( void *surface, int width, int height );  /* NULL: an older core */
+     void *(*context_create)( int format, void *share, const int *attribs, int *error );
+     void (*context_destroy)( void *context );
+diff --git a/tests/wine/still_test.c b/tests/wine/still_test.c
+new file mode 100644
+index 0000000..5557a23
+--- /dev/null
++++ b/tests/wine/still_test.c
+@@ -0,0 +1,193 @@
++/* src/wine/pe/still.c with a window that counts its paints, and a core that says yes: run under any Wine,
++ * without OpenGL.
++ *   x86_64-w64-mingw32-gcc -Isrc/wine/include -Isrc/wine/pe -IGEN tests/wine/still_test.c src/wine/pe/still.c -o still_test.exe
++ * (GEN: the output of tools/gen/wine_gen.py) */
++#include "wmgl_pe.h"
++#include "wine_gl_params.gen.h"
++
++int wmgl_log_max = 3;
++
++static UINT wanted = 16, told_sample, told_count, samples[64], sample_count, own_paints;
++static BOOL fits = TRUE, swaps = TRUE, twice;
++static DWORD paint_ms;
++static int failures;
++
++void wmgl_log( int level, const char *format, ... )
++{
++    va_list args;
++    va_start( args, format );
++    vprintf( format, args );
++    va_end( args );
++}
++
++NTSTATUS wmgl_unix_call( unsigned int code, void *args )
++{
++    struct wmgl_still_frame_params *params = args;
++    if (code != unix_wmgl_still_frame) return -1;
++    told_sample = params->sample;
++    told_count = params->count;
++    params->ret = 0;
++    return 0;
++}
++
++static void swap( HWND hwnd )
++{
++    const UINT sample = told_sample;
++    if (sample && sample_count < 64) samples[sample_count++] = sample;
++    if (!sample) own_paints++;
++    told_sample = 0;
++    wmgl_still_swapped( hwnd, sample ? (fits ? told_count : 0) : wanted );
++}
++
++static LRESULT CALLBACK window_proc( HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam )
++{
++    PAINTSTRUCT paint;
++    if (message != WM_PAINT) return DefWindowProcW( hwnd, message, wparam, lparam );
++    BeginPaint( hwnd, &paint );
++    EndPaint( hwnd, &paint );
++    if (paint_ms) Sleep( paint_ms );
++    if (swaps) swap( hwnd );
++    if (twice) swap( hwnd );
++    return 0;
++}
++
++static void run( DWORD ms )
++{
++    const DWORD end = GetTickCount() + ms;
++    MSG message;
++    while ((LONG)(end - GetTickCount()) > 0)
++    {
++        while (PeekMessageW( &message, 0, 0, 0, PM_REMOVE )) DispatchMessageW( &message );
++        MsgWaitForMultipleObjects( 0, NULL, FALSE, 5, QS_ALLINPUT );
++    }
++}
++
++static void move_mouse(void)
++{
++    static int x = 300;
++    Sleep( 20 );  /* another tick */
++    SetCursorPos( ++x, 300 );
++    mouse_event( MOUSEEVENTF_MOVE, 1, 0, 0, 0 );
++    run( 30 );
++}
++
++/* The program draws by itself after input. */
++static void draw( HWND hwnd )
++{
++    move_mouse();
++    sample_count = own_paints = 0;
++    RedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
++}
++
++static void check( BOOL ok, const char *what )
++{
++    printf( "%s: %s (samples %u, own paints %u)\n", ok ? "ok" : "FAILED", what, sample_count, own_paints );
++    if (!ok) failures++;
++}
++
++static BOOL in_order( UINT count )
++{
++    UINT i;
++    for (i = 0; i < count; i++) if (samples[i] != i + 1) return FALSE;
++    return sample_count == count;
++}
++
++static HWND window(void)
++{
++    HWND hwnd = CreateWindowW( L"still", L"still", WS_POPUP | WS_VISIBLE, 50, 50, 400, 300, 0, 0, 0, NULL );
++    run( 700 );
++    return hwnd;
++}
++
++int main(void)
++{
++    WNDCLASSW class = { .lpfnWndProc = window_proc, .lpszClassName = L"still", .hCursor = LoadCursorW( 0, (LPCWSTR)IDC_ARROW ) };
++    HWND hwnd;
++    int i;
++
++    RegisterClassW( &class );
++    hwnd = window();
++
++    draw( hwnd );
++    run( 100 );
++    check( sample_count == 0, "nothing in the first 100 ms" );
++    run( 900 );
++    check( in_order( 16 ) && own_paints == 1, "then 16 samples, in order" );
++    run( 600 );
++    check( sample_count == 16, "and no more while nothing happens" );
++
++    draw( hwnd );
++    for (i = 0; i < 10; i++) run( 50 ), RedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
++    check( sample_count == 0 && own_paints == 11, "none while the program draws" );
++    run( 900 );
++    check( in_order( 16 ), "16 once it stops" );
++
++    draw( hwnd );
++    run( 240 );
++    i = sample_count;
++    sample_count = 0;
++    move_mouse();
++    RedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
++    sample_count = 0;
++    run( 900 );
++    check( i > 0 && i < 16 && in_order( 16 ), "a frame of the program's own starts them over" );
++
++    draw( hwnd );
++    mouse_event( MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0 );
++    run( 600 );
++    check( sample_count == 0, "none while a button is down" );
++    mouse_event( MOUSEEVENTF_LEFTUP, 0, 0, 0, 0 );
++    run( 900 );
++    check( in_order( 16 ), "16 when it goes up" );
++
++    paint_ms = 250;
++    draw( hwnd );
++    run( 1200 );
++    check( sample_count <= 1, "a window that paints slowly is left alone" );
++    paint_ms = 150;
++    draw( hwnd );
++    run( 3000 );
++    check( sample_count >= 7 && sample_count <= 10 && in_order( sample_count ), "one that is not quite as slow gets fewer" );
++    paint_ms = 0;
++
++    draw( hwnd );
++    for (i = 0; i < 6; i++) run( 500 ), RedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
++    check( sample_count == 48, "without input, three times at most" );
++
++    wanted = 0;
++    draw( hwnd );
++    run( 500 );
++    check( sample_count == 0, "none when the core wants none" );
++    wanted = 16;
++
++    fits = FALSE;
++    for (i = 0; i < 5; i++) draw( hwnd ), run( 400 );
++    fits = TRUE;
++    draw( hwnd );
++    run( 500 );
++    check( sample_count == 0, "given up after three frames that did not fit" );
++    DestroyWindow( hwnd );
++
++    hwnd = window();
++    twice = TRUE;
++    draw( hwnd );
++    run( 500 );
++    check( sample_count == 1, "two swaps in a paint: not a sample" );
++    twice = FALSE;
++    swaps = FALSE;
++    draw( hwnd );
++    run( 500 );
++    swaps = TRUE;
++    draw( hwnd );
++    run( 200 );
++    DestroyWindow( hwnd );
++    run( 300 );
++    check( told_sample == 0, "a destroyed window is forgotten" );
++
++    hwnd = window();
++    draw( hwnd );
++    run( 900 );
++    check( in_order( 16 ), "a new window gets its samples" );
++    printf( failures ? "%d FAILED\n" : "all passed\n", failures );
++    return failures != 0;
++}
+diff --git a/tools/gen/wine_gen.py b/tools/gen/wine_gen.py
+index 8059885..47626cc 100644
+--- a/tools/gen/wine_gen.py
++++ b/tools/gen/wine_gen.py
+@@ -37,7 +37,7 @@ init debug_message pixel_formats get_pixel_format set_pixel_format create_contex
+ make_current share_lists copy_context swap_buffers swap_interval get_swap_interval create_pbuffer
+ destroy_pbuffer get_pbuffer_dc release_pbuffer_dc query_pbuffer bind_tex_image release_tex_image
+ set_pbuffer_attrib query_renderer_integer query_renderer_string extensions_string forget_window place_window batch
+-log
++log still_frame
+ """.split()
+ 
+ # Pointer-sized types, opaque handles and callbacks (32-bit wide for wow64).

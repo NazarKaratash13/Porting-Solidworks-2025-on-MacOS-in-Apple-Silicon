@@ -121,6 +121,6 @@ SOLIDWORKS 2025 (x86-64, Windows)
 
 ## Лицензия
 
-Лаунчер и инструменты распространяются по [лицензии MIT](LICENSE). Патчи Wine сохраняют [лицензию Wine (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), а патчи CADMetalGL сохраняют [лицензию WineMetalGL (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt).
+Лаунчер и инструменты распространяются по [лицензии MIT](LICENSE). Патчи Wine сохраняют [лицензию Wine (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), а патчи CADMetalGL сохраняют [лицензию WineMetalGL (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt). Сглаживание рёбер сделано по [SMAA (MIT)](experiments/native-arm64-fex/licenses/SMAA-MIT.txt).
 
 SOLIDWORKS — товарный знак Dassault Systèmes. SOLIDWORKS и лицензию получайте у Dassault Systèmes или её партнёров.

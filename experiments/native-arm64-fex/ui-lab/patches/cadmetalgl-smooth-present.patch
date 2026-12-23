@@ -1,0 +1,827 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5aadfb2..5522287 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -49,6 +49,7 @@ add_subdirectory(vendor/glslang)
+ find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
+ find_library(METAL_FRAMEWORK Metal REQUIRED)
+ find_library(QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
++find_library(COREGRAPHICS_FRAMEWORK CoreGraphics REQUIRED)
+ find_library(METALFX_FRAMEWORK MetalFX REQUIRED)
+ 
+ # ---------------------------------------------------------------------------
+@@ -142,7 +143,8 @@ set_source_files_properties(
+     TARGET_DIRECTORY winemetalgl_core PROPERTIES LANGUAGE OBJCXX)
+ target_link_libraries(winemetalgl_core PRIVATE
+     wmgl_portable
+-    "${FOUNDATION_FRAMEWORK}" "${METAL_FRAMEWORK}" "${QUARTZCORE_FRAMEWORK}" "${METALFX_FRAMEWORK}")
++    "${FOUNDATION_FRAMEWORK}" "${METAL_FRAMEWORK}" "${QUARTZCORE_FRAMEWORK}" "${COREGRAPHICS_FRAMEWORK}"
++    "${METALFX_FRAMEWORK}")
+ target_compile_options(winemetalgl_core PRIVATE
+     $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>
+     -fvisibility=hidden -Wall -Wno-unused-parameter -Werror=missing-prototypes)
+@@ -181,4 +183,4 @@ target_include_directories(wmgl_gpu_tests PRIVATE
+     "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${WMGL_GEN_DIR}")
+ target_compile_options(wmgl_gpu_tests PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+ target_link_libraries(wmgl_gpu_tests PRIVATE winemetalgl_core
+-    "${METAL_FRAMEWORK}" "${QUARTZCORE_FRAMEWORK}" "${FOUNDATION_FRAMEWORK}")
++    "${METAL_FRAMEWORK}" "${QUARTZCORE_FRAMEWORK}" "${COREGRAPHICS_FRAMEWORK}" "${FOUNDATION_FRAMEWORK}")
+diff --git a/LICENSES/SMAA-MIT.txt b/LICENSES/SMAA-MIT.txt
+new file mode 100644
+index 0000000..dbce0e6
+--- /dev/null
++++ b/LICENSES/SMAA-MIT.txt
+@@ -0,0 +1,24 @@
++Copyright (C) 2013 Jorge Jimenez (jorge@iryoku.com)
++Copyright (C) 2013 Jose I. Echevarria (joseignacioechevarria@gmail.com)
++Copyright (C) 2013 Belen Masia (bmasia@unizar.es)
++Copyright (C) 2013 Fernando Navarro (fernandn@microsoft.com)
++Copyright (C) 2013 Diego Gutierrez (diegog@unizar.es)
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++this software and associated documentation files (the "Software"), to deal in
++the Software without restriction, including without limitation the rights to
++use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
++the Software, and to permit persons to whom the Software is furnished to do so,
++subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software. As clarification, there is no
++requirement that the copyright notice and permission be included in binary
++distributions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
++FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
++COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
++IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
++CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+diff --git a/src/core/api/copy_image.mm b/src/core/api/copy_image.mm
+index 8e391f9..004b4de 100644
+--- a/src/core/api/copy_image.mm
++++ b/src/core/api/copy_image.mm
+@@ -132,8 +132,24 @@ void CopyImageSubData(Context& ctx, GLuint srcName, GLenum srcTarget, GLint srcL
+     id<MTLTexture> source = src.mtl;
+     if (src.samples > 1 && src.mtl.pixelFormat != dst.mtl.pixelFormat) {
+         // Multisample textures cannot go through a buffer: copy from a view
+-        // of the source in the destination's format (same texel size).
+-        source = [src.mtl newTextureViewWithPixelFormat:dst.mtl.pixelFormat];
++        // of the source in the destination's format (same texel size). Storage
++        // made without format views, which keeps it compressed, is copied
++        // to a texture with them first.
++        if (!(source.usage & MTLTextureUsagePixelFormatView)) {
++            MTLTextureDescriptor* desc = [MTLTextureDescriptor new];
++            desc.textureType = source.textureType;
++            desc.pixelFormat = source.pixelFormat;
++            desc.width = source.width;
++            desc.height = source.height;
++            desc.arrayLength = source.arrayLength;
++            desc.sampleCount = source.sampleCount;
++            desc.storageMode = MTLStorageModePrivate;
++            desc.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
++            id<MTLTexture> copy = [Device::get().mtl() newTextureWithDescriptor:desc];
++            if (copy) [ctx.stream().blit() copyFromTexture:source toTexture:copy];
++            source = copy;
++        }
++        source = [source newTextureViewWithPixelFormat:dst.mtl.pixelFormat];
+         if (!source) {
+             logOnce(LogLevel::Warn, LogCategory::Api, "copy-image-ms-view",
+                     "multisample CopyImageSubData between these formats is not supported");
+diff --git a/src/core/api/framebuffer.mm b/src/core/api/framebuffer.mm
+index 93350c6..63d62cf 100644
+--- a/src/core/api/framebuffer.mm
++++ b/src/core/api/framebuffer.mm
+@@ -686,10 +686,9 @@ void RenderbufferStorageMultisample(Context& ctx, GLenum target, GLsizei samples
+                                                                                         height:static_cast<NSUInteger>(height)
+                                                                                      mipmapped:NO];
+         desc.storageMode = MTLStorageModePrivate;
+-        // Format views (a multisample glCopyImageSubData source) only for multisample
+-        // storage: they turn off lossless compression (Texture::formatViews).
+-        desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
+-                     (actual > 1 ? MTLTextureUsagePixelFormatView : 0);
++        // No format views, which turn off lossless compression (Texture::formatViews):
++        // glCopyImageSubData, which needs one of a multisample source, makes a copy for it.
++        desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+         if (actual > 1) {
+             desc.textureType = MTLTextureType2DMultisample;
+             desc.sampleCount = static_cast<NSUInteger>(actual);
+diff --git a/src/core/api/texture.mm b/src/core/api/texture.mm
+index bcb0ff6..79d5637 100644
+--- a/src/core/api/texture.mm
++++ b/src/core/api/texture.mm
+@@ -1957,6 +1957,13 @@ void clearMultisample(Context& ctx, Texture& tex, const FormatInfo& info, const
+         if (bytes == 1) words[0] = texel[0];
+         else if (bytes == 2) words[0] = static_cast<uint32_t>(texel[0]) | static_cast<uint32_t>(texel[1]) << 8;
+         else std::memcpy(words, texel, std::min<size_t>(bytes, sizeof(words)));
++        if (mtl.pixelFormat != uintFormat && !(mtl.usage & MTLTextureUsagePixelFormatView)) {
++            Texture& root = tex.root();
++            tex.formatViews = root.formatViews = true;
++            tex.storageDirty = root.storageDirty = true;
++            if (!ensureTextureStorage(ctx, tex)) return;
++            mtl = tex.mtl;
++        }
+         view = [mtl newTextureViewWithPixelFormat:uintFormat textureType:mtl.textureType levels:NSMakeRange(0, 1)
+                                            slices:NSMakeRange(0, mtl.arrayLength)];
+         if (!view) return;
+@@ -2053,7 +2060,7 @@ void clearMultisample(Context& ctx, Texture& tex, const FormatInfo& info, const
+     }
+ }
+ 
+-// glClearTex(Sub)Image of whole layers of a single-sample level: a load
++// glClearTex(Sub)Image of whole layers of a level: a load
+ // action of a render pass per layer, on the GPU. Filling and uploading every
+ // texel from the CPU cost ~20 ms for one window-sized image at 3.5K, and
+ // SOLIDWORKS clears two of them a frame (four with RealView). Only where the
+@@ -2063,10 +2070,10 @@ void clearMultisample(Context& ctx, Texture& tex, const FormatInfo& info, const
+ bool clearLayersWithLoadAction(Context& ctx, Texture& tex, const FormatInfo& info, int level, const uint8_t* texel, int z,
+                                int d) {
+     id<MTLTexture> mtl = tex.mtl;
+-    if (!mtl || mtl.sampleCount > 1 || !(mtl.usage & MTLTextureUsageRenderTarget) || info.compressed || info.srgb)
+-        return false;
++    if (!mtl || !(mtl.usage & MTLTextureUsageRenderTarget) || info.compressed || info.srgb) return false;
+     if (tex.target != GL_TEXTURE_2D && tex.target != GL_TEXTURE_RECTANGLE && tex.target != GL_TEXTURE_2D_ARRAY &&
+-        tex.target != GL_TEXTURE_CUBE_MAP)
++        tex.target != GL_TEXTURE_CUBE_MAP && tex.target != GL_TEXTURE_2D_MULTISAMPLE &&
++        tex.target != GL_TEXTURE_2D_MULTISAMPLE_ARRAY)
+         return false;
+     if (info.storage == Storage::RGB9E5Float || info.storage == Storage::RG11B10Float) return false;
+     PendingClear clear;
+@@ -2113,6 +2120,7 @@ bool clearLayersWithLoadAction(Context& ctx, Texture& tex, const FormatInfo& inf
+         RenderTargetDesc target;
+         target.width = static_cast<uint32_t>(image.width);
+         target.height = static_cast<uint32_t>(image.height);
++        target.samples = static_cast<uint32_t>(mtl.sampleCount);
+         const RenderTargetDesc::Target t{mtl, static_cast<uint32_t>(level), static_cast<uint32_t>(layer)};
+         if (color) target.color[0] = t;
+         if (info.depthBits) target.depth = t;
+@@ -2169,13 +2177,13 @@ void clearTexture(Context& ctx, const char* command, GLuint texture, GLint level
+     PixelStoreParams tight;
+     tight.alignment = 1;
+     unpackPixels(data ? data : zeros, format, type, 1, 1, 1, tight, info, texel.data());
+-    if (image.samples > 1) {
+-        clearMultisample(ctx, *tex, info, texel.data(), x, y, z, w, h, d);
++    if (x == 0 && y == 0 && w == image.width && h == image.height &&
++        clearLayersWithLoadAction(ctx, *tex, info, level, texel.data(), z, d)) {
+         imageChanged(ctx, *tex);
+         return;
+     }
+-    if (x == 0 && y == 0 && w == image.width && h == image.height &&
+-        clearLayersWithLoadAction(ctx, *tex, info, level, texel.data(), z, d)) {
++    if (image.samples > 1) {
++        clearMultisample(ctx, *tex, info, texel.data(), x, y, z, w, h, d);
+         imageChanged(ctx, *tex);
+         return;
+     }
+diff --git a/src/core/metal/smaa_shaders.h b/src/core/metal/smaa_shaders.h
+new file mode 100644
+index 0000000..98d1597
+--- /dev/null
++++ b/src/core/metal/smaa_shaders.h
+@@ -0,0 +1,175 @@
++// Edge smoothing of presented frames (Surface::smooth): SMAA 1x.
++//
++// Three passes over the finished frame: where neighbouring pixels differ
++// (edges), how far each edge pixel is from the ends of its line and which way
++// the line steps there (weights), and the frame with each edge pixel mixed
++// with the neighbour across the edge (present). It smooths whatever drew the
++// edge: lines of one pixel, which GL_LINE_SMOOTH does not reach here, and
++// silhouettes. The application's own images are not touched.
++//
++// The method and the areas under a line (smaa_area, smaa_line) are those of
++// SMAA by Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and
++// Diego Gutierrez (LICENSES/SMAA-MIT.txt), without its diagonal and corner
++// patterns. SMAA looks areas and line ends up in two textures; few pixels of a
++// CAD view are edges, so these are worked out in place.
++#pragma once
++
++namespace wmgl {
++
++// A library of its own, compiled when a surface first smooths a frame.
++inline constexpr const char* kSmaaShaderSource = R"MSL(
++#include <metal_stdlib>
++using namespace metal;
++
++// A step of colour (the largest of the channels) that counts as an edge.
++constant float kSmaaThreshold = 0.1;
++// Pixels followed along an edge in each direction. Lines a few degrees off an
++// axis have steps this long at Retina sizes.
++constant int kSmaaSearch = 64;
++
++static float smaa_step(float4 a, float4 b) {
++    float4 d = abs(a - b);
++    return max(max(d.x, d.y), d.z);
++}
++
++static float4 smaa_color(texture2d<float> t, int2 p) {
++    int2 last = int2(int(t.get_width()) - 1, int(t.get_height()) - 1);
++    return t.read(uint2(clamp(p, int2(0, 0), last)));
++}
++
++// Edges and weights are zero outside the image.
++static float4 smaa_data(texture2d<float> t, int2 p) {
++    if (p.x < 0 || p.y < 0 || p.x >= int(t.get_width()) || p.y >= int(t.get_height())) return float4(0.0);
++    return t.read(uint2(p));
++}
++
++// x: an edge between the pixel and the one before it in its row; y: in its column.
++static float2 smaa_find_edges(texture2d<float> source, int2 p) {
++    float4 c = smaa_color(source, p);
++    float4 left = smaa_color(source, p - int2(1, 0)), top = smaa_color(source, p - int2(0, 1));
++    float dx = smaa_step(c, left), dy = smaa_step(c, top);
++    if (dx < kSmaaThreshold && dy < kSmaaThreshold) return float2(0.0);
++    // An edge next to one more than twice as strong is not seen beside it.
++    float around = max(max(dx, dy), max(smaa_step(c, smaa_color(source, p + int2(1, 0))),
++                                        smaa_step(c, smaa_color(source, p + int2(0, 1)))));
++    around = max(around, max(smaa_step(left, smaa_color(source, p - int2(2, 0))),
++                             smaa_step(top, smaa_color(source, p - int2(0, 2)))));
++    return float2(dx >= kSmaaThreshold && 2.0 * dx >= around ? 1.0 : 0.0,
++                  dy >= kSmaaThreshold && 2.0 * dy >= around ? 1.0 : 0.0);
++}
++
++// The areas between the edge (height 0) and the line p1-p2 within the pixel
++// x..x+1: x below the edge, y above it.
++static float2 smaa_area(float2 p1, float2 p2, float x) {
++    float2 d = p2 - p1;
++    float x2 = x + 1.0;
++    float y1 = p1.y + d.y * (x - p1.x) / d.x, y2 = p1.y + d.y * (x2 - p1.x) / d.x;
++    if (!((x >= p1.x && x < p2.x) || (x2 > p1.x && x2 <= p2.x))) return float2(0.0);
++    if ((y1 < 0.0) == (y2 < 0.0) || abs(y1) < 1e-4 || abs(y2) < 1e-4) {
++        float a = (y1 + y2) * 0.5;
++        return a < 0.0 ? float2(-a, 0.0) : float2(0.0, a);
++    }
++    // The line crosses the edge in this pixel: two triangles.
++    float cross = -p1.y * d.x / d.y + p1.x;
++    float part = fract(cross);
++    float a1 = cross > p1.x ? y1 * part * 0.5 : 0.0;
++    float a2 = cross < p2.x ? y2 * (1.0 - part) * 0.5 : 0.0;
++    float a = abs(a1) > abs(a2) ? a1 : -a2;
++    return a < 0.0 ? float2(abs(a1), abs(a2)) : float2(abs(a2), abs(a1));
++}
++
++// The areas for a pixel `low` pixels from one end of its edge and `high` from
++// the other. lowEnd, highEnd: whether an edge crosses at that end, x on the
++// side below, y above. The line it stands for runs from half a pixel towards
++// the crossing at each end.
++static float2 smaa_line(float low, float high, float2 lowEnd, float2 highEnd) {
++    float length = low + high + 1.0, middle = length * 0.5;
++    float a = lowEnd.y - lowEnd.x, b = highEnd.y - highEnd.x;    // -1 below, 1 above, 0 none or both
++    bool lowBoth = lowEnd.x + lowEnd.y > 1.5, highBoth = highEnd.x + highEnd.y > 1.5;
++    if (lowBoth) a = -b;  // a crossing on both sides goes with the other end
++    if (highBoth) b = -a;
++    if (a == 0.0 && b == 0.0) return float2(0.0);
++    if (a != 0.0 && b != 0.0 && a != b)
++        return smaa_area(float2(0.0, a * 0.5), float2(length, b * 0.5), low);
++    float2 first = a == 0.0 ? float2(0.0) : smaa_area(float2(0.0, a * 0.5), float2(middle, 0.0), low);
++    float2 second = b == 0.0 ? float2(0.0) : smaa_area(float2(middle, 0.0), float2(length, b * 0.5), low);
++    if (a == 0.0) return low >= high ? second : float2(0.0);
++    if (b == 0.0) return low <= high ? first : float2(0.0);
++    // Both ends step to the same side: short ones are rounded more.
++    float p = clamp(length / 32.0, 0.0, 1.0);
++    return mix(sqrt(first * 2.0) * 0.5, first, p) + mix(sqrt(second * 2.0) * 0.5, second, p);
++}
++
++// Follows the edge of pixel p that runs along `along`, with `across` pointing
++// from the pixel above it to p. x: how much of p takes the colour above, y:
++// how much of the pixel above takes p's.
++static float2 smaa_follow(texture2d<float> edges, int2 p, int2 along, int2 across) {
++    // An edge along x is the y flag, and what crosses it the x flag; swapped along y.
++    float2 line = float2(float(along.y), float(along.x)), cross = float2(float(along.x), float(along.y));
++    int low = 0, high = 0;
++    float2 lowEnd = float2(0.0), highEnd = float2(0.0);
++    for (;; ++low) {
++        int2 q = p - along * low;
++        lowEnd = float2(dot(smaa_data(edges, q).xy, cross), dot(smaa_data(edges, q - across).xy, cross));
++        if (lowEnd.x + lowEnd.y > 0.5 || low >= kSmaaSearch) break;
++        if (dot(smaa_data(edges, q - along).xy, line) < 0.5) break;
++    }
++    for (;; ++high) {
++        int2 q = p + along * (high + 1);
++        float2 next = smaa_data(edges, q).xy;
++        highEnd = float2(dot(next, cross), dot(smaa_data(edges, q - across).xy, cross));
++        if (highEnd.x + highEnd.y > 0.5 || high >= kSmaaSearch) break;
++        if (dot(next, line) < 0.5) break;
++    }
++    return smaa_line(float(low), float(high), lowEnd, highEnd);
++}
++
++// xy: smaa_follow of the edge above the pixel; zw: of the edge to its left.
++static float4 smaa_find_weights(texture2d<float> edges, int2 p) {
++    float2 e = smaa_data(edges, p).xy;
++    float2 row = e.y > 0.5 ? smaa_follow(edges, p, int2(1, 0), int2(0, 1)) : float2(0.0);
++    float2 column = e.x > 0.5 ? smaa_follow(edges, p, int2(0, 1), int2(1, 0)) : float2(0.0);
++    return float4(row, column);
++}
++
++static float4 smaa_blend(texture2d<float> source, texture2d<float> weights, int2 p) {
++    float4 own = smaa_data(weights, p);
++    float right = smaa_data(weights, p + int2(1, 0)).w, below = smaa_data(weights, p + int2(0, 1)).y;
++    float4 c = smaa_color(source, p);
++    float sum = own.x + own.z + right + below;
++    if (sum < 1e-5) return c;
++    bool sideways = max(right, own.z) > max(below, own.x);
++    int2 direction = sideways ? int2(1, 0) : int2(0, 1);
++    float2 share = sideways ? float2(right, own.z) : float2(below, own.x);
++    float4 after = mix(c, smaa_color(source, p + direction), share.x);
++    float4 before = mix(c, smaa_color(source, p - direction), share.y);
++    return (after * share.x + before * share.y) / (share.x + share.y);
++}
++
++struct SmaaOut {
++    float4 position [[position]];
++};
++
++vertex SmaaOut wmgl_smaa_vs(uint vid [[vertex_id]]) {
++    SmaaOut out;
++    out.position = float4(float2((vid << 1) & 2, vid & 2) * 2.0 - 1.0, 0.0, 1.0);
++    return out;
++}
++
++fragment float4 wmgl_smaa_edges_fs(SmaaOut in [[stage_in]], texture2d<float> source [[texture(0)]]) {
++    return float4(smaa_find_edges(source, int2(in.position.xy)), 0.0, 0.0);
++}
++
++fragment float4 wmgl_smaa_weights_fs(SmaaOut in [[stage_in]], texture2d<float> edges [[texture(0)]]) {
++    return smaa_find_weights(edges, int2(in.position.xy));
++}
++
++// In place of wmgl_copy_fs, for a drawable of the frame's size: its top row is the frame's last.
++fragment float4 wmgl_smaa_present_fs(SmaaOut in [[stage_in]], texture2d<float> source [[texture(0)]],
++                                     texture2d<float> weights [[texture(1)]]) {
++    int2 p = int2(in.position.xy);
++    return smaa_blend(source, weights, int2(p.x, int(source.get_height()) - 1 - p.y));
++}
++)MSL";
++
++}  // namespace wmgl
+diff --git a/src/core/surface.h b/src/core/surface.h
+index 86f6dc1..5c18904 100644
+--- a/src/core/surface.h
++++ b/src/core/surface.h
+@@ -9,6 +9,12 @@
+ // wait for the window server: frames go through a mailbox. The swap copies
+ // the front image into a free slot on the GPU and returns; a presenter
+ // thread shows the newest finished slot and drops older ones.
++//
++// Either way a frame also waits, once its own work is on the GPU, for the GPU
++// to finish the frame before it. When the GPU is the slower side, frames
++// otherwise queue up to the number of drawables or slots, and what the user
++// sees follows the pointer that many frames late. The GPU has the new frame
++// to draw meanwhile, so none is lost. WINEMETALGL_LOW_LATENCY=0 lets them queue.
+ #pragma once
+ 
+ #import <Metal/Metal.h>
+@@ -27,6 +33,7 @@
+ namespace wmgl {
+ 
+ class CommandStream;
++class Queue;
+ struct RenderTargetDesc;
+ 
+ enum class ColorTarget { Front, Back };
+@@ -135,6 +142,20 @@ private:
+     // `source` scaled to `width` x `height` by MetalFX (itself when the sizes
+     // match, or MetalFX cannot: the present pass then stretches it).
+     id<MTLTexture> upscale(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source, NSUInteger width, NSUInteger height);
++    // WINEMETALGL_SMAA=1: edges of frames shown at their own size are smoothed on
++    // the way to the drawable (smaa_shaders.h). Multisampled windows have smooth
++    // edges already. The colour images stay as drawn: reads see no difference.
++    bool smooth_ = false;
++    id<MTLRenderPipelineState> smoothPipelines_[3] = {};  // edges, weights, present
++    id<MTLTexture> smoothEdges_ = nil, smoothWeights_ = nil;
++    bool ensureSmoothing(id<MTLTexture> source);
++    // The first two passes over `source`; false: present it as it is.
++    bool smooth(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source);
++    // Waits until the GPU has at most `serial`, the frame just submitted, to draw.
++    void waitForFrameBefore(CommandStream& stream, uint64_t serial);
++    // The last frame on its way to the screen: its queue (compared only) and serial.
++    const Queue* presentQueue_ = nullptr;
++    uint64_t presentSerial_ = 0;
+     std::unique_ptr<Mailbox> mailbox_;
+ };
+ 
+diff --git a/src/core/surface.mm b/src/core/surface.mm
+index f335a58..026b7b5 100644
+--- a/src/core/surface.mm
++++ b/src/core/surface.mm
+@@ -16,6 +16,7 @@
+ 
+ #include "core/metal/command_stream.h"
+ #include "core/metal/device.h"
++#include "core/metal/smaa_shaders.h"
+ #include "core/stats.h"
+ #include "core/compat/immediate.h"
+ #include "core/util/log.h"
+@@ -70,6 +71,12 @@ float windowUpscale() {
+     return factor;
+ }
+ 
++// On unless the variable says 0.
++bool enabledByDefault(const char* name) {
++    const char* value = std::getenv(name);
++    return !value || value[0] != '0';
++}
++
+ }  // namespace
+ 
+ const std::vector<wmgl_pixel_format>& pixelFormats() {
+@@ -170,6 +177,15 @@ Surface::Surface(CAMetalLayer* layer, int format, int width, int height)
+         // A hidden/occluded layer must not block the presenter forever.
+         layer_.allowsNextDrawableTimeout = YES;
+         layer_.displaySyncEnabled = YES;
++        // Colours are sRGB, as the rest of the window is (winemac.drv). A layer without a
++        // colour space shows them in the display's own, too saturated on a P3 display.
++        if (enabledByDefault("WINEMETALGL_SRGB_LAYER")) {
++            CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
++            layer_.colorspace = srgb;
++            CGColorSpaceRelease(srgb);
++        }
++        const char* smaa = std::getenv("WINEMETALGL_SMAA");
++        smooth_ = smaa && smaa[0] == '1' && samples_ == 1;
+     }
+     if (layer_) upscale_ = windowUpscale();
+     sizeDrawable();
+@@ -615,6 +631,73 @@ bool Surface::ensurePresentPipeline() {
+     return presentSampler_ != nil;
+ }
+ 
++bool Surface::ensureSmoothing(id<MTLTexture> source) {
++    if (!smoothPipelines_[2]) {
++        static id<MTLLibrary> library = [] {
++            NSError* error = nil;
++            MTLCompileOptions* options = [MTLCompileOptions new];
++            options.languageVersion = MTLLanguageVersion3_0;
++            id<MTLLibrary> built = [Device::get().mtl() newLibraryWithSource:[NSString stringWithUTF8String:kSmaaShaderSource]
++                                                                     options:options
++                                                                       error:&error];
++            if (!built) WMGL_ERR(Pipeline, "edge smoothing shaders: %s", error.localizedDescription.UTF8String);
++            return built;
++        }();
++        NSString* const names[] = {@"wmgl_smaa_edges_fs", @"wmgl_smaa_weights_fs", @"wmgl_smaa_present_fs"};
++        const MTLPixelFormat formats[] = {MTLPixelFormatRG8Unorm, MTLPixelFormatRGBA8Unorm, MTLPixelFormatBGRA8Unorm};
++        for (int i = 0; i < 3; ++i) {
++            MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
++            desc.vertexFunction = [library newFunctionWithName:@"wmgl_smaa_vs"];
++            desc.fragmentFunction = [library newFunctionWithName:names[i]];
++            desc.colorAttachments[0].pixelFormat = formats[i];
++            NSError* error = nil;
++            if (desc.vertexFunction && desc.fragmentFunction)
++                smoothPipelines_[i] = [Device::get().mtl() newRenderPipelineStateWithDescriptor:desc error:&error];
++            if (!smoothPipelines_[i]) {
++                WMGL_ERR(Pipeline, "edge smoothing pipeline %d: %s", i, error.localizedDescription.UTF8String ?: "no function");
++                return false;
++            }
++        }
++    }
++    if (smoothEdges_.width == source.width && smoothEdges_.height == source.height && smoothWeights_) return true;
++    MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG8Unorm
++                                                                                     width:source.width
++                                                                                    height:source.height
++                                                                                 mipmapped:NO];
++    desc.storageMode = MTLStorageModePrivate;
++    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++    smoothEdges_ = [Device::get().mtl() newTextureWithDescriptor:desc];
++    desc.pixelFormat = MTLPixelFormatRGBA8Unorm;
++    smoothWeights_ = [Device::get().mtl() newTextureWithDescriptor:desc];
++    return smoothEdges_ && smoothWeights_;
++}
++
++// Called by the thread presenting, as upscale() is.
++bool Surface::smooth(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source) {
++    if (!smooth_) return false;
++    if (!ensureSmoothing(source)) {
++        smooth_ = false;
++        smoothEdges_ = smoothWeights_ = nil;
++        WMGL_WARN(Surface, "edge smoothing is not available; frames are shown as drawn");
++        return false;
++    }
++    id<MTLTexture> const inputs[] = {source, smoothEdges_}, outputs[] = {smoothEdges_, smoothWeights_};
++    for (int i = 0; i < 2; ++i) {
++        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
++        pass.colorAttachments[0].texture = outputs[i];
++        pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
++        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
++        id<MTLRenderCommandEncoder> encoder = [commandBuffer renderCommandEncoderWithDescriptor:pass];
++        if (!encoder) return false;
++        encoder.label = i ? @"WMGL smoothing: weights" : @"WMGL smoothing: edges";
++        [encoder setRenderPipelineState:smoothPipelines_[i]];
++        [encoder setFragmentTexture:inputs[i] atIndex:0];
++        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++        [encoder endEncoding];
++    }
++    return true;
++}
++
+ bool Surface::encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> source, id<CAMetalDrawable> drawable) {
+     if (!commandBuffer || !source || !drawable.texture || !presentPipeline_ || !presentSampler_) {
+         logOnce(LogLevel::Error, LogCategory::Surface, "present-missing-resource", "Present missing a Metal resource");
+@@ -639,6 +722,8 @@ bool Surface::encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> s
+             else height = static_cast<NSUInteger>(std::lround(drawableWidth / shape));
+         }
+     }
++    const bool smoothed = source.width == drawableWidth && source.height == drawableHeight &&
++                          width == drawableWidth && height == drawableHeight && smooth(commandBuffer, source);
+     source = upscale(commandBuffer, source, width, height);
+     MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+     pass.colorAttachments[0].texture = drawable.texture;
+@@ -655,12 +740,13 @@ bool Surface::encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> s
+         [encoder setViewport:(MTLViewport){static_cast<double>((drawableWidth - width) / 2),
+                                            static_cast<double>((drawableHeight - height) / 2), static_cast<double>(width),
+                                            static_cast<double>(height), 0.0, 1.0}];
+-    [encoder setRenderPipelineState:presentPipeline_];
++    [encoder setRenderPipelineState:smoothed ? smoothPipelines_[2] : presentPipeline_];
+     // No flip in the shader: the drawable's top row samples the back buffer's
+     // last row, which is GL's top row (GL row 0 = Metal row 0 = window bottom).
+     const float params[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+     [encoder setVertexBytes:params length:sizeof(params) atIndex:0];
+     [encoder setFragmentTexture:source atIndex:0];
++    if (smoothed) [encoder setFragmentTexture:smoothWeights_ atIndex:1];
+     [encoder setFragmentSamplerState:presentSampler_ atIndex:0];
+     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+     [encoder endEncoding];
+@@ -693,6 +779,14 @@ bool Surface::swapBuffers(CommandStream& stream, const char* cause) {
+     return presented;
+ }
+ 
++void Surface::waitForFrameBefore(CommandStream& stream, uint64_t serial) {
++    // One frame on the GPU at a time (see surface.h).
++    static const bool enabled = enabledByDefault("WINEMETALGL_LOW_LATENCY");
++    if (enabled && presentQueue_ == &stream.queue()) stream.waitFor(presentSerial_);
++    presentSerial_ = serial;
++    presentQueue_ = &stream.queue();
++}
++
+ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+     compat::reportImmediateDraws(cause, width_, height_);
+     stats::Timer presentTimer(&stats::Frame::presentNanos);
+@@ -714,6 +808,7 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+     if (interval_ == 0) {
+         const bool presented = swapMailbox(stream, source, traceId);
+         tracePresentEvent(traceId, presented ? "mailbox-queued" : "mailbox-queue-failed");
++        if (presented) waitForFrameBefore(stream, stream.flush());
+         limitFrameRate();
+         return presented;
+     }
+@@ -721,7 +816,7 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+     // The frame's work reaches the GPU before the wait for a drawable (with
+     // vsync, nextDrawable blocks until one is free), and the present is a
+     // small command buffer of its own after it.
+-    stream.flush();
++    waitForFrameBefore(stream, stream.flush());
+     id<CAMetalDrawable> drawable = nil;
+     {
+         stats::Timer drawableTimer(&stats::Frame::drawableNanos);
+@@ -748,7 +843,7 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause) {
+     }];
+     stream.present(drawable);
+     tracePresentEvent(traceId, "submit");
+-    stream.flush();
++    presentSerial_ = stream.flush();
+     limitFrameRate();
+     return true;
+ }
+diff --git a/src/core/texture_storage.mm b/src/core/texture_storage.mm
+index 3fd496a..7d243a9 100644
+--- a/src/core/texture_storage.mm
++++ b/src/core/texture_storage.mm
+@@ -234,14 +234,12 @@ bool ensureTextureStorage(Context& ctx, Texture& tex) {
+     const bool atomics = pixelFormat == MTLPixelFormatR32Uint || pixelFormat == MTLPixelFormatR32Sint;
+     const MTLTextureUsage writeUsage =
+         tex.shaderWrite && !format->compressed ? MTLTextureUsageShaderWrite | (atomics ? MTLTextureUsageShaderAtomic : 0) : 0;
+-    // Multisample storage cannot be copied into new storage later: it has
+-    // format views from the start (glClearTexImage and glCopyImageSubData
+-    // view it in other formats). The packed float formats keep them too:
+-    // they have several encodings of one value, and compressed storage
+-    // gives back another encoding than was stored (glCopyImageSubData and
+-    // readback must see the bits uploaded; KHR-GL46.copy_image).
++    // The packed float formats have format views from the start: they have
++    // several encodings of one value, and compressed storage gives back
++    // another encoding than was stored (glCopyImageSubData and readback must
++    // see the bits uploaded; KHR-GL46.copy_image).
+     const MTLTextureUsage viewUsage =
+-        tex.formatViews || samples > 1 || format->storage == Storage::RGB9E5Float || format->storage == Storage::RG11B10Float
++        tex.formatViews || format->storage == Storage::RGB9E5Float || format->storage == Storage::RG11B10Float
+             ? MTLTextureUsagePixelFormatView
+             : 0;
+     // Reuse the existing storage if it already has this shape.
+@@ -482,18 +480,19 @@ bool imagesComplete(Context& ctx, Texture& tex, const SamplerParams& p, bool& mu
+                            tex.target != GL_TEXTURE_2D_MULTISAMPLE_ARRAY;
+     // Multisample textures have no sampler state and are complete once defined.
+     multisample = tex.target == GL_TEXTURE_2D_MULTISAMPLE || tex.target == GL_TEXTURE_2D_MULTISAMPLE_ARRAY;
++    // Stencil of a depth-stencil texture is sampled through a view in another format.
++    if (baseImage.format && baseImage.format->isStencil() && baseImage.format->isDepth() &&
++        tex.depthStencilMode == GL_STENCIL_INDEX && !tex.formatViews) {
++        Texture& root = tex.viewOf ? *tex.viewOf : tex;
++        tex.formatViews = root.formatViews = true;
++        root.storageDirty = tex.storageDirty = true;
++    }
+     if (multisample) return true;
+     // Integer formats cannot be filtered; depth formats only with compare mode
+     // or nearest filtering in some cases (GL 3.3: depth textures filter linearly).
+     // Stencil indices sample like integers (GL 4.6 section 8.17).
+     const bool stencilSampled = baseImage.format && baseImage.format->isStencil() &&
+                                 (!baseImage.format->isDepth() || tex.depthStencilMode == GL_STENCIL_INDEX);
+-    // Stencil of a depth-stencil texture is sampled through a view in another format.
+-    if (stencilSampled && baseImage.format->isDepth() && !tex.formatViews) {
+-        Texture& root = tex.viewOf ? *tex.viewOf : tex;
+-        tex.formatViews = root.formatViews = true;
+-        root.storageDirty = tex.storageDirty = true;
+-    }
+     if (baseImage.format && (baseImage.format->isInteger() || stencilSampled) &&
+         (p.magFilter != GL_NEAREST || (p.minFilter != GL_NEAREST && p.minFilter != GL_NEAREST_MIPMAP_NEAREST)))
+         return false;
+diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
+index 3675896..7f87d50 100644
+--- a/tests/gpu/surface_failure_tests.mm
++++ b/tests/gpu/surface_failure_tests.mm
+@@ -11,6 +11,7 @@
+ @interface WMGLHeadlessLayer : CAMetalLayer
+ @property(atomic) bool provideDrawable;
+ @property(atomic) NSUInteger drawableRequests;
++@property(atomic, strong) id<MTLTexture> lastTexture;  // of the last drawable given out
+ @end
+ 
+ @interface WMGLHeadlessDrawable : NSObject
+@@ -28,7 +29,8 @@
+     WMGLHeadlessDrawable* drawable = [WMGLHeadlessDrawable new];
+     MTLTextureDescriptor* texture = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                       width:16 height:16 mipmapped:NO];
+-    drawable.texture = [self.device newTextureWithDescriptor:texture];
++    texture.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++    drawable.texture = self.lastTexture = [self.device newTextureWithDescriptor:texture];
+     return (id<CAMetalDrawable>)drawable;
+ }
+ @end
+@@ -486,3 +488,173 @@ TEST(gpu_surface_mailbox_repeated_resize_and_teardown) {
+         }
+     }
+ }
++
++namespace {
++
++// A frame of two halves, black under white, whose boundary steps by a pixel in
++// the middle, shown on a swap interval: the drawable's red channel, top row first.
++std::vector<uint8_t> shownStep(bool smoothing, std::vector<uint8_t>& drawn) {
++    std::vector<uint8_t> shown;
++    id<MTLCommandBuffer> buffer = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
++    CHECK(buffer != nil);
++    if (!buffer) return shown;
++    ReplaceMethod present(buffer, @selector(presentDrawable:), reinterpret_cast<IMP>(recordPresent));
++    CHECK(present.old != nullptr);
++    if (!present.old) return shown;
++    setenv("WINEMETALGL_SMAA", smoothing ? "1" : "0", 1);
++    DoubleBufferedWindow fx(1, false);
++    unsetenv("WINEMETALGL_SMAA");
++    CHECK(fx.ok);
++    if (!fx.ok) return shown;
++    wmgl_surface_flush(fx.surface, WMGL_FLUSH_INTERVAL, 0, 0, 1);
++    fx.layer.provideDrawable = true;
++    CHECK(fx.layer.colorspace != nullptr);
++    if (fx.layer.colorspace) {
++        CFStringRef name = CGColorSpaceCopyName(fx.layer.colorspace);
++        CHECK(name && CFEqual(name, kCGColorSpaceSRGB));
++        if (name) CFRelease(name);
++    }
++    chooseColor(GL_BACK);
++    glClearColor(1, 1, 1, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glClearColor(0, 0, 0, 1);
++    glEnable(GL_SCISSOR_TEST);
++    glScissor(0, 0, 8, 8);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glScissor(8, 0, 8, 7);
++    glClear(GL_COLOR_BUFFER_BIT);
++    glDisable(GL_SCISSOR_TEST);
++    CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++    glReadBuffer(GL_FRONT);
++    drawn = gpu::readRGBA8(0, 0, 16, 16);
++    glFinish();
++    CHECK_EQ(glGetError(), GL_NO_ERROR);
++    id<MTLTexture> texture = fx.layer.lastTexture;
++    CHECK(texture != nil);
++    if (!texture) return shown;
++    id<MTLBuffer> bytes = [texture.device newBufferWithLength:16 * 256 options:MTLResourceStorageModeShared];
++    id<MTLCommandBuffer> copy = [[texture.device newCommandQueue] commandBuffer];
++    id<MTLBlitCommandEncoder> blit = [copy blitCommandEncoder];
++    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
++               sourceSize:MTLSizeMake(16, 16, 1) toBuffer:bytes destinationOffset:0 destinationBytesPerRow:256
++ destinationBytesPerImage:16 * 256];
++    [blit endEncoding];
++    [copy commit];
++    [copy waitUntilCompleted];
++    for (int y = 0; y < 16; ++y)
++        for (int x = 0; x < 16; ++x) shown.push_back(static_cast<const uint8_t*>(bytes.contents)[y * 256 + x * 4]);
++    return shown;
++}
++
++}  // namespace
++
++// WINEMETALGL_SMAA=1 smooths what the window shows and nothing the application reads.
++TEST(gpu_window_smooths_edges_of_shown_frames) {
++    @autoreleasepool {
++        std::vector<uint8_t> drawn, drawnSmooth;
++        const std::vector<uint8_t> plain = shownStep(false, drawn), smooth = shownStep(true, drawnSmooth);
++        CHECK_EQ(plain.size(), size_t{256});
++        CHECK_EQ(smooth.size(), size_t{256});
++        if (plain.size() != 256 || smooth.size() != 256) return;
++        CHECK(drawn == drawnSmooth);
++        for (int y = 0; y < 16; ++y)
++            for (int x = 0; x < 16; ++x) {
++                const size_t at = static_cast<size_t>(y * 16 + x);
++                // GL's rows go up: the lowest row shown is row 0.
++                const int row = 15 - y;
++                const int want = row < (x < 8 ? 8 : 7) ? 0 : 255;
++                CHECK_EQ(static_cast<int>(plain[at]), want);
++                // Only the rows on either side of the boundary change.
++                if (row < 6 || row > 8) CHECK_EQ(static_cast<int>(smooth[at]), want);
++            }
++        // Halfway along, the line crosses the step: the black pixel left of it
++        // gives up nearly half of itself, the white one right of it as much.
++        const auto at = [&](int x, int row) { return static_cast<int>(smooth[static_cast<size_t>((15 - row) * 16 + x)]); };
++        CHECK(at(7, 7) > 80 && at(7, 7) < 160);
++        CHECK(at(8, 7) > 95 && at(8, 7) < 175);
++        // Less and less of it towards the ends.
++        for (int x = 1; x <= 7; ++x) CHECK(at(x, 7) >= at(x - 1, 7));
++        for (int x = 9; x < 16; ++x) CHECK(at(x, 7) >= at(x - 1, 7));
++        CHECK(at(0, 7) < 40);
++        CHECK(at(15, 7) > 215);
++    }
++}
++
++// SwapBuffers returns once the frame before is finished, so the pointer
++// is read for the next one at most a frame ahead of the GPU.
++static void swapWaitsForTheFrameBefore(int interval) {
++    @autoreleasepool {
++        id<MTLCommandBuffer> buffer = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
++        CHECK(buffer != nil);
++        if (!buffer) return;
++        ReplaceMethod present(buffer, @selector(presentDrawable:), reinterpret_cast<IMP>(recordPresent));
++        CHECK(present.old != nullptr);
++        if (!present.old) return;
++        DoubleBufferedWindow fx(1, false);
++        CHECK(fx.ok);
++        if (!fx.ok) return;
++        wmgl_surface_flush(fx.surface, WMGL_FLUSH_INTERVAL, 0, 0, interval);
++        fx.layer.provideDrawable = true;
++        // Tens of milliseconds for the GPU.
++        const GLuint p = gpu::program(
++            "#version 330\nin vec2 position; void main(){ gl_Position=vec4(position,0,1); }",
++            "#version 330\nuniform float seed; out vec4 color; void main(){ float v=seed+gl_FragCoord.x; "
++            "for(int i=0;i<100000;++i) v=sin(v)*1.7+0.3; color=vec4(v,0,0,1); }");
++        glUseProgram(p);
++        glUniform1f(glGetUniformLocation(p, "seed"), 0.5f);
++        const GLuint vao = gpu::quad();
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        const GLsync first = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++        CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++        CHECK_EQ(glClientWaitSync(first, 0, 0), static_cast<GLenum>(GL_ALREADY_SIGNALED));
++        glDeleteSync(first);
++        glDeleteVertexArrays(1, &vao);
++        glDeleteProgram(p);
++        CHECK_EQ(glGetError(), GL_NO_ERROR);
++    }
++}
++TEST(gpu_window_swap_waits_for_the_frame_before) { swapWaitsForTheFrameBefore(1); }
++TEST(gpu_window_swap_without_interval_waits_for_the_frame_before) { swapWaitsForTheFrameBefore(0); }
++
++// Multisample storage is made without format views, which would turn off
++// lossless compression, and copies to another format still work.
++TEST(gpu_multisample_storage_is_compressible) {
++    gpu::Fixture fx(8, 8, true, 44);
++    CHECK(fx.ok);
++    if (!fx.ok) return;
++    const auto copyImage = reinterpret_cast<void (*)(GLuint, GLenum, GLint, GLint, GLint, GLint, GLuint, GLenum, GLint, GLint,
++                                                     GLint, GLint, GLsizei, GLsizei, GLsizei)>(
++        wmgl_get_proc_address("glCopyImageSubData"));
++    CHECK(copyImage != nullptr);
++    if (!copyImage) return;
++    auto& ctx = *reinterpret_cast<wmgl::Context*>(fx.context);
++    GLuint renderbuffer, texture, fbo[2];
++    glGenRenderbuffers(1, &renderbuffer);
++    glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
++    glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_R32UI, 8, 8);
++    CHECK(!(ctx.state.renderbuffer->mtl.usage & MTLTextureUsagePixelFormatView));
++    glGenFramebuffers(2, fbo);
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo[0]);
++    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
++    const GLuint green[4] = {0xff00ff00u, 0, 0, 0};
++    glClearBufferuiv(GL_COLOR, 0, green);
++    glGenTextures(1, &texture);
++    glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, texture);
++    glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, 4, GL_RGBA8, 8, 8, GL_TRUE);
++    copyImage(renderbuffer, GL_RENDERBUFFER, 0, 0, 0, 0, texture, GL_TEXTURE_2D_MULTISAMPLE, 0, 0, 0, 0, 8, 8, 1);
++    CHECK_EQ(glGetError(), GL_NO_ERROR);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[1]);
++    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D_MULTISAMPLE, texture, 0);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++    glBlitFramebuffer(0, 0, 8, 8, 0, 0, 8, 8, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
++    const uint8_t want[] = {0, 255, 0, 255};
++    const auto pixel = gpu::readRGBA8(4, 4, 1, 1);
++    CHECK(gpu::near(pixel.data(), want, 1));
++    CHECK_EQ(glGetError(), GL_NO_ERROR);
++    glDeleteFramebuffers(2, fbo);
++    glDeleteTextures(1, &texture);
++    glDeleteRenderbuffers(1, &renderbuffer);
++}

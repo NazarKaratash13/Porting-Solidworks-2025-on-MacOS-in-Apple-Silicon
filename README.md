@@ -121,6 +121,6 @@ Run the portable checks with `python3 tools/dev.py check`.
 
 ## License
 
-The launcher and tools are [MIT licensed](LICENSE). The Wine patches keep the [Wine license (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), and the CADMetalGL patches keep the [WineMetalGL license (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt).
+The launcher and tools are [MIT licensed](LICENSE). The Wine patches keep the [Wine license (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), and the CADMetalGL patches keep the [WineMetalGL license (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt). Edge smoothing follows [SMAA (MIT)](experiments/native-arm64-fex/licenses/SMAA-MIT.txt).
 
 SOLIDWORKS is a trademark of Dassault Systèmes. Get SOLIDWORKS and its license from Dassault Systèmes or a reseller.
