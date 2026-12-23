@@ -25,6 +25,7 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use unicode_normalization::UnicodeNormalization;
 
 /// The prefix SOLIDWORKS gives auto-recover files (it may change the case).
 const AUTORECOVER_PREFIXES: [&str; 2] = ["autorecover of ", "autorecover_of_"];
@@ -32,6 +33,15 @@ const AUTORECOVER_PREFIXES: [&str; 2] = ["autorecover of ", "autorecover_of_"];
 const SETTLE_SECONDS: f64 = 5.0;
 const MAX_DEPTH: usize = 4;
 const MAX_ENTRIES: usize = 20_000;
+/// A copy whose original is unknown is offered only this long: older ones are leftovers, not a recent crash.
+const ORPHAN_MAX_DAYS: f64 = 30.0;
+
+/// File names compare equal the way a person reads them: NFC (a decomposed "й" from Finder or Wine equals
+/// the composed one) and without case, in any script.
+pub fn same_name(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.nfc().collect::<String>().to_lowercase();
+    norm(a) == norm(b)
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Candidate {
@@ -297,7 +307,7 @@ pub fn scan(
                     recent.iter().find(|r| {
                         Path::new(r)
                             .file_name()
-                            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&document))
+                            .is_some_and(|n| same_name(&n.to_string_lossy(), &document))
                     })
                 })
                 .flatten()
@@ -307,6 +317,9 @@ pub fn scan(
                 .and_then(|o| std::fs::metadata(o).ok())
                 .map(|m| mtime(&m));
             let modified = mtime(meta);
+            if original.is_none() && now() - modified > ORPHAN_MAX_DAYS * 86_400.0 {
+                return;
+            }
             let newer = original_modified.is_none_or(|o| modified > o);
             if source == "backup" && !newer {
                 return;
@@ -448,8 +461,9 @@ pub struct RestoreRequest {
     pub original: Option<String>,
 }
 
-/// Copies an auto-recover file to a new SOLIDWORKS document and returns its path. Never overwrites.
-pub fn restore(req: &RestoreRequest) -> CoreResult<String> {
+/// Copies an auto-recover file to a new SOLIDWORKS document and returns its path. Never overwrites, and
+/// never writes into `forbidden` (the folders [`scan`] reads), so a restored file is not offered again.
+pub fn restore(req: &RestoreRequest, forbidden: &[PathBuf]) -> CoreResult<String> {
     let source = Path::new(&req.path);
     let meta =
         std::fs::symlink_metadata(source).map_err(|e| CoreError::io("auto-recover file", e))?;
@@ -494,8 +508,23 @@ pub fn restore(req: &RestoreRequest) -> CoreResult<String> {
         (None, Some(o)) if Path::new(o).parent().is_some_and(|p| p.is_dir()) => {
             Path::new(o).parent().unwrap().to_path_buf()
         }
-        _ => source.parent().unwrap_or(Path::new("/")).to_path_buf(),
+        _ => {
+            return Err(CoreError::new(
+                "folder_required",
+                "no folder and no original folder",
+            ))
+        }
     };
+    let real = std::fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+    if forbidden
+        .iter()
+        .any(|f| real.starts_with(std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())))
+    {
+        return Err(CoreError::new(
+            "forbidden_folder",
+            folder.to_string_lossy().to_string(),
+        ));
+    }
     if !folder.is_dir() {
         return Err(CoreError::new(
             "not_found",
@@ -558,6 +587,8 @@ pub struct SnapshotResult {
     pub removed: usize,
     /// Auto-recover files currently left by SOLIDWORKS.
     pub found: usize,
+    /// Files that could not be copied, with the reason; the others are copied anyway.
+    pub failed: Vec<String>,
 }
 
 /// Vault copies are `<program>/<document>/<YYYY-MM-DD HH-MM-SS>-<hash>.swar`.
@@ -647,7 +678,13 @@ pub fn snapshot(
             let dir = vault
                 .join(safe_component(&program.id))
                 .join(safe_component(&doc_folder));
-            let hash = hash_file(&path).map_err(|e| CoreError::io("auto-recover file", e))?;
+            let hash = match hash_file(&path) {
+                Ok(h) => h,
+                Err(e) => {
+                    result.failed.push(format!("{}: {e}", path.display()));
+                    continue;
+                }
+            };
             let known = std::fs::read_dir(&dir)
                 .map(|l| {
                     l.flatten().any(|e| {
@@ -660,9 +697,14 @@ pub fn snapshot(
             if known {
                 continue;
             }
-            std::fs::create_dir_all(&dir).map_err(|e| CoreError::io("vault", e))?;
             let target = dir.join(format!("{}-{hash}.swar", stamp(mtime(&meta))));
-            copy_atomic(&path, &target)?;
+            let copied = std::fs::create_dir_all(&dir)
+                .map_err(|e| CoreError::io("vault", e))
+                .and_then(|_| copy_atomic(&path, &target));
+            if let Err(e) = copied {
+                result.failed.push(format!("{}: {e}", path.display()));
+                continue;
+            }
             // Keep the source's time: retention and the recovery list go by it.
             if let Ok(f) = std::fs::File::options().write(true).open(&target) {
                 let _ = f.set_modified(
@@ -698,7 +740,8 @@ pub fn prune(vault: &Path, policy: &VaultPolicy, at: f64) -> usize {
             .push((path, mtime(&meta), meta.len()));
     }
     let mut removed = 0;
-    let mut kept: Vec<(PathBuf, f64, u64)> = Vec::new();
+    // (path, mtime, size, newest of its document): the newest copy of a document is never removed.
+    let mut kept: Vec<(PathBuf, f64, u64, bool)> = Vec::new();
     for (_, mut copies) in by_doc {
         copies.sort_by(|a, b| b.0.file_name().cmp(&a.0.file_name()));
         for (i, c) in copies.into_iter().enumerate() {
@@ -708,13 +751,13 @@ pub fn prune(vault: &Path, policy: &VaultPolicy, at: f64) -> usize {
                     removed += 1;
                 }
             } else {
-                kept.push(c);
+                kept.push((c.0, c.1, c.2, i == 0));
             }
         }
     }
     let mut total: u64 = kept.iter().map(|c| c.2).sum();
     kept.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
-    for c in kept {
+    for c in kept.into_iter().filter(|c| !c.3) {
         if total <= policy.max_bytes {
             break;
         }
@@ -921,6 +964,40 @@ mod tests {
         assert!(c.newer_than_original);
 
         // Restore next to the original, twice: never overwrites, the source stays.
+        assert_eq!(
+            restore(
+                &RestoreRequest {
+                    path: c.path.clone(),
+                    folder: None,
+                    name: None,
+                    document: None,
+                    original: None
+                },
+                &[]
+            )
+            .unwrap_err()
+            .code,
+            "folder_required"
+        );
+        let forbidden = vec![
+            auto.parent().unwrap().to_path_buf(),
+            roots.data.join("autorecover-vault"),
+        ];
+        assert_eq!(
+            restore(
+                &RestoreRequest {
+                    path: c.path.clone(),
+                    folder: Some(auto.to_string_lossy().to_string()),
+                    name: None,
+                    document: None,
+                    original: None
+                },
+                &forbidden
+            )
+            .unwrap_err()
+            .code,
+            "forbidden_folder"
+        );
         let req = RestoreRequest {
             path: c.path.clone(),
             folder: None,
@@ -928,8 +1005,8 @@ mod tests {
             document: None,
             original: c.original.clone(),
         };
-        let first = restore(&req).unwrap();
-        let second = restore(&req).unwrap();
+        let first = restore(&req, &forbidden).unwrap();
+        let second = restore(&req, &forbidden).unwrap();
         assert_ne!(first, second);
         assert!(
             first.starts_with(docs.to_str().unwrap()) && first.ends_with(".SLDPRT"),
@@ -942,17 +1019,23 @@ mod tests {
         assert_eq!(std::fs::read(&first).unwrap(), b"recovered geometry");
         assert_eq!(std::fs::read(&original).unwrap(), b"old");
         assert!(swar.exists());
-        let named = restore(&RestoreRequest {
-            name: Some("Винт".into()),
-            ..req.clone()
-        })
+        let named = restore(
+            &RestoreRequest {
+                name: Some("Винт".into()),
+                ..req.clone()
+            },
+            &forbidden,
+        )
         .unwrap();
         assert!(named.ends_with("/Винт.SLDPRT"));
         assert_eq!(
-            restore(&RestoreRequest {
-                name: Some("../x".into()),
-                ..req.clone()
-            })
+            restore(
+                &RestoreRequest {
+                    name: Some("../x".into()),
+                    ..req.clone()
+                },
+                &forbidden
+            )
             .unwrap_err()
             .code,
             "bad_arguments"
@@ -960,10 +1043,13 @@ mod tests {
         let unnamed = auto.join("~tmp1.swar");
         std::fs::write(&unnamed, b"?").unwrap();
         assert_eq!(
-            restore(&RestoreRequest {
-                path: unnamed.to_string_lossy().to_string(),
-                ..req.clone()
-            })
+            restore(
+                &RestoreRequest {
+                    path: unnamed.to_string_lossy().to_string(),
+                    ..req.clone()
+                },
+                &forbidden
+            )
             .unwrap_err()
             .code,
             "unknown_document"
@@ -1009,13 +1095,16 @@ mod tests {
         assert!(found.iter().all(|c| c.source == "vault"
             && c.document == "Propeller.SLDPRT"
             && c.program == "solidworks.main"));
-        let from_vault = restore(&RestoreRequest {
-            path: found[0].path.clone(),
-            folder: None,
-            name: None,
-            document: None,
-            original: None,
-        })
+        let from_vault = restore(
+            &RestoreRequest {
+                path: found[0].path.clone(),
+                folder: Some(docs.to_string_lossy().to_string()),
+                name: None,
+                document: None,
+                original: None,
+            },
+            &forbidden,
+        )
         .unwrap();
         assert_eq!(
             std::fs::read(&from_vault).unwrap(),
@@ -1024,6 +1113,64 @@ mod tests {
 
         dismiss(&roots, &[found[0].id.clone()]).unwrap();
         assert_eq!(scan(&roots, &programs, &drives, &recent).len(), 1);
+
+        // A copy with no known original is offered for 30 days only.
+        let old = auto.join("AutoRecover of Old.SLDPRT.swar");
+        std::fs::write(&old, b"old").unwrap();
+        set_mtime(&old, base - 900 * 86_400);
+        let fresh = auto.join("AutoRecover of Fresh.SLDPRT.swar");
+        std::fs::write(&fresh, b"fresh").unwrap();
+        set_mtime(&fresh, base);
+        let found = scan(&roots, &programs, &drives, &recent);
+        assert!(found
+            .iter()
+            .any(|c| c.document == "Fresh.SLDPRT" && c.original.is_none()));
+        assert!(!found.iter().any(|c| c.document == "Old.SLDPRT"));
+
+        // One unreadable or uncopyable file does not stop the others: here Bad's vault folder is a file.
+        let bad = auto.join("AutoRecover of Bad.SLDPRT.swar");
+        std::fs::write(&bad, b"bad").unwrap();
+        set_mtime(&bad, base);
+        std::fs::write(
+            roots
+                .data
+                .join("autorecover-vault/solidworks.main/Bad.SLDPRT"),
+            b"in the way",
+        )
+        .unwrap();
+        let s = snapshot(&roots, &programs, &drives, &policy).unwrap();
+        assert_eq!(s.failed.len(), 1, "{s:?}");
+        assert!(s.failed[0].contains("Bad.SLDPRT"));
+        assert!(
+            s.saved.iter().any(|p| p.contains("/Fresh.SLDPRT/")),
+            "{s:?}"
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn names_compare_like_people_read_them() {
+        // Composed "й" (U+0439) in upper case vs decomposed "и" + U+0306 in lower case.
+        assert!(same_name("ВАЛ-\u{419}.SLDPRT", "вал-\u{438}\u{306}.sldprt"));
+        assert!(same_name("Ёлка.SLDASM", "е\u{308}лка.sldasm"));
+        assert!(!same_name("Вал.SLDPRT", "Вал.SLDASM"));
+    }
+
+    #[test]
+    fn the_newest_copy_survives_the_size_cap() {
+        let dir = temp("cap");
+        let doc = dir.join("solidworks.main/Big.SLDASM");
+        std::fs::create_dir_all(&doc).unwrap();
+        let p = doc.join("2026-12-01 10-00-00-000000.swar");
+        std::fs::write(&p, vec![0u8; 1000]).unwrap();
+        set_mtime(&p, 1_000_000);
+        let policy = VaultPolicy {
+            keep: 9,
+            max_age_days: 30.0,
+            max_bytes: 10,
+        };
+        assert_eq!(prune(&dir, &policy, 1_000_000.0 + 400.0 * 86_400.0), 0);
+        assert!(p.exists());
         std::fs::remove_dir_all(dir).ok();
     }
 

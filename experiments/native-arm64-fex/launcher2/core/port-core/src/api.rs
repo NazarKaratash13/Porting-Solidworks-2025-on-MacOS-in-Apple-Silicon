@@ -139,7 +139,17 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
         }
         "autorecover.restore" => {
             let req: autorecover::RestoreRequest = serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?;
-            let path = autorecover::restore(&req)?;
+            // Never into the folders scan reads, or the restored file would be offered as another copy.
+            let mut forbidden = Vec::new();
+            if let Ok(roots) = state::roots() {
+                let list = legacy::programs(&roots, &settings::load(&roots).unwrap_or_default());
+                let drives = session_drives(&roots, &list);
+                for p in list.programs.iter().filter(|p| p.product == "solidworks") {
+                    forbidden.extend(autorecover::program_folders(p, &drives));
+                }
+                forbidden.push(autorecover::vault_dir(&roots));
+            }
+            let path = autorecover::restore(&req, &forbidden)?;
             // The copy exists either way: being listed in recents is a convenience.
             if let Ok(roots) = state::roots() {
                 let _ = recents::record(&roots, std::slice::from_ref(&path));
