@@ -24,8 +24,9 @@ enum LaunchEvent: Sendable {
 }
 
 enum PrepareEvent: Sendable {
-    case progress(String)
-    case finished
+    case progress(Double)
+    /// How many parts were compiled; 0 when there was nothing left to do.
+    case finished(Int)
     case failed(String)
 }
 

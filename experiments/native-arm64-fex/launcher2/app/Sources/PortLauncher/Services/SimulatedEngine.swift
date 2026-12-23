@@ -69,12 +69,12 @@ final class SimulatedEngine: PortEngine, @unchecked Sendable {
     func prepare(_ program: Program) -> AsyncStream<PrepareEvent> {
         AsyncStream { continuation in
             let task = Task {
-                for stage in ["caches", "fonts", "check"] {
-                    try? await Task.sleep(for: .seconds(1.1))
+                for step in 0...20 {
+                    continuation.yield(.progress(Double(step) / 20))
+                    try? await Task.sleep(for: .seconds(0.15))
                     if Task.isCancelled { return continuation.finish() }
-                    continuation.yield(.progress(stage))
                 }
-                continuation.yield(.finished)
+                continuation.yield(.finished(73))
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }

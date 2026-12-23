@@ -8,6 +8,7 @@
     programs.py restore --config CONFIG.json OLD
     programs.py discard --config CONFIG.json OLD
     programs.py recover --config CONFIG.json
+    programs.py prepare --config CONFIG.json --release DIR --cache DIR --prefix PREFIX [--plan | --undo]
 
 Every command prints one JSON object per line; the last one holds "finished" or "error". Nothing is
 downloaded: `install` runs an installer the user got from SOLIDWORKS, in a prefix of its own, and `toolbox`
@@ -35,6 +36,7 @@ import unicodedata
 import zipfile
 
 from launcher_runtime import write_json
+import native_images
 from product import EXECUTABLE, Product, YEARS
 from windows_image import Image
 
@@ -42,6 +44,9 @@ VERSION_RESOURCE = 16
 MOVING = "moving"
 MOVED = "moved"  # folders left at their old place by `move --keep-old`: [{"from", "to", "id"}]
 INSTALL_SPACE = 25 << 30  # the installer's files and the installation
+PREPARE_SPACE = 2 << 30  # native images take a few hundred megabytes
+PREPARED = ".port-native-images.json"  # in the prefix: the assemblies `prepare` has compiled
+COMPILE_TIMEOUT = 600
 SERVER_STOP_TIMEOUT = 20  # pinned wineserver -k normally waits at most about 10.5 seconds
 # Wine's settings in the prefix the port is tested with: sharp text and lines on Retina displays, and no
 # Windows dialog offering Wine's own .NET and browser while the prefix is made.
@@ -895,6 +900,75 @@ def toolbox(cfg, release, cache, prefix, source):
     tell(finished=True, path=str(browser), count=count)
 
 
+# Quick start
+
+def ngen(session, tool, action, assembly, guest):
+    """Run ngen for one assembly. A cancel takes effect after it: ngen is not stopped halfway, and Wine's
+    server is never killed, which could lose what it has not written yet."""
+    command = [session.wine, guest(tool), action, guest(assembly), "/nologo"]
+    process = sp.Popen(command, env=session.env, cwd=assembly.parent, stdin=sp.DEVNULL,
+                       stdout=sys.stderr, stderr=sys.stderr, start_new_session=True)
+    try:
+        return process.wait(COMPILE_TIMEOUT)
+    except KeyboardInterrupt:
+        process.wait(COMPILE_TIMEOUT)
+        raise
+
+
+def prepare(cfg, release, cache, prefix, *, plan=False, undo=False):
+    """Compile the .NET parts of SOLIDWORKS that have no native image yet (native_images.py), or with `undo`
+    remove the images an earlier run has added."""
+    prefix = prefix.resolve(strict=True)
+    entry = owner(cfg, prefix)
+    executable = Product(entry).executable(prefix)
+    record = prefix / PREPARED
+    try:
+        added = [name for name in json.loads(record.read_text()) if isinstance(name, str) and Path(name).name == name]
+    except (OSError, ValueError, TypeError):
+        added = []
+    tool = native_images.compiler(prefix)
+    if tool is None:
+        raise Problem("dotnet", str(prefix / native_images.FRAMEWORK))
+    drive_c = prefix / "drive_c"
+    guest = lambda path: "C:\\" + "\\".join(path.relative_to(drive_c).parts)
+    if plan:
+        tell(finished=True, count=len(native_images.missing(prefix, executable)), added=len(added))
+        return
+    with ExitStack() as stack:
+        for path in prefix_lock_paths(cfg, prefix):
+            held = idle_lock(path)
+            if held:
+                stack.enter_context(held)
+        work = [executable.parent / name for name in added] if undo else native_images.missing(prefix, executable)
+        if not work:
+            tell(finished=True, count=0, failed=0)
+            return
+        if not undo and shutil.disk_usage(prefix).free < PREPARE_SPACE:
+            raise Problem("space", str(PREPARE_SPACE))
+        tell(stage="compile", bytes=0, total=len(work))
+        session, failed = Wine(cfg, release, cache, prefix), 0
+        try:
+            for index, assembly in enumerate(work, 1):
+                # Recorded first, so that `undo` also finds an image whose compilation was cut off.
+                if not undo and assembly.name not in added:
+                    added.append(assembly.name)
+                    write_json(record, added)
+                status = ngen(session, tool, "uninstall" if undo else "install", assembly, guest)
+                present = assembly.stem.casefold() in native_images.compiled(prefix)
+                if present == undo:
+                    failed += 1
+                    print(f"ngen {assembly.name}: status {status}", file=sys.stderr)
+                if undo and not present or not undo and not present and status:
+                    added = [name for name in added if name != assembly.name]
+                    write_json(record, added)
+                tell(stage="compile", bytes=index, total=len(work))
+        finally:
+            session.wait(COMPILE_TIMEOUT)
+    if failed == len(work):
+        raise Problem("failed", f"ngen: {failed}")
+    tell(finished=True, count=len(work) - failed, failed=failed)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -937,6 +1011,14 @@ def main():
     item.add_argument("--prefix", type=Path, required=True)
     item.add_argument("program", type=Path)
     item.add_argument("--locale", type=locale_name, help="Language of the program, e.g. ru_RU")
+    item = commands.add_parser("prepare", help="Compile the .NET parts of SOLIDWORKS ahead of its next starts")
+    item.add_argument("--config", type=Path, required=True)
+    item.add_argument("--release", type=Path, required=True, help="The CADNativeUI modules of the launcher")
+    item.add_argument("--cache", type=Path, required=True, help="Where launch.py keeps its Wine trees")
+    item.add_argument("--prefix", type=Path, required=True)
+    way = item.add_mutually_exclusive_group()
+    way.add_argument("--plan", action="store_true", help="Only count what is left to compile")
+    way.add_argument("--undo", action="store_true", help="Remove the images an earlier run has added")
     commands.add_parser("recover").add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -958,6 +1040,8 @@ def main():
             discard(args.config, args.old)
         elif args.command == "recover":
             recover(args.config)
+        elif args.command == "prepare":
+            prepare(json.loads(args.config.read_text()), args.release, args.cache, args.prefix, plan=args.plan, undo=args.undo)
         elif args.command == "run":
             run_program(json.loads(args.config.read_text()), args.release, args.cache, args.overlay, args.prefix, args.program, args.locale)
         elif args.command == "toolbox":

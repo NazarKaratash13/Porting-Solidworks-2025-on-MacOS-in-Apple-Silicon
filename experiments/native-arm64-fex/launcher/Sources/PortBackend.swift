@@ -166,6 +166,24 @@ public final class PortBackend {
         end(await engine.manager.moveKeeping(path, to: folder, name: name, progress: progress))
     }
 
+    public enum PrepareEnd: Equatable, Sendable {
+        case done(Int), cancelled, failed(String)
+    }
+
+    /// Compiles the .NET parts of the SOLIDWORKS in a prefix ahead of its next starts; SOLIDWORKS must be closed.
+    public func prepare(prefix: String, progress: @escaping (Double?) -> Void) async -> PrepareEnd {
+        switch await engine.manager.prepare(prefix: prefix, progress: progress) {
+        case .done(let count): .done(count)
+        case .cancelled: .cancelled
+        case .failed(let reason): .failed(reason)
+        }
+    }
+
+    /// Stops after the part being compiled.
+    public func cancelPrepare() {
+        if case .preparing = engine.manager.work { engine.manager.cancel() }
+    }
+
     public func cancelMove() {
         if case .moving = engine.manager.work { engine.manager.cancel() }
     }

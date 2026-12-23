@@ -567,7 +567,7 @@ struct VerifyStep: View {
                     .padding(.top, Space.l)
                 StepPage(title: t("installer.done.title", ["product": product]),
                          message: t("installer.done.message", ["version": program.versionLabel])) {
-                    if model.engine.capabilities.prepares {
+                    if model.engine.capabilities.prepares, program.product == "solidworks" {
                         VStack(alignment: .leading, spacing: 0) {
                             Hairline()
                             HStack {
@@ -579,11 +579,18 @@ struct VerifyStep: View {
                                 Spacer()
                                 if installer.prepared {
                                     StatusLabel(text: t("prepare.done"), tone: .success)
+                                } else if let fraction = installer.preparing {
+                                    ProgressView(value: fraction).frame(width: 140)
                                 } else {
                                     Button(t("settings.prepare")) { prepare(program) }.buttonStyle(.secondary)
                                 }
                             }
                             .padding(.top, Space.xl)
+                            if let failure = installer.prepareFailure {
+                                Text(t("prepare.failed") + ": " + (t.optional("prepare.failed.\(failure)") ?? failure))
+                                    .font(Typography.caption).foregroundStyle(Palette.sub)
+                                    .fixedSize(horizontal: false, vertical: true).padding(.top, Space.s)
+                            }
                         }
                     }
                 }
@@ -600,10 +607,17 @@ struct VerifyStep: View {
 
     private func prepare(_ program: Program) {
         let installer = model.installer
+        installer.preparing = 0
+        installer.prepareFailure = nil
         Task {
             for await event in model.engine.prepare(program) {
-                if case .finished = event { installer.prepared = true }
+                switch event {
+                case .progress(let fraction): installer.preparing = fraction
+                case .finished: installer.prepared = true
+                case .failed(let reason): installer.prepareFailure = reason
+                }
             }
+            installer.preparing = nil
         }
     }
 }

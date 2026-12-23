@@ -104,6 +104,7 @@ struct ToolMessage: Decodable {
     var left: String?
     var prefix: String?
     var service_pack: String?
+    var count: Int?
     var programs: [FoundProgram]?
     var new: [FoundProgram]?
     var prefixes: [Scan]?
@@ -129,6 +130,7 @@ final class ProgramManager: ObservableObject {
         case installing(Int, stage: String)
         case moving(String, stage: String, fraction: Double?)
         case toolbox(String, stage: String, fraction: Double?)
+        case preparing(String, fraction: Double?)
     }
 
     @Published private(set) var programs: [InstalledProgram] = []
@@ -384,6 +386,35 @@ final class ProgramManager: ObservableObject {
         refresh()
         engine.refresh()
         if let answer { return .done(path: answer.path, left: answer.left) }
+        return reason.map { .failed($0) } ?? .cancelled
+    }
+
+    /// How `prepare` ended: how many .NET parts of the program it compiled.
+    enum PrepareEnd: Equatable, Sendable {
+        case done(Int), cancelled, failed(String)
+    }
+
+    /// Compiles the .NET parts of a program ahead of its next starts (programs.py prepare).
+    func prepare(prefix: String, progress: @escaping (Double?) -> Void) async -> PrepareEnd {
+        guard work == nil, !engine.installingUpdate, !engine.ansys.busy, process == nil else {
+            return .failed(engine.t(.problemWorking))
+        }
+        guard engine.readyToManage else { return .failed(engine.t(.problemBusy)) }
+        work = .preparing(prefix, fraction: nil)
+        let previous = engine.alert
+        engine.alert = nil
+        let answer = await tool(["prepare", "--config", engine.userConfig.path,
+                                 "--release", engine.engineDir.appendingPathComponent("cadnativeui").path,
+                                 "--cache", engine.runtimeCache.path, "--prefix", prefix]) { message in
+            guard message.stage != nil else { return }
+            self.work = .preparing(prefix, fraction: message.fraction)
+            progress(message.fraction)
+        }
+        work = nil
+        let reason = engine.alert
+        engine.alert = previous
+        engine.refresh()
+        if let answer { return .done(answer.count ?? 0) }
         return reason.map { .failed($0) } ?? .cancelled
     }
 

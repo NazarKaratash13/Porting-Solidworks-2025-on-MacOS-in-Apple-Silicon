@@ -198,7 +198,8 @@ struct QuickLaunchRow: View {
     @Environment(Localizer.self) private var t
 
     var body: some View {
-        if model.engine.capabilities.prepares, let program = model.focusProduct.flatMap({ model.defaultProgram(of: $0.id) }) {
+        if model.engine.capabilities.prepares, let program = model.focusProduct.flatMap({ model.defaultProgram(of: $0.id) }),
+           program.product == "solidworks" {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: Space.xs + 2) {
                     Text(t("settings.quick_launch")).font(Typography.sectionTitle).foregroundStyle(Palette.ink)

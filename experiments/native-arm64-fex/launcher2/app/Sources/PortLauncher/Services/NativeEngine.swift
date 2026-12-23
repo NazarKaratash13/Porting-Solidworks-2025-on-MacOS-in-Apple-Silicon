@@ -16,7 +16,7 @@ final class NativeEngine: PortEngine {
     private var launches: [UUID: AnyCancellable] = [:]
     private var products: [UUID: String] = [:]
     nonisolated let kind = "python"
-    nonisolated let capabilities = EngineCapabilities(movesFiles: true, prepares: false)
+    nonisolated let capabilities = EngineCapabilities(movesFiles: true, prepares: true)
 
     nonisolated func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent> {
         let (stream, events) = AsyncStream.makeStream(of: LaunchEvent.self)
@@ -107,7 +107,25 @@ final class NativeEngine: PortEngine {
     }
 
     nonisolated func prepare(_ program: Program) -> AsyncStream<PrepareEvent> {
-        AsyncStream { $0.finish() }
+        let (stream, events) = AsyncStream.makeStream(of: PrepareEvent.self)
+        guard program.product == "solidworks", let prefix = program.prefix else {
+            events.yield(.failed("unsupported"))
+            events.finish()
+            return stream
+        }
+        // The window that shows it was closed: stop after the part being compiled.
+        events.onTermination = { reason in
+            if case .cancelled = reason { Task { @MainActor in self.backend.cancelPrepare() } }
+        }
+        Task { @MainActor in
+            defer { events.finish() }
+            switch await backend.prepare(prefix: prefix, progress: { events.yield(.progress($0 ?? 0)) }) {
+            case .done(let count): events.yield(.finished(count))
+            case .cancelled: break
+            case .failed(let reason): events.yield(.failed(reason))
+            }
+        }
+        return stream
     }
 
     // The production installer is the PR #9 wizard presented in the launcher window.
