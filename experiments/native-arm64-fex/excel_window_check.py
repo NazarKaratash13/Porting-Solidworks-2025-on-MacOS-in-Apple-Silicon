@@ -9,6 +9,7 @@
 
 Other workbooks open in Excel are not touched. macOS asks once whether the terminal may control Excel."""
 import argparse
+import atexit
 from pathlib import Path
 import subprocess as sp
 import sys
@@ -62,7 +63,10 @@ def check():
             expect("setting cells", done.stderr.strip(), "")
             view, seconds = look(path)
             expect("unsaved cells", view, View("unsaved", EXPECTED, frozenset({(1, 3), (2, 3)})))
-            print(f"     read in {seconds:.2f} s")
+            print(f"     read in {seconds:.2f} s with the reader already running")
+            times = sorted(look(path)[1] for _ in range(20))
+            print(f"     20 more: middle {times[10]:.3f} s, slowest {times[-1]:.3f} s")
+            print(f"     seconds since the last key or click: {Excel.idle()}")
             expect("the file is untouched", path.read_bytes() == before, True)
         finally:
             tell(path.name, "close {book} saving no")
@@ -82,6 +86,7 @@ def watch(path):
 
 
 if __name__ == "__main__":
+    atexit.register(Excel.stop)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--watch", type=Path, metavar="BOOK.xlsx")
     options = parser.parse_args()

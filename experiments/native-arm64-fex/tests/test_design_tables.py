@@ -1,4 +1,6 @@
+import itertools
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -73,9 +75,17 @@ class FakeExcel:
         return path in cls.open_books
 
     running = staticmethod(lambda: True)
+    stop = staticmethod(lambda: None)
+    since, front = None, True
 
     @classmethod
-    def view(cls, path, sheet, area, patient=False):
+    def idle(cls):
+        return cls.since
+
+    @classmethod
+    def view(cls, path, sheet, area, patient=False, in_front=False):
+        if in_front and not cls.front:
+            return dt.View("away")
         cls.looks += 1
         return cls.window
 
@@ -100,6 +110,7 @@ class ServiceTests(unittest.TestCase):
         FakeModel.parts = {MODEL: self.part}
         FakeExcel.opened, FakeExcel.open_books, FakeExcel.written = [], set(), []
         FakeExcel.window, FakeExcel.looks = dt.View("saved"), 0
+        FakeExcel.since, FakeExcel.front = None, True
         self.enterContext(patch.object(dt, "Model", FakeModel))
         self.enterContext(patch.object(dt, "embedded_workbook", lambda path: None))
         self.enterContext(patch("builtins.print"))
@@ -251,6 +262,54 @@ class ServiceTests(unittest.TestCase):
         self.step()
         self.assertEqual((self.path.read_bytes(), FakeExcel.written, self.asked()), (before, [], []))
         self.assertEqual(sum(entry[0] == "EditRebuild3" for entry in self.document.log), 1)
+
+    def input(self, seconds=0.2):
+        """A key was pressed this long ago; returns whether the service looks at once."""
+        FakeExcel.since, self.service.input_seen = seconds, 0
+        self.service.nudged = False
+        stopped = FakeCalls()
+        stopped.wait, stopped.is_set = lambda timeout: False, lambda: False
+        with patch.object(dt.time, "monotonic", side_effect=itertools.count(1000, 0.1).__next__):
+            self.service.rest(stopped)
+        return self.service.nudged
+
+    def test_an_edit_is_taken_at_once_after_input(self):
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.assertTrue(self.input())
+        for link in self.service.links.values():
+            link.look_due = float("inf")
+        self.service.step()
+        self.assertEqual((self.part["Small", "Width@Sketch1"], FakeExcel.looks), (12.5, 1))
+        self.service.step()  # nothing pressed since: Excel is left alone
+        self.assertEqual(FakeExcel.looks, 1)
+
+    def test_input_in_another_program_leaves_excel_alone_until_the_next_regular_look(self):
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.input()
+        self.service.step()
+        self.type(("Small", "Width@Sketch1", 13))
+        FakeExcel.front, looks = False, FakeExcel.looks
+        self.input()
+        link = next(iter(self.service.links.values()))
+        link.look_due = float("inf")
+        self.service.step()
+        self.assertEqual((FakeExcel.looks, link.ahead, link.look_due), (looks, True, float("inf")))
+        self.assertEqual((self.part["Small", "Width@Sketch1"], self.asked()), (12.5, []))
+        link.look_due = 0
+        self.input()
+        self.service.step()
+        self.assertEqual(self.part["Small", "Width@Sketch1"], 13.0)
+
+    def test_only_new_input_that_has_ended_asks_excel(self):
+        FakeExcel.open_books = {self.path}
+        self.assertFalse(self.input(seconds=0.05))  # still typing
+        self.assertTrue(self.input())
+        link = next(iter(self.service.links.values()))
+        link.cost = 2.5
+        self.assertFalse(self.input(seconds=1))  # a slow model waits for the end of a series
+        self.assertTrue(self.input(seconds=2.6))
+        FakeExcel.open_books = set()
+        self.assertFalse(self.input())
 
     def test_saving_afterwards_changes_nothing_more(self):
         self.type(("Small", "Width@Sketch1", 12.5))
@@ -436,13 +495,13 @@ class WindowTests(unittest.TestCase):
     path = Path("/Users/me/Детали/plate - Design Table.xlsx")
 
     def parse(self, shown, formulas=(("", "D1@Sketch1"), ("Small", "12.5"))):
-        return dt.Excel.parse_view(dt.json.dumps([shown, formulas, [[2, 2, 25.5], [2, 1, None]]]), self.path)
+        return dt.Excel.parse_view(dt.json.dumps(["cells", shown, formulas, [[2, 2, 25.5], [2, 1, None]]]), self.path)
 
     def test_the_answer_of_excel(self):
         view = self.parse("Macintosh HD:Users:me:Детали:plate - Design Table.xlsx")
         self.assertEqual(view, dt.View("unsaved", {(1, 2): "D1@Sketch1", (2, 2): 25.5}, frozenset({(2, 1), (2, 2)})))
-        self.assertEqual(dt.Excel.parse_view("saved", self.path).state, "saved")
-        for text in ("", "null", "[1]", '["x", 1, 2]'):
+        self.assertEqual(dt.Excel.parse_view('["saved"]', self.path).state, "saved")
+        for text in ("", "null", "[]", "[1]", '["x", 1, 2]', '["cells", 1, 2, 3]', '["error", -1712, "late"]'):
             self.assertEqual(dt.Excel.parse_view(text, self.path).state, "unreadable")
 
     def test_only_the_workbook_of_this_folder_counts(self):
@@ -452,17 +511,35 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.parse("/Users/me/Other/plate - Design Table.xlsx").state, "unreadable")
 
     def test_reading_the_window_never_saves_or_sets_anything(self):
-        script = dt.Excel.view_script('a "b".xlsx', "Лист", "A1:C9", 4)
-        inside = script[script.index("tell application"):script.index("end tell")]
-        self.assertIn('workbook "a \\"b\\".xlsx"', inside)
-        self.assertNotRegex(inside, r"\bsave\b|set value|set formula|activate|select")
+        inside = "".join(part.split("end tell")[0] for part in dt.Excel.READER.split("tell application")[1:])
+        self.assertNotRegex(inside, r"\bsave\b|set (value|formula) of|activate|select|close")
 
-    def test_errors_of_osascript(self):
-        for code, error, state in ((1, "execution error: Not authorized (-1743)", "denied"), (1, "(-1712)", "unreadable")):
-            with patch.object(dt.sp, "run", return_value=dt.sp.CompletedProcess([], code, "", error)):
-                self.assertEqual(dt.Excel.view(self.path, "Лист", "A1:C9").state, state)
-        with patch.object(dt.sp, "run", side_effect=dt.sp.TimeoutExpired("osascript", 14)):
-            self.assertEqual(dt.Excel.view(self.path, "Лист", "A1:C9").state, "unreadable")
+    def test_the_reader_is_started_once_and_replaced_when_it_does_not_answer(self):
+        started, popen = [], dt.sp.Popen
+        reader = """import json, sys, time
+for line in sys.stdin:
+    book, sheet, area, seconds, in_front = json.loads(line)
+    if book.startswith("late"):
+        time.sleep(60)
+    print(json.dumps(["error", -1743, ""] if book.startswith("no") else ["cells", "/a/" + book, [[sheet, area]], []]), flush=True)
+"""
+
+        def start(command, **options):
+            started.append(command[0])
+            return popen([sys.executable, "-c", reader], **options)
+
+        self.addCleanup(dt.Excel.stop)
+        with patch.object(dt.sp, "Popen", start):
+            for _ in range(2):
+                view = dt.Excel.view(Path("/a/б.xlsx"), "Лист", "A1:C9")
+                self.assertEqual(view, dt.View("unsaved", {(1, 1): "Лист", (1, 2): "A1:C9"}))
+            self.assertEqual(dt.Excel.view(Path("/a/no.xlsx"), "Лист", "A1:C9").state, "denied")
+            self.assertEqual(len(started), 1)
+            with self.assertRaises(OSError):
+                dt.Excel.ask_reader(["late.xlsx", "Лист", "A1:C9", 0, False], 0.2)
+            self.assertIsNone(dt.Excel.reader)
+            self.assertEqual(dt.Excel.view(Path("/a/b.xlsx"), "Лист", "A1:C9").state, "unsaved")
+            self.assertEqual(len(started), 2)
 
 
 class WorkbookTests(unittest.TestCase):

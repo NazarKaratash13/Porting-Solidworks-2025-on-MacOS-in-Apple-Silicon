@@ -15,7 +15,8 @@ keywords, edited in Excel for Mac:
 - Saving the workbook applies what changed in it to the model: dimensions, suppressed features and
   components, component configurations, materials, colours, custom properties, and new configurations for
   new rows. One Undo in SOLIDWORKS takes it all back.
-- An edit not saved yet is read from the open Excel window ("live": false in "design_tables" turns this off).
+- An edit not saved yet is read from the open Excel window ("live": false in "design_tables" turns this off),
+  as soon as the user pauses after a key or a click. Only the time of the input is known, never which key.
   Only new values of cells the model already agreed with are taken from there: a new row, a new column, a
   cleared cell and a cell that makes no sense wait for the save. The workbook file is not saved for the user.
   When Excel closes the workbook without saving, the user chooses which side is right.
@@ -25,13 +26,16 @@ keywords, edited in Excel for Mac:
 The last state in which table and model agreed is remembered for every cell, so that each side only sends
 what changed on it. A formula is never overwritten.
 """
+from ctypes import c_double, c_int32, c_uint32, CDLL
 import json
 import math
 import os
 from pathlib import Path
 import re
+import select
 import struct
 import subprocess as sp
+import sys
 from threading import Event, Thread
 import time
 from typing import NamedTuple
@@ -75,7 +79,11 @@ PART_NUMBER = {2: "$CONFIGURATION", 1: "$DOCUMENT", 4: "$PARENT"}
 
 EVERYTHING = 24  # a new table lists all dimensions of a model that has no more than this
 MOST_PARAMETERS, SECONDS_TO_LIST = 3000, 25
-LOOK, LOOK_AGAIN = 1, 10  # seconds between looks into the Excel window, and after one it did not answer
+# Seconds between looks into the Excel window: when input is noticed (a look follows it anyway), when it
+# cannot be noticed, and after a look that Excel did not answer.
+LOOK, LOOK_BLIND, LOOK_AGAIN = 5, 1, 10
+TICK, QUIET = 0.1, 0.12  # how often input is checked while a table is open in Excel, and the pause that ends it
+SLOW, PATIENCE = 1, 3  # a model that takes longer to change waits for a longer pause in the input, up to this
 MARGIN, MOST_CELLS = (20, 5), 20000  # rows and columns read beyond the saved table; a larger one waits for a save
 NOT_FEATURES = re.compile(r"Folder$|Light$|Cabinet$|^(OriginProfileFeature|RefPlane|RefAxis|RefPoint|CoordSys|MateGroup|"
                           r"Reference|ReferencePattern|ProfileFeature|3DProfileFeature|Attribute|AnnotationViewFeat|"
@@ -612,7 +620,7 @@ def new_table(model, words):
 
 
 class View(NamedTuple):
-    """What the Excel window holds: "saved" (as the file), "unsaved" (`cells` differ), "unreadable" or "denied"."""
+    """What the Excel window holds: "saved" (as the file), "unsaved" (`cells` count), "closed", "away" (not asked), "unreadable" or "denied"."""
     state: str
     cells: dict = {}
     formulas: frozenset = frozenset()
@@ -657,25 +665,46 @@ class Excel:
             lines.append(f"if not (has formula of {cell}) then set value of {cell} to {cls.literal(change.value)}")
         return "\n".join([*lines, f"if wasSaved then save {book}", "end timeout", "end tell", ""])
 
-    @classmethod
-    def view_script(cls, name, sheet, area, seconds):
-        """Print "saved", or the sheet's cells as JSON: [path, formulas, [[row, column, value of a formula]]].
-
-        `formula` gives a constant as Excel stores it, whatever the number format and the language are. JSON
-        keeps the numbers of formulas exact; AppleScript itself would write them with the user's decimal comma."""
-        book = f"workbook {cls.literal(name)}"
-        cells = f"range {cls.literal(area)} of worksheet {cls.literal(sheet)} of {book}"
-        return f"""use framework "Foundation"
+    # Started once and asked over its standard input, because starting osascript takes longer than the look.
+    # A request is [book, sheet, area, seconds, only in front], an answer ["closed"], ["saved"], ["away"],
+    # ["error", number, text] or ["cells", path, formulas, [[row, column, value of a formula]]], both as one
+    # line of JSON. "away" means that the input was for another program: Excel is not in front and was not at
+    # the request before either, so that an edit followed by a quick switch to SOLIDWORKS still counts.
+    # `formula` gives a constant as Excel stores it, whatever the number format and the language are.
+    READER = """use framework "Foundation"
 use scripting additions
+
+property wasInFront : true
+
+on look(bookName, sheetName, cellArea, waitSeconds, onlyInFront)
+if application id "com.microsoft.Excel" is not running then return {"closed"}
+try
+set isInFront to ((path to frontmost application) as text) ends with "Microsoft Excel.app:"
+set isAway to onlyInFront and not isInFront and not wasInFront
+set wasInFront to isInFront
+if isAway then return {"away"}
 tell application id "com.microsoft.Excel"
-with timeout of {seconds} seconds
-if saved of {book} then return "saved"
-set bookPath to (full name of {book}) as text
-set allFormulas to formula of {cells}
-set allValues to value of {cells}
+with timeout of waitSeconds seconds
+if saved of workbook bookName then return {"saved"}
+set bookPath to (full name of workbook bookName) as text
+set allFormulas to formula of range cellArea of worksheet sheetName of workbook bookName
 end timeout
 end tell
-set foundValues to {{}}
+set hasFormulas to false
+repeat with i from 1 to count of allFormulas
+repeat with oneFormula in item i of allFormulas
+if (contents of oneFormula) starts with "=" then set hasFormulas to true
+end repeat
+end repeat
+if hasFormulas then
+tell application id "com.microsoft.Excel"
+with timeout of waitSeconds seconds
+set allValues to value of range cellArea of worksheet sheetName of workbook bookName
+end timeout
+end tell
+end if
+set foundValues to {}
+if hasFormulas then
 repeat with i from 1 to count of allFormulas
 set rowFormulas to item i of allFormulas
 set rowValues to item i of allValues
@@ -683,14 +712,88 @@ repeat with j from 1 to count of rowFormulas
 set oneFormula to item j of rowFormulas
 if class of oneFormula is text and oneFormula starts with "=" then
 set oneValue to item j of rowValues
-if class of oneValue is not in {{integer, real, boolean, text}} then set oneValue to missing value
-set end of foundValues to {{i, j, oneValue}}
+if class of oneValue is not in {integer, real, boolean, text} then set oneValue to missing value
+set end of foundValues to {i, j, oneValue}
 end if
 end repeat
 end repeat
-set foundData to current application's NSJSONSerialization's dataWithJSONObject:{{bookPath, allFormulas, foundValues}} options:0 |error|:(missing value)
-return (current application's NSString's alloc()'s initWithData:foundData encoding:4) as text
+end if
+return {"cells", bookPath, allFormulas, foundValues}
+on error errorText number errorNumber
+return {"error", errorNumber, errorText}
+end try
+end look
+
+set requests to current application's NSFileHandle's fileHandleWithStandardInput()
+set answers to current application's NSFileHandle's fileHandleWithStandardOutput()
+set lineEnd to (current application's NSString's stringWithString:linefeed)'s dataUsingEncoding:4
+repeat
+set request to requests's availableData()
+if (request's |length|()) as integer is 0 then exit repeat
+set asked to (current application's NSJSONSerialization's JSONObjectWithData:request options:0 |error|:(missing value)) as list
+set found to my look(item 1 of asked, item 2 of asked, item 3 of asked, item 4 of asked, (item 5 of asked) as boolean)
+answers's writeData:(current application's NSJSONSerialization's dataWithJSONObject:found options:0 |error|:(missing value))
+answers's writeData:lineEnd
+end repeat
 """
+    MOST_ANSWERS = 2000  # then a new reader starts: AppleScript does not give memory back while it runs
+    reader, answered = None, 0
+
+    @classmethod
+    def ask_reader(cls, request, timeout):
+        """One answer of the reader as text; raises OSError when there is none."""
+        if cls.reader and (cls.reader.poll() is not None or cls.answered >= cls.MOST_ANSWERS):
+            cls.stop()
+        if cls.reader is None:
+            cls.reader = sp.Popen(["/usr/bin/osascript", "-e", cls.READER], stdin=sp.PIPE, stdout=sp.PIPE,
+                                  stderr=sp.DEVNULL, bufsize=0)
+            cls.answered = 0
+        try:
+            cls.reader.stdin.write(json.dumps(request).encode() + b"\n")
+            answer, until = bytearray(), time.monotonic() + timeout
+            while not answer.endswith(b"\n"):
+                if not select.select([cls.reader.stdout], [], [], max(0, until - time.monotonic()))[0]:
+                    raise TimeoutError
+                part = os.read(cls.reader.stdout.fileno(), 1 << 16)
+                if not part:
+                    raise BrokenPipeError
+                answer += part
+        except OSError:
+            cls.stop()  # a late answer must not be taken for the next one
+            raise
+        cls.answered += 1
+        return answer.decode()
+
+    @classmethod
+    def stop(cls):
+        """End the reader, if there is one. Excel stays as it is."""
+        reader, cls.reader = cls.reader, None
+        if reader:
+            reader.kill()
+            reader.wait()
+            reader.stdin.close()
+            reader.stdout.close()
+
+    seconds_since = None
+
+    @classmethod
+    def idle(cls):
+        """Seconds since a key or the mouse button was last pressed in any program; None when macOS does not say.
+
+        macOS tells only the time, not which key, and needs no permission for that."""
+        if cls.seconds_since is None:
+            cls.seconds_since = False
+            if sys.platform == "darwin":
+                try:
+                    function = CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+                                    ).CGEventSourceSecondsSinceLastEventType
+                    function.restype, function.argtypes = c_double, (c_int32, c_uint32)
+                    cls.seconds_since = staticmethod(function)
+                except (OSError, AttributeError):
+                    pass
+        if cls.seconds_since is False:
+            return None
+        return min(cls.seconds_since(0, event) for event in (1, 2, 10))  # button down and up, key down
 
     @staticmethod
     def same_file(shown, path):
@@ -701,26 +804,26 @@ return (current application's NSString's alloc()'s initWithData:foundData encodi
         return tail(re.split("[/:]", unquote(shown) if "://" in shown else shown)) == tail(path.parts)
 
     @classmethod
-    def view(cls, path, sheet, area, patient=False):
+    def view(cls, path, sheet, area, patient=False, in_front=False):
         """The cells of `area` (it starts at A1) in the open window. Changes nothing in Excel.
 
+        With `in_front` Excel is not asked while the user works in another program; the state is then "away".
         `patient` leaves the user time to answer macOS, which asks once whether Excel may be controlled."""
-        seconds = 60 if patient else 4
+        seconds = 60 if patient else 2
         try:
-            done = sp.run(["/usr/bin/osascript", "-"], input=cls.view_script(path.name, sheet, area, seconds),
-                          text=True, stdout=sp.PIPE, stderr=sp.PIPE, timeout=seconds + 10)
-        except sp.TimeoutExpired:
+            return cls.parse_view(cls.ask_reader([path.name, sheet, area, seconds, in_front], seconds + 3), path)
+        except OSError:
             return View("unreadable")
-        if done.returncode:
-            return View("denied" if "-1743" in done.stderr else "unreadable")
-        return cls.parse_view(done.stdout.strip(), path)
 
     @classmethod
     def parse_view(cls, text, path):
-        if text == "saved":
-            return View("saved")
         try:
-            shown, formulas, values = json.loads(text)
+            kind, *rest = json.loads(text)
+            if kind in ("saved", "closed", "away"):
+                return View(kind)
+            if kind != "cells":
+                return View("denied" if rest[0] == -1743 else "unreadable")
+            shown, formulas, values = rest
             if not cls.same_file(shown, path):  # another workbook of the same name
                 return View("unreadable")
             cells = {(row, column): value for row, line in enumerate(formulas, 1)
@@ -730,7 +833,7 @@ return (current application's NSString's alloc()'s initWithData:foundData encodi
                 if value not in (None, ""):
                     cells[row, column] = value
             return View("unsaved", cells, frozenset((row, column) for row, column, _ in values))
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, IndexError):
             return View("unreadable")
 
     @classmethod
@@ -757,6 +860,7 @@ class Link:
         self.look_due, self.area = 0, None  # when to look into the Excel window; (stamp, sheet, cells to read)
         self.draft = self.applied = None  # the unsaved cells seen last, and those the model has got
         self.ahead = False  # the model holds an edit that the workbook file does not
+        self.cost = 0  # seconds the last edit took in SOLIDWORKS
 
     def forget_window(self):
         """The workbook file counts again, not what the Excel window held before."""
@@ -797,6 +901,7 @@ class DesignTables:
         self.bridge, self.links, self.open_documents = None, {}, None
         self.unsaved, self.messages = None, []
         self.answered = self.denied = False  # Excel let us read its window; macOS forbids it
+        self.input_seen, self.nudged = 0, False  # the last input known; it has ended and Excel was not asked yet
         self.documents_due = time.monotonic() + 20  # SOLIDWORKS is still starting
         for folder in requests:  # of an earlier session
             for path in folder.glob("*.request") if folder.is_dir() else ():
@@ -814,7 +919,7 @@ class DesignTables:
     def run(self, stopped):
         try:
             # SOLIDWORKS does not exit while a reference to it is held: stop once its window has closed.
-            while not stopped.wait(0.5) and self.session():
+            while not self.rest(stopped) and self.session():
                 try:
                     self.step()
                 except ComError as error:
@@ -828,7 +933,28 @@ class DesignTables:
         finally:
             self.disconnect()
 
+    def rest(self, stopped):
+        """Wait for the next step: half a second, or until the user has entered something while Excel has a
+        table open. Returns whether to stop."""
+        until = time.monotonic() + 0.5
+        tables = [link for link in self.links.values() if link.active and self.excel.has_open(link.workbook)]
+        if not tables or not self.live or self.denied or self.excel.idle() is None:
+            return stopped.wait(0.5)
+        # Every value would cost a slow model a rebuild, so there a series of them is taken together.
+        cost = max(link.cost for link in tables)
+        quiet = min(cost, PATIENCE) if cost > SLOW else QUIET
+        while time.monotonic() < until:
+            idle = self.excel.idle()
+            last = time.monotonic() - idle
+            if last > self.input_seen + 0.03 and idle >= quiet:
+                self.input_seen, self.nudged = last, True
+                break
+            if stopped.wait(TICK):
+                return True
+        return stopped.is_set()
+
     def disconnect(self):
+        self.excel.stop()
         if self.bridge:
             self.bridge.close()
         self.bridge, self.open_documents = None, None
@@ -870,6 +996,7 @@ class DesignTables:
                     for link in list(self.links.values()):
                         if link.active:
                             self.follow(link)
+                self.nudged = False
         finally:
             self.bridge.release()
 
@@ -997,13 +1124,14 @@ class DesignTables:
             if link.stamp() != stamp:
                 return  # still being written
         elif self.live:
-            if time.monotonic() >= link.look_due:
+            if self.nudged or time.monotonic() >= link.look_due:
                 view = self.look(link)
                 if link.stamp() != stamp:
                     return  # saved meanwhile: the file is read next time
                 if view.state == "unsaved" and view != link.draft:
                     link.draft = view
-                    return  # the user is still at it: take it once two looks agree
+                    if not self.nudged:
+                        return  # the user may still be at it: take it once two looks agree
                 discarded = link.ahead and view.state in ("saved", "closed")
                 if view.state != "unsaved":
                     view = None
@@ -1028,14 +1156,20 @@ class DesignTables:
                 link.applied = view
             count = self.exchange(link, model, apply=edited, view=view)
             link.ahead = view is not None and (link.ahead or count > 0)
+            if count:
+                link.cost = time.monotonic() - started
+                idle = self.excel.idle()
+                print(f"Design table: SOLIDWORKS took {link.cost:.2f} s"
+                      + ("" if idle is None else f", {idle:.2f} s after the last key or click"), flush=True)
         # Reading costs SOLIDWORKS time: a large table is read less often.
         link.pause = min(30, max(2, 12 * (time.monotonic() - started)))
         link.due = time.monotonic() + link.pause
 
     def look(self, link):
         """The Excel window of the workbook as a View; "closed" when Excel does not have it open."""
-        link.look_due = time.monotonic() + LOOK
-        if not (self.excel.has_open(link.workbook) and self.excel.running()):
+        started, due = time.monotonic(), link.look_due
+        link.look_due = started + (LOOK_BLIND if self.excel.idle() is None else LOOK)
+        if not self.excel.has_open(link.workbook):
             return View("closed")
         stamp = link.stamp()
         if link.area is None or link.area[0] != stamp:
@@ -1043,10 +1177,15 @@ class DesignTables:
             rows, columns = (max((cell[index] for cell in sheet.cells), default=1) + MARGIN[index] for index in (0, 1))
             link.area = stamp, sheet.name, f"A1:{xlsx.reference(rows, columns)}" if rows * columns <= MOST_CELLS else None
         _, sheet, area = link.area
-        view = self.excel.view(link.workbook, sheet, area, patient=not self.answered) if area else View("unreadable")
+        view = self.excel.view(link.workbook, sheet, area, patient=not self.answered,
+                               in_front=self.nudged and started < due) if area else View("unreadable")
         if view.state in ("saved", "unsaved"):
-            self.answered = True
-        else:  # a cell is being typed into, a dialog is open, or macOS forbids it
+            self.answered, self.denied = True, False
+            if view.state == "unsaved" and view != link.draft:
+                print(f"Design table: Excel read in {time.monotonic() - started:.2f} s", flush=True)
+        elif view.state == "away":
+            link.look_due = due
+        elif view.state != "closed":  # a cell is being typed into, a dialog is open, or macOS forbids it
             link.look_due = time.monotonic() + LOOK_AGAIN
             if view.state == "denied" and not self.denied:
                 self.denied = True
