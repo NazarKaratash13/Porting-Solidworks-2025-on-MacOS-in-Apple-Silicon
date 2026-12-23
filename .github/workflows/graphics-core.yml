@@ -1,0 +1,82 @@
+name: graphics core
+# CADMetalGL without Wine's own build and without CAD: the core with every core patch on the GPU of a macOS runner,
+# and the Wine side's still frames under Linux Wine.
+on:
+  push:
+    paths:
+      - .github/workflows/graphics-core.yml
+      - experiments/native-arm64-fex/patches/*.patch
+      - experiments/native-arm64-fex/ui-lab/patches/cadmetalgl-*.patch
+      - experiments/native-arm64-fex/ui-lab/tests/still-samples/**
+      - experiments/native-arm64-fex/try-*.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graphics-core-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FEX: experiments/native-arm64-fex
+
+jobs:
+  core:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the core and run its tests
+        env:
+          TRY_CORE_WORK: ${{ runner.temp }}/core
+        run: sh "$FEX/try-smooth-view.sh" --build-only
+      - name: Compare failed GPU tests with the released patches
+        # The runner's GPU is a virtual one, which fails tests that Apple silicon passes. Only what the
+        # unreleased patches break counts.
+        env:
+          TRY_CORE_WORK: ${{ runner.temp }}/released
+        run: |
+          tested="$RUNNER_TEMP/core/gpu-tests.log"
+          tail -1 "$tested"
+          grep '^FAIL' "$tested" | sort > "$RUNNER_TEMP/new" || exit 0
+          grep -E 'CHECK|^FAIL' "$tested" | sort | uniq -c | sort -rn | head -40
+          sh "$FEX/try-line-stipple.sh" --build-only
+          grep '^FAIL' "$TRY_CORE_WORK/gpu-tests.log" | sort > "$RUNNER_TEMP/old" || true
+          echo "Failing with the unreleased patches only:"
+          ! comm -23 "$RUNNER_TEMP/new" "$RUNNER_TEMP/old" | grep .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: graphics-core-logs
+          path: ${{ runner.temp }}/*/*.log
+
+  still-frames:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Wine and mingw-w64
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends wine64 wine xvfb gcc-mingw-w64-x86-64
+      - name: Patch CADMetalGL as the release does
+        run: |
+          git init -q "$RUNNER_TEMP/source" && cd "$RUNNER_TEMP/source"
+          git fetch -q --depth 1 https://github.com/MetalSharp/WineMetalGL 72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
+          git checkout -q FETCH_HEAD
+          patches="$GITHUB_WORKSPACE/$FEX"
+          for patch in patches/winemetalgl-4.1.0-cadmetalgl patches/cadmetalgl-gl4-realview-core \
+                       patches/cadmetalgl-window-shape-holes patches/cadmetalgl-swap-copy \
+                       patches/cadmetalgl-choose-swap-copy patches/cadmetalgl-moving-holes \
+                       patches/cadmetalgl-four-samples patches/cadmetalgl-sharp-reflections \
+                       patches/cadmetalgl-window-size patches/cadmetalgl-still-frames; do
+            git apply --whitespace=nowarn --exclude=include/winemetalgl/driver.h "$patches/$patch.patch"
+          done
+      - name: Still frames
+        env:
+          WINEDEBUG: -all
+          WINEDLLOVERRIDES: mscoree,mshtml=
+        run: |
+          mkdir "$RUNNER_TEMP/still"
+          xvfb-run -a sh "$FEX/ui-lab/tests/still-samples/run.sh" "$RUNNER_TEMP/source" "$RUNNER_TEMP/still"

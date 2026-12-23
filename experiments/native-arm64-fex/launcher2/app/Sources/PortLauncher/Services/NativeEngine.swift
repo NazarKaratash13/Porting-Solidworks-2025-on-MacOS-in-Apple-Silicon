@@ -72,12 +72,15 @@ final class NativeEngine: PortEngine {
             return
         }
         var active = false
+        // Once its window is up, a failure is a quit of a running program, not a failed start.
+        var running = false
         launches[request.id] = backend.states.sink { state in
             switch state {
             case .starting:
                 active = true
             case .running:
                 active = true
+                running = true
                 events.yield(.ready)
             case .idle:
                 if active {
@@ -85,7 +88,7 @@ final class NativeEngine: PortEngine {
                     events.finish()
                 }
             case .failed(let reason):
-                events.yield(.failed(code: "crashed", detail: reason))
+                events.yield(.failed(code: running ? "stopped" : "crashed", detail: reason))
                 events.finish()
             }
         }

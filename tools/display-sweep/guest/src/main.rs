@@ -10,7 +10,7 @@
 //!                [--tlb PATH] [--host] [--use-open-document]
 //!                [--skip FILE] [--wait-com SECONDS] [--seq-start N]   (continuing a run)
 //!                [--command-seconds S] [--drop-context NAME]
-//!                [--order FILE] [--late-ms MS] [--stress] [--deep]
+//!                [--order FILE] [--late-ms MS] [--stress] [--deep] [--careful]
 //!                contexts also: assembly, drawing, functions (model tests with expected numbers)
 //!   sw-sweep.exe --reference [--limit N] [--contexts …]   on an ordinary Windows computer: a
 //!                reference run, pictures by PrintWindow, one folder and one zip beside the exe
@@ -19,6 +19,8 @@
 
 #[cfg(windows)]
 mod com;
+#[cfg(windows)]
+mod control;
 #[cfg(windows)]
 mod selftest_stress;
 #[cfg(windows)]
@@ -103,6 +105,7 @@ fn main() {
         late_ms: 1500,
         stress: false,
         deep: false,
+        careful: false,
     };
     let mut reference = false;
     let mut dropped: Vec<String> = Vec::new();
@@ -151,6 +154,7 @@ fn main() {
                 options.deep = true;
             }
             "--deep" => options.deep = true,
+            "--careful" => options.careful = true,
             "--selftest-stress" => std::process::exit(selftest_stress::run()),
             "--seq-start" => options.seq_start = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),

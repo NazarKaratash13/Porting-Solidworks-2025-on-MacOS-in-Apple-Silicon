@@ -242,9 +242,7 @@ SOLIDWORKS завершился штатно (`cad_exit = 0`), исходная 
 лежит в `AfxControlBar140u` (59421), соседе `swMdiClient`. Маска не учитывала регионы (SetWindowRgn) самого
 GL-окна и его предков, хотя Win32 обрезает ими и дочерние окна.
 
-`ui-lab/patches/cadmetalgl-ancestor-regions.patch` вычитает эти регионы из слоя. В v0.9.0 его нет: при
-следующей сборке моста перенести его в `patches/` и дописать в список `launcher/README.md` после
-`cadmetalgl-window-size.patch`. Тест:
+`patches/cadmetalgl-ancestor-regions.patch` вычитает эти регионы из слоя, начиная с v0.9.1. Тест:
 `ui-lab/tests/pane-tabs/run.py <пропатченный winemetalgl.c>` (Wine 9, x86-64): без патча 3 проверки из 9 не
 проходят, с ним проходят все.
 

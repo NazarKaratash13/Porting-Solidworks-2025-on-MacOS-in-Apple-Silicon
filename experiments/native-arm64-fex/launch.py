@@ -41,7 +41,15 @@ FLAGS = dict.fromkeys((
            # 3900 bytes (for Quake III-era fixed buffers). The cut drops GL_ARB_shader_objects and
            # GL_ARB_vertex_shader, so RealView stayed "on" without its shaders. SOLIDWORKS reads
            # the whole string, as it does from Windows drivers.
-           "WINEMETALGL_EXTENSIONS_LENGTH": "0"}
+           "WINEMETALGL_EXTENSIONS_LENGTH": "0",
+           # Edges of the 3D view are smoothed as a frame is shown (SMAA, patches/
+           # cadmetalgl-smooth-present.patch; an older core ignores it). Views with --smooth-view
+           # have smooth edges already and are left alone. --gl-env WINEMETALGL_SMAA=0 turns it off.
+           "WINEMETALGL_SMAA": "1",
+           # A view nobody turns is drawn 16 more times, each shifted by a part of a pixel, and shows
+           # their average (patches/cadmetalgl-still-samples.patch and -still-frames.patch):
+           # more samples than any Apple GPU has, and none of their cost while it moves.
+           "WINEMETALGL_STILL_SAMPLES": "16"}
 
 
 def digest(path):
@@ -450,6 +458,15 @@ LIVE_RESIZING = [r"[HKEY_CURRENT_USER\Control Panel\Desktop]", '"DragFullWindows
 FONT_REPLACEMENTS = [r"[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]"] + [
     f'"{name}"="Arial"' for name in ("Segoe UI", "Segoe UI Semibold", "Segoe UI Light", "Tahoma", "Verdana",
                                       "Microsoft Sans Serif", "Calibri")] + [""]
+# Faces, edges and vertices light up under the pointer: Options > Display > "Dynamic highlight from graphics view",
+# on in a fresh SOLIDWORKS. Large Assembly Mode can turn it off, and a prefix in which it stayed off gave no answer to
+# the pointer in any document. "hover_highlight": false in the config leaves the option as SOLIDWORKS has it.
+def highlight_lines(product, cfg):
+    if not cfg.get("hover_highlight", True):
+        return []
+    return [f"[{product.file_key}\\Edges]", '"Dynamic Highlight"=dword:00000001', ""]
+
+
 FORCE_RENDER_SYSTEM = "Force RenderSystem"
 # Graphics presets of the Mac launcher: SOLIDWORKS's own options (Tools > Options > Display),
 # written before the session; the user can still change them in SOLIDWORKS.
@@ -459,9 +476,9 @@ FORCE_RENDER_SYSTEM = "Force RenderSystem"
 #   balanced: GL4 render system, shadows; RealView as each document has it.
 #   compatible: SOLIDWORKS's legacy OpenGL path, options unchanged.
 # Full-scene anti-aliasing (--smooth-view) is a switch of its own: SOLIDWORKS asks for 8 samples, Apple GPUs have 4,
-# which the CADMetalGL bridge gives it instead (patches/cadmetalgl-four-samples.patch). It is what smooths the edges,
-# "anti-aliased edges" alone is GL_LINE_SMOOTH, which CADMetalGL does not draw. On a Retina display a picture of an
-# engine assembly takes 35 ms with it and 20 without.
+# which the CADMetalGL bridge gives it instead (patches/cadmetalgl-four-samples.patch). Of SOLIDWORKS' own options it
+# is what smooths the edges: "anti-aliased edges" alone is GL_LINE_SMOOTH, which CADMetalGL does not draw.
+# On a Retina display a picture of an engine assembly takes 35 ms with it and 20 without.
 GRAPHICS_PRESETS = {
     "maximum": {"General": {"Display Shadows In Shaded Mode": 1, "Display Ambient Occlusion Shadows": 1},
                 "Edges": {"Show Fullscene Anti Alias": 0, "Show Anti Alias Shaded Edges": 1}},
@@ -929,7 +946,7 @@ def main():
             stack.enter_context(render_system(reg, product))
         preferences = graphics_lines(args.graphics, product, args.smooth_view) if args.graphics else []
         if release:
-            preferences += LIVE_RESIZING + FONT_REPLACEMENTS
+            preferences += LIVE_RESIZING + FONT_REPLACEMENTS + highlight_lines(product, cfg)
         if preferences and not args.check_profile:
             reg.import_lines(preferences, prefix / "drive_c")
         if args.taskpane_candidate or args.taskpane_gecko:

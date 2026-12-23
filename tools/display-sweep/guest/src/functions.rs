@@ -424,7 +424,7 @@ impl Sweep {
             if !names.iter().any(|n| n == name) || self.options.skip.contains(&("functions".to_string(), name.to_string())) {
                 continue;
             }
-            if STOP.load(std::sync::atomic::Ordering::SeqCst) {
+            if !self.gate("functions") {
                 return Next::Stop;
             }
             let started = Instant::now();
