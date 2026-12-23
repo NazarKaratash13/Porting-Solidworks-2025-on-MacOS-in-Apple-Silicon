@@ -60,7 +60,8 @@ if [ -z "${TRY_REUSE_CORE:-}" ] || [ ! -f "$work/core/libwinemetalgl.dylib" ]; t
     git -C "$work/source" clean -qfdx
     for patch in winemetalgl-4.1.0-cadmetalgl cadmetalgl-gl4-realview-core cadmetalgl-transient-memory \
                  cadmetalgl-inline-geometry-shader cadmetalgl-gpu-texture-clear cadmetalgl-gpu-draw-count \
-                 cadmetalgl-line-stipple ${TRY_CORE_PATCHES:-}; do
+                 cadmetalgl-line-stipple cadmetalgl-smooth-present cadmetalgl-still-samples \
+                 cadmetalgl-geometry-scratch ${TRY_CORE_PATCHES:-}; do
         # The core patches of the release inputs, in order (ui-lab/patches holds unreleased experiments).
         file="$guide/patches/$patch.patch"
         [ -f "$file" ] || file="$guide/ui-lab/patches/$patch.patch"
@@ -86,7 +87,7 @@ if [ -n "${TRY_BRIDGE_PATCHES:-}" ]; then
     rm -rf "$work/bridge" "$work/overlay"
     cp -R "$work/source" "$work/bridge"
     for patch in window-shape-holes swap-copy choose-swap-copy moving-holes four-samples sharp-reflections window-size \
-                 $TRY_BRIDGE_PATCHES; do
+                 ancestor-regions still-frames $TRY_BRIDGE_PATCHES; do
         file="$guide/patches/cadmetalgl-$patch.patch"
         [ -f "$file" ] || file="$guide/ui-lab/patches/cadmetalgl-$patch.patch"
         # The core patches have the change to driver.h already.

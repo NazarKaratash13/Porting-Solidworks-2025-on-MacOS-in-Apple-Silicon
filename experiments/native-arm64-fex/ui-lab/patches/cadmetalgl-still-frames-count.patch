@@ -1,0 +1,86 @@
+diff --git a/src/wine/pe/still.c b/src/wine/pe/still.c
+index e0cc28d..0777ef9 100644
+--- a/src/wine/pe/still.c
++++ b/src/wine/pe/still.c
+@@ -100,7 +100,7 @@ static void ask_for_frame( struct still_view *view )
+ {
+     const HWND hwnd = view->hwnd;
+     const UINT sample = view->sample + 1;
+-    DWORD start;
++    DWORD took;
+ 
+     if (sample == 1)
+     {
+@@ -111,9 +111,10 @@ static void ask_for_frame( struct still_view *view )
+     tell_core( hwnd, sample, view->count );
+     view->frames = view->answer = 0;
+     view->asking = TRUE;
+-    start = milliseconds();
++    took = milliseconds();
+     RedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_NOERASE | RDW_NOCHILDREN | RDW_UPDATENOW );
+-    view->spent += milliseconds() - start;
++    took = milliseconds() - took;
++    view->spent += took;
+     view->asking = FALSE;
+     if (view->hwnd != hwnd) return;  /* destroyed while painting */
+     if (view->frames != 1 || !view->answer)
+@@ -127,16 +128,15 @@ static void ask_for_frame( struct still_view *view )
+     }
+     view->failures = 0;
+     view->sample = sample;
+-    if (sample == 1)
++    if (sample == 1 && took > STILL_SLOWEST)
+     {
+-        if (view->spent > STILL_SLOWEST)
+-        {
+-            WMGL_TRACE( "window %p: no still samples, one takes %lu ms\n", hwnd, view->spent );
+-            stop( view );
+-            return;
+-        }
+-        if (view->spent * view->count > STILL_LONGEST) view->count = max( STILL_FEWEST, STILL_LONGEST / view->spent );
++        WMGL_TRACE( "window %p: no still samples, one takes %lu ms\n", hwnd, took );
++        stop( view );
++        return;
+     }
++    /* The first one says little about the others: after a rest it takes up to twice as long. */
++    if (sample == 2 && view->spent + (view->count - 2) * took > STILL_LONGEST)
++        view->count = max( STILL_FEWEST, 2 + (STILL_LONGEST - min( view->spent, STILL_LONGEST )) / took );
+     if (sample < view->count)
+     {
+         set_timer( view, STILL_NEXT );
+diff --git a/tests/wine/still_test.c b/tests/wine/still_test.c
+index 5557a23..1952d3f 100644
+--- a/tests/wine/still_test.c
++++ b/tests/wine/still_test.c
+@@ -9,7 +9,7 @@ int wmgl_log_max = 3;
+ 
+ static UINT wanted = 16, told_sample, told_count, samples[64], sample_count, own_paints;
+ static BOOL fits = TRUE, swaps = TRUE, twice;
+-static DWORD paint_ms;
++static DWORD paint_ms, first_ms;
+ static int failures;
+ 
+ void wmgl_log( int level, const char *format, ... )
+@@ -45,7 +45,7 @@ static LRESULT CALLBACK window_proc( HWND hwnd, UINT message, WPARAM wparam, LPA
+     if (message != WM_PAINT) return DefWindowProcW( hwnd, message, wparam, lparam );
+     BeginPaint( hwnd, &paint );
+     EndPaint( hwnd, &paint );
+-    if (paint_ms) Sleep( paint_ms );
++    if (paint_ms) Sleep( told_sample == 1 && first_ms ? first_ms : paint_ms );
+     if (swaps) swap( hwnd );
+     if (twice) swap( hwnd );
+     return 0;
+@@ -148,7 +148,12 @@ int main(void)
+     draw( hwnd );
+     run( 3000 );
+     check( sample_count >= 7 && sample_count <= 10 && in_order( sample_count ), "one that is not quite as slow gets fewer" );
+-    paint_ms = 0;
++    paint_ms = 70;
++    first_ms = 160;
++    draw( hwnd );
++    run( 2500 );
++    check( in_order( 16 ), "16 when only the first one is slow" );
++    paint_ms = first_ms = 0;
+ 
+     draw( hwnd );
+     for (i = 0; i < 6; i++) run( 500 ), RedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_UPDATENOW );
