@@ -852,6 +852,7 @@ class Link:
     def __init__(self, model, workbook, base=None, left_out=()):
         self.model, self.workbook = model, Path(workbook)  # Windows path, Mac path
         self.base = base  # {(configuration, column key): value} when they last agreed; None before that
+        self.given = {}  # {(configuration, column key): time of the model's file when the model got the value}
         self.left_out = set(left_out)  # configurations whose rows the user removed
         self.seen = None  # state of the workbook file when last read
         self.active = False
@@ -876,13 +877,16 @@ class Link:
 
     def stored(self):
         base = None if self.base is None else [[*cell, value] for cell, value in self.base.items()]
-        return {"model": self.model, "workbook": str(self.workbook), "base": base, "left_out": sorted(self.left_out)}
+        return {"model": self.model, "workbook": str(self.workbook), "base": base, "left_out": sorted(self.left_out),
+                "given": [[*cell, stamp] for cell, stamp in self.given.items()]}
 
     @classmethod
     def restored(cls, item):
         base = item.get("base")
-        return cls(item["model"], item["workbook"],
+        link = cls(item["model"], item["workbook"],
                    None if base is None else {(name, key): value for name, key, value in base}, item.get("left_out", ()))
+        link.given = {(name, key): stamp for name, key, stamp in item.get("given", ())}
+        return link
 
 
 class DesignTables:
@@ -1088,6 +1092,8 @@ class DesignTables:
             # A table the model itself holds never knows better than the model.
             self.reconcile(link, model, prefer="model")
         else:
+            if not link.active:
+                self.forget_lost(link)
             self.reconcile(link, model, prefer=None)
         link.active = True
         self.save()
@@ -1108,6 +1114,7 @@ class DesignTables:
         for link in self.links.values():
             document = application.call("GetOpenDocumentByName", link.model)
             if document and not link.active and link.workbook.is_file():
+                self.forget_lost(link)
                 self.reconcile(link, Model(document, self.words), prefer=None)
                 link.active = True
                 self.save()
@@ -1222,6 +1229,21 @@ class DesignTables:
             link.base = {}
         self.exchange(link, model, apply=prefer != "model", fill=True)
 
+    def model_stamp(self, link):
+        try:
+            return self.mac_path(link.model).stat().st_mtime_ns
+        except (OSError, AttributeError):
+            return None
+
+    def forget_lost(self, link):
+        """The model is open again. What the table gave it is gone if its file was not saved since: both sides
+        no longer agree on that, and taking the model's old value for a change would undo the user's table."""
+        stamp = self.model_stamp(link)
+        for cell, given in link.given.items():
+            if given == stamp:
+                (link.base or {}).pop(cell, None)
+        link.given = {}
+
     def compare(self, link, model, view=None):
         """(table, {cell: (column, value)}, [(configuration, column, reason)] for cells that make no sense).
 
@@ -1316,6 +1338,9 @@ class DesignTables:
                     else:  # left blank: the new configuration fills it in
                         link.base = (link.base or {}) | {cell: cells[cell][1]}
             problems += model.write(changes)
+            stamp = self.model_stamp(link)
+            link.given |= {cell: stamp for cell in {*changes, *((name, column.key) for name in fresh
+                                                                for column in table.columns.values())}}
             model.document.call("EditRebuild3")
         finally:
             if recording:

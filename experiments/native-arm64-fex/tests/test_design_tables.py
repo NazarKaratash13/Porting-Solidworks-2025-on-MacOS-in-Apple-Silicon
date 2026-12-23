@@ -365,6 +365,33 @@ class ServiceTests(unittest.TestCase):
             self.steps()
             self.assertEqual((self.part, FakeExcel.written, self.asked()), (before, [], []))
 
+    def reopen(self, model):
+        self.service = self.start()  # a new session: links.json is read again
+        self.part.clear()
+        self.part.update(model)
+        self.application.log.clear()
+        self.service.step()
+
+    def test_an_edit_the_model_never_saved_is_not_taken_back_from_the_table(self):
+        saved = dict(self.part)
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.steps()
+        self.edit(("Small", "Width@Sketch1", 12.5))  # saved in Excel after SOLIDWORKS closed without saving
+        FakeExcel.open_books, FakeExcel.window = set(), dt.View("saved")
+        self.application.answers["SendMsgToUser2"] = dt.HIT_YES
+        self.reopen(saved)
+        self.assertEqual(len(self.asked()), 1)
+        self.assertEqual((self.part["Small", "Width@Sketch1"], self.shown()["Small", "Width@Sketch1"]), (12.5, 12.5))
+
+    def test_an_edit_the_model_saved_is_known_to_both(self):
+        self.edit(("Small", "Width@Sketch1", 12.5))
+        self.step()
+        (self.folder / "plate.SLDPRT").write_bytes(b"saved")
+        dt.os.utime(self.folder / "plate.SLDPRT", (1, 1))
+        changed = self.part | {("Small", "Width@Sketch1"): 14.0}  # changed again elsewhere
+        self.reopen(changed)
+        self.assertEqual((self.asked(), self.shown()["Small", "Width@Sketch1"]), ([], 14.0))
+
     def test_undo_in_solidworks_goes_back_into_the_window(self):
         self.type(("Small", "Width@Sketch1", 12.5))
         self.steps()
