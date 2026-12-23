@@ -532,6 +532,7 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
     let k = view.scale.max(1);
     let reference = if k > 1 { imageops::resize(&reference, (reference.width() / k).max(1), (reference.height() / k).max(1), imageops::FilterType::Triangle) } else { reference };
     let scaled = imageops::resize(&crop, reference.width(), reference.height(), imageops::FilterType::Triangle);
+    panels_under_view(run, view, &reference, &scaled, &name, out);
     let mut options = options.clone();
     let (vw, vh) = ((view.view[2] - view.view[0]) as f32, (view.view[3] - view.view[1]) as f32);
     for c in &view.covered {
@@ -568,6 +569,54 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
             .with_evidence(diff)
             .with_evidence(format!("captures/{:04}.png", view.seq)),
     );
+}
+
+/// Panels that lie over the graphics view (`view.covered`) are left out of the view comparison,
+/// and nothing else looked at their place on screen. When the Metal layer of the view is drawn on
+/// top of them, the screen shows the model where the panel should be and no check said a word.
+/// A panel shown on screen has its own borders and text there, so its place differs from what
+/// SOLIDWORKS drew into the view (SaveBMP draws the view alone, without panels):
+/// - the screen in the panel's place matches the model lines of the reference: the view covers it;
+/// - the reference has no lines there and the screen is just as empty: no panel shows there
+///   (the bare view background, or a panel that drew nothing), a heuristic.
+fn panels_under_view(run: &Run, view: &ViewRecord, reference: &RgbImage, scaled: &RgbImage, name: &str, out: &mut Vec<Finding>) {
+    const MIN_SIDE: u32 = 24;
+    const EMPTY_INK: u32 = 20;
+    let (rw, rh) = reference.dimensions();
+    let (vw, vh) = ((view.view[2] - view.view[0]) as f64, (view.view[3] - view.view[1]) as f64);
+    if vw <= 0.0 || vh <= 0.0 {
+        return;
+    }
+    let to_ref = |x: i32, span: f64, origin: i32, size: u32| (((x - origin) as f64 / span) * size as f64).round().clamp(0.0, size as f64) as u32;
+    for (n, c) in view.covered.iter().enumerate() {
+        let r = [to_ref(c[0], vw, view.view[0], rw), to_ref(c[1], vh, view.view[1], rh), to_ref(c[2], vw, view.view[0], rw), to_ref(c[3], vh, view.view[1], rh)];
+        if r[2] < r[0] + MIN_SIDE || r[3] < r[1] + MIN_SIDE {
+            continue; // Too thin to tell a panel from a border.
+        }
+        let piece = |img: &RgbImage| imageops::crop_imm(img, r[0], r[1], r[2] - r[0], r[3] - r[1]).to_image();
+        let (want, seen) = (piece(reference), piece(scaled));
+        let result = imagecmp::compare(&want, &seen, &Options { ignore: vec![], ..Options::default() });
+        let (severity, evidence, text) = match result.verdict {
+            Verdict::Match => (
+                Severity::High,
+                "screen",
+                format!("на месте панели {c:?} экран показывает модель так, как её нарисовал SOLIDWORKS (совпало {:.0}% линий): панель под 3D-видом, её закрывает слой Metal", result.recall * 100.0),
+            ),
+            Verdict::Inconclusive if result.screen_ink < EMPTY_INK => (
+                Severity::Medium,
+                "heuristic",
+                format!("на месте панели {c:?} на экране пусто, как фон вида: панели не видно (лежит под 3D-видом или не нарисовалась); эвристика, проверить глазами"),
+            ),
+            _ => continue,
+        };
+        let crop = format!("views/{}-panel-{n}.png", name.trim_end_matches(".bmp"));
+        let _ = seen.save(run.dir.join(&crop));
+        out.push(
+            Finding::new("view", "PANEL_UNDER_VIEW", severity, format!("{} → панель {}×{}", view.scenario, c[2] - c[0], c[3] - c[1]), text, evidence)
+                .with_evidence(crop)
+                .with_evidence(format!("captures/{:04}.png", view.seq)),
+        );
+    }
 }
 
 fn severity(word: &str) -> Severity {
@@ -827,6 +876,95 @@ mod tests {
         assert_eq!(out[0].kind, "POPUP_NOT_SHOWN");
         assert!(out[0].detail.contains("WS_EX_LAYERED") && out[0].detail.contains("Metal"));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A model drawn into a 200x100 reference, and the same view on a 600x300 screen at 2x
+    /// (view at [50, 25, 250, 125] of a [0, 0, 300, 150] frame). Lines are drawn from `from_x` on.
+    fn model(from_x: u32) -> (RgbImage, RgbImage) {
+        let mut reference = RgbImage::from_pixel(200, 100, Rgb([255, 255, 255]));
+        let mut screen = RgbImage::from_pixel(600, 300, Rgb([200, 200, 210]));
+        for (img, s, ox, oy) in [(&mut reference, 1u32, 0u32, 0u32), (&mut screen, 2, 100, 50)] {
+            for x in from_x..196 {
+                for y in [20u32, 50, 80] {
+                    img.put_pixel(ox + x * s, oy + y * s, Rgb([0, 0, 200]));
+                    img.put_pixel(ox + x * s + 1, oy + y * s, Rgb([0, 0, 200]));
+                }
+            }
+            for x in (from_x + 10..196).step_by(30) {
+                for y in 10..90u32 {
+                    img.put_pixel(ox + x * s, oy + y * s, Rgb([0, 0, 0]));
+                    img.put_pixel(ox + x * s, oy + y * s + 1, Rgb([0, 0, 0]));
+                }
+            }
+        }
+        (reference, screen)
+    }
+
+    /// What a FeatureManager panel looks like at screen [50, 25, 100, 125]: a light fill with rows
+    /// of text, drawn over whatever the view showed there.
+    fn draw_panel(screen: &mut RgbImage) {
+        for x in 100..200u32 {
+            for y in 50..250u32 {
+                screen.put_pixel(x, y, Rgb([236, 236, 236]));
+            }
+        }
+        for row in (64..240u32).step_by(22) {
+            for x in (110..180u32).filter(|x| x % 3 != 0) {
+                for y in row..row + 8 {
+                    if (x + y) % 4 != 0 {
+                        screen.put_pixel(x, y, Rgb([20, 20, 20]));
+                    }
+                }
+            }
+        }
+    }
+
+    fn panel_findings(reference: &RgbImage, screen: &RgbImage, tag: &str) -> Vec<Finding> {
+        let dir = temp(tag);
+        write_run(&dir, &[]);
+        reference.save(dir.join("views/view-02-part-iso.bmp")).unwrap();
+        screen.save(dir.join("captures/0004.png")).unwrap();
+        let view = ViewRecord {
+            seq: 4,
+            scenario: "part-iso".into(),
+            bmp: "C:\\DisplaySweep\\x\\view-02-part-iso.bmp".into(),
+            view: [50, 25, 250, 125],
+            frame: [0, 0, 300, 150],
+            saved: true,
+            note: String::new(),
+            scale: 0,
+            covered: vec![[50, 25, 100, 125]],
+        };
+        let run = Run { dir: dir.clone(), events: vec![] };
+        let mut out = Vec::new();
+        let mut compared = (0, 0);
+        view_finding(&run, &view, &Options { ignore: vec![], ..Options::default() }, &mut out, &mut compared);
+        assert_eq!(compared.0, 1);
+        if out.iter().any(|f| f.kind == "PANEL_UNDER_VIEW") {
+            assert!(dir.join("views/view-02-part-iso-panel-0.png").is_file());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_panel_hidden_under_the_view_is_reported() {
+        // The model runs under the panel. Shown, the panel hides those lines: no finding, and
+        // the rest of the view matches.
+        let (reference, mut screen) = model(4);
+        let hidden = panel_findings(&reference, &screen, "panel-hidden");
+        assert_eq!(hidden.iter().map(|f| (f.kind.as_str(), f.severity)).collect::<Vec<_>>(), [("PANEL_UNDER_VIEW", Severity::High)], "{hidden:?}");
+        assert!(hidden[0].detail.contains("Metal"));
+        draw_panel(&mut screen);
+        let shown = panel_findings(&reference, &screen, "panel-shown");
+        assert!(shown.is_empty(), "{shown:?}");
+        // The model ends right of the panel: an empty place where the panel should be is still
+        // told (as a heuristic), and a panel that shows its text is not.
+        let (reference, mut screen) = model(60);
+        let empty = panel_findings(&reference, &screen, "panel-empty");
+        assert_eq!(empty.iter().map(|f| (f.kind.as_str(), f.severity, f.verified.as_str())).collect::<Vec<_>>(), [("PANEL_UNDER_VIEW", Severity::Medium, "heuristic")], "{empty:?}");
+        draw_panel(&mut screen);
+        assert!(panel_findings(&reference, &screen, "panel-text").is_empty());
     }
 
     #[test]
