@@ -1,7 +1,8 @@
 #!/bin/sh
 # Try the smoother, quicker 3D view in SOLIDWORKS without changing the installed app: builds CADMetalGL with
 #   ui-lab/patches/cadmetalgl-finer-shadows.patch      the shadow of the model in a map twice as fine or finer
-#   ui-lab/patches/cadmetalgl-still-frames-count.patch the Wine side: all 16 still samples in large assemblies too
+#   ui-lab/patches/cadmetalgl-still-samples-over.patch no more still samples once a highlight has drawn over them
+#   ui-lab/patches/cadmetalgl-still-frames-count.patch the Wine side: that, and all 16 in large assemblies too
 # on top of the released patches, among them those of v0.9.1 that made the view smooth:
 #   patches/cadmetalgl-smooth-present.patch   smooth edges, no queue of frames, sRGB, cheaper 4x
 #   patches/cadmetalgl-still-samples.patch    16 samples per pixel once the view stands still (the core)
@@ -13,7 +14,7 @@
 #   LLVM_BIN=/path/to/llvm-mingw/bin WINE_HEADERS=/path/to/metalsharp-wine \
 #       sh experiments/native-arm64-fex/try-smooth-view.sh [launch.py options]
 #
-# Without the two, only the core is new, and the Wine side stays the installed app's.
+# Without those two folders, only the core is new, and the Wine side stays the installed app's.
 # To compare, turn a part of it off:
 #   --gl-env WINEMETALGL_SHADOW_MAP_SCALE=1  shadows as coarse as SOLIDWORKS asked for (up to 4: finer still)
 #   --gl-env WINEMETALGL_STILL_SAMPLES=0   a still view stays as SMAA smoothed it (4 to 64: that many samples)
@@ -31,7 +32,7 @@
 # Whether a still window is drawn again in Wine, without SOLIDWORKS: ui-lab/tests/still-samples/run-window.sh.
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
-export TRY_CORE_NAME=smooth-view TRY_CORE_PATCHES="${TRY_CORE_PATCHES:-} cadmetalgl-finer-shadows"
+export TRY_CORE_NAME=smooth-view TRY_CORE_PATCHES="${TRY_CORE_PATCHES:-} cadmetalgl-finer-shadows cadmetalgl-still-samples-over"
 if [ -n "${LLVM_BIN:-}" ] && [ -n "${WINE_HEADERS:-}" ]; then
     export TRY_BRIDGE_PATCHES="${TRY_BRIDGE_PATCHES:-} still-frames-count"  # after others to try with it
 fi
