@@ -130,6 +130,115 @@ def staged_dll(source, target, original_known=None):
         temp.unlink(missing_ok=True)
 
 
+PROFILE_JOURNAL = "transaction.json"
+CURRENT_HEADER = "[" + CURRENT.replace("HKCU", "HKEY_CURRENT_USER", 1) + "]"
+
+
+def write_profile_journal(txn, **state):
+    """The phase of a graphics-profile transaction, written atomically so a crash leaves the old or the new one."""
+    temp = txn / (PROFILE_JOURNAL + ".tmp")
+    temp.write_text(json.dumps(state, sort_keys=True))
+    os.replace(temp, txn / PROFILE_JOURNAL)
+
+
+def read_profile_journal(txn):
+    try:
+        state = json.loads((txn / PROFILE_JOURNAL).read_text())
+    except FileNotFoundError:
+        return None  # a transaction of an older launcher
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"Unreadable graphics-profile journal, backup retained: {txn}") from error
+    if not isinstance(state, dict) or state.get("phase") not in ("started", "exported"):
+        raise RuntimeError(f"Unknown graphics-profile journal, backup retained: {txn}")
+    return state
+
+
+def registry_export_text(path):
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    return data.decode("utf-8-sig")
+
+
+def complete_current_backup(path):
+    """True for a whole reg export of the Current key; a kill during `reg export` can leave a part of one."""
+    try:
+        if not (0 < path.stat().st_size < 100_000):
+            return False
+        lines = registry_export_text(path).replace("\r\n", "\n").split("\n")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return (lines[0] in ("Windows Registry Editor Version 5.00", "REGEDIT4")
+            and any(line.strip().lower() == CURRENT_HEADER.lower() for line in lines)
+            and lines[-1] == "")
+
+
+PROFILE_FILES = (PROFILE_JOURNAL, PROFILE_JOURNAL + ".tmp", "current.reg", "before-recovery.reg",
+                 "recovery-check.reg")  # the journal goes first: without it a leftover is never undone twice
+
+
+def remove_profile_transaction(txn):
+    for name in PROFILE_FILES:
+        (txn / name).unlink(missing_ok=True)
+    txn.rmdir()  # anything else in it is not ours: stop rather than delete it
+
+
+def recover_interrupted_profile(reg, drive):
+    """Finish the rollback that a killed or crashed session left in SWV3Profile-* folders.
+
+    graphics_profile changes the registry only once current.reg is a whole export and the journal
+    says "exported". A transaction before that point changed nothing and is only removed. After it,
+    the vendor Workarounds value the launcher added is removed and the Current key is restored from
+    current.reg, as a clean exit does; the state the crash left is exported first and kept until the
+    restore is verified. Anything unexpected keeps every file and stops the launch."""
+    recovered = []
+    for txn in sorted(drive.glob("SWV3Profile-*")):
+        if not txn.is_dir():
+            raise RuntimeError(f"Unexpected graphics-profile entry, nothing changed: {txn}")
+        foreign = sorted(entry.name for entry in txn.iterdir() if entry.name not in PROFILE_FILES)
+        if foreign:
+            raise RuntimeError(f"Unexpected files in {txn}, nothing changed: {', '.join(foreign)}")
+        state = read_profile_journal(txn)
+        snapshot = txn / "current.reg"
+        if (state or {}).get("phase") == "started" or (state is None and not complete_current_backup(snapshot)):
+            remove_profile_transaction(txn)  # stopped before any registry change
+            recovered.append(f"{txn.name}: nothing had changed")
+            continue
+        if not complete_current_backup(snapshot):
+            raise RuntimeError("Interrupted graphics-profile transaction with an incomplete backup. "
+                               f"No changes were made; recover by hand: {snapshot}")
+        guest = fr"C:\{txn.name}"
+        notes = []
+        if state is None:
+            notes.append("vendor Workarounds left as found (older launcher kept no journal)")
+        elif state.get("created_value"):
+            # Only the value this launcher wrote; a different value is somebody else's.
+            current = reg.value(VENDOR, "Workarounds", missing=True)
+            if current is not None and int(current, 0) == 0:
+                if state.get("vendor_exists"):
+                    reg.run("delete", VENDOR, "/v", "Workarounds", "/f", missing=True)
+                else:
+                    reg.run("delete", VENDOR, "/f", missing=True)
+        if not (txn / "before-recovery.reg").exists():  # a retry keeps the state the crash left
+            reg.run("export", CURRENT, guest + r"\before-recovery.reg", "/y", missing=True)
+        reg.run("delete", CURRENT, "/f", missing=True)
+        reg.run("import", guest + r"\current.reg")
+        reg.run("export", CURRENT, guest + r"\recovery-check.reg", "/y")
+        check = txn / "recovery-check.reg"
+        if state is not None and "baseline" in state:
+            restored = reg.run("query", CURRENT, "/s") == state["baseline"]
+        else:
+            restored = registry_export_text(check) == registry_export_text(snapshot)
+        if not restored:
+            raise RuntimeError("Could not verify the graphics-profile recovery; backups retained in "
+                               f"{txn} (current.reg is the original, before-recovery.reg the state after the crash)")
+        remove_profile_transaction(txn)
+        recovered.append(f"{txn.name}: restored" + (f", {'; '.join(notes)}" if notes else ""))
+    for line in recovered:
+        print(f"Recovered an interrupted graphics-profile transaction ({line})", flush=True)
+    return recovered
+
+
 def require_no_interrupted_profile(drive):
     pending = sorted(drive.glob("SWV3Profile-*"))
     if pending:
@@ -201,13 +310,17 @@ def graphics_profile(reg, drive, optional=False):
     if original is not None and int(original, 0) != 0:
         raise RuntimeError("Existing WineMetalGL vendor profile would be overwritten; no profile changed")
     txn = Path(tempfile.mkdtemp(prefix="SWV3Profile-", dir=drive))
+    write_profile_journal(txn, phase="started")
     backup = fr"C:\{txn.name}\current.reg"
     baseline = reg.run("query", CURRENT, "/s")
     reg.run("export", CURRENT, backup, "/y")
     snapshot = txn / "current.reg"
-    if not snapshot.is_file() or not (0 < snapshot.stat().st_size < 100_000):
+    if not snapshot.is_file() or not complete_current_backup(snapshot):
         raise RuntimeError("No valid backup of the application-owned Current key")
     created_value = original is None
+    # From here a crash leaves registry changes; recover_interrupted_profile undoes them at the next start.
+    write_profile_journal(txn, phase="exported", created_value=created_value, vendor_exists=vendor_exists,
+                          baseline=baseline)
     try:
         if created_value:
             reg.run("add", VENDOR, "/v", "Workarounds", "/t", "REG_DWORD", "/d", "0", "/f")
@@ -225,8 +338,7 @@ def graphics_profile(reg, drive, optional=False):
             reg.run("import", backup)
             if reg.run("query", CURRENT, "/s") != baseline:
                 raise RuntimeError("Could not verify registry rollback; current.reg backup retained")
-        snapshot.unlink()
-        txn.rmdir()
+        remove_profile_transaction(txn)
 
 
 def ui_experiment_lock(config_path, prefix, runtime, overlay, hashes, candidate):
@@ -902,8 +1014,11 @@ def main():
                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=120).returncode
     with ExitStack() as stack:
         stack.enter_context(lock(lock_path))
-        require_no_interrupted_profile(prefix / "drive_c")
         drain(30)  # services of a program that just ended here leave after a few seconds
+        # A session that was killed or crashed left its registry rollback undone. Under the lock no other
+        # session owns it, so finish it now; anything unexpected still stops the launch, backups kept.
+        recover_interrupted_profile(Registry(wine, env), prefix / "drive_c")
+        require_no_interrupted_profile(prefix / "drive_c")
         for name, target in sidecars:
             stack.enter_context(staged_dll(overlay / "aarch64-windows" / name, target,
                                          cfg.get("original_sidecars", {}).get(name)))
