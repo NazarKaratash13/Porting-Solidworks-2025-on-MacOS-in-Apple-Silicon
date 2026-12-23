@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "균형",
  "setting.graphics.compatible": "호환",
  "setting.smooth_edges": "모서리 다듬기",
- "setting.smooth_edges.detail": "속도를 약간 희생하여 모델 모서리를 부드럽게 합니다.",
+ "setting.smooth_edges.detail": "모델이 움직이는 동안 4× 스무딩을 추가합니다. 꺼도 모서리는 매끄러우며, 켜면 큰 어셈블리의 회전이 느려집니다.",
  "setting.smooth_edges.disabled": "호환 그래픽에서는 사용할 수 없습니다.",
 
  "finder.ok": "Finder에서 미리보기 및 열기가 켜져 있습니다",

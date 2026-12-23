@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "Збалансована",
  "setting.graphics.compatible": "Сумісна",
  "setting.smooth_edges": "Згладжування",
- "setting.smooth_edges.detail": "Згладжує краї моделей ціною невеликої втрати швидкості.",
+ "setting.smooth_edges.detail": "Додаткове згладжування 4× під час руху моделі. Краї гладкі й без нього, а великі збірки з ним обертаються повільніше.",
  "setting.smooth_edges.disabled": "Недоступно в сумісному режимі графіки.",
 
  "finder.ok": "Попередній перегляд і відкриття з Finder увімкнено",

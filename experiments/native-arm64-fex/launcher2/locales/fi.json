@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "Tasapainoinen",
  "setting.graphics.compatible": "Yhteensopiva",
  "setting.smooth_edges": "Reunojen pehmennys",
- "setting.smooth_edges.detail": "Pehmentää mallien reunoja hieman nopeuden kustannuksella.",
+ "setting.smooth_edges.detail": "Ylimääräinen 4×-pehmennys mallin liikkuessa. Reunat ovat sileät ilman sitäkin; suuret kokoonpanot kääntyvät sen kanssa hitaammin.",
  "setting.smooth_edges.disabled": "Ei käytettävissä yhteensopivalla grafiikalla.",
 
  "finder.ok": "Esikatselu ja avaaminen Finderista ovat käytössä",

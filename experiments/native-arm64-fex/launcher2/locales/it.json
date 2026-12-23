@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "Bilanciata",
  "setting.graphics.compatible": "Compatibile",
  "setting.smooth_edges": "Smussatura bordi",
- "setting.smooth_edges.detail": "Ammorbidisce i bordi dei modelli al costo di un po’ di velocità.",
+ "setting.smooth_edges.detail": "Smussatura 4× aggiuntiva mentre il modello si muove. I bordi sono uniformi anche senza; con essa gli assiemi grandi ruotano più lentamente.",
  "setting.smooth_edges.disabled": "Non disponibile con la grafica compatibile.",
 
  "finder.ok": "Anteprima e apertura dal Finder sono attive",

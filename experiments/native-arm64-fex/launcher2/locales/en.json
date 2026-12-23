@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "Balanced",
  "setting.graphics.compatible": "Compatible",
  "setting.smooth_edges": "Smooth edges",
- "setting.smooth_edges.detail": "Smooths the edges of models at a small cost in speed.",
+ "setting.smooth_edges.detail": "Extra 4× smoothing while the model moves. Edges are smooth without it; large assemblies turn slower with it.",
  "setting.smooth_edges.disabled": "Not available with compatible graphics.",
 
  "finder.ok": "Previews and opening from Finder are on",

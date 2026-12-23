@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "平衡",
  "setting.graphics.compatible": "相容",
  "setting.smooth_edges": "邊線平滑",
- "setting.smooth_edges.detail": "讓模型邊線更平滑，速度會略為降低。",
+ "setting.smooth_edges.detail": "模型移動時額外進行 4× 平滑處理。不開啟時邊緣也是平滑的；開啟後大型組合件旋轉會變慢。",
  "setting.smooth_edges.disabled": "相容圖形模式下無法使用。",
 
  "finder.ok": "已開啟從 Finder 預覽與打開",

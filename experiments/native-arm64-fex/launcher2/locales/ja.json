@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "バランス",
  "setting.graphics.compatible": "互換",
  "setting.smooth_edges": "エッジのスムージング",
- "setting.smooth_edges.detail": "少し速度を犠牲にしてモデルのエッジを滑らかにします。",
+ "setting.smooth_edges.detail": "モデルが動いている間、4× のスムージングを追加します。オフでもエッジは滑らかです。オンにすると大規模アセンブリの回転が遅くなります。",
  "setting.smooth_edges.disabled": "互換グラフィックスでは使用できません。",
 
  "finder.ok": "Finder からのプレビューと開く操作が有効です",

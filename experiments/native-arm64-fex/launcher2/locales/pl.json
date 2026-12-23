@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "Zrównoważona",
  "setting.graphics.compatible": "Zgodna",
  "setting.smooth_edges": "Wygładzanie krawędzi",
- "setting.smooth_edges.detail": "Wygładza krawędzie modeli kosztem niewielkiej utraty szybkości.",
+ "setting.smooth_edges.detail": "Dodatkowe wygładzanie 4× podczas ruchu modelu. Krawędzie są gładkie i bez niego, a duże złożenia obracają się z nim wolniej.",
  "setting.smooth_edges.disabled": "Niedostępne przy zgodnej grafice.",
 
  "finder.ok": "Podgląd i otwieranie z Findera są włączone",

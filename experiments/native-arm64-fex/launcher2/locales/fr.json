@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "Équilibrés",
  "setting.graphics.compatible": "Compatibles",
  "setting.smooth_edges": "Lissage des arêtes",
- "setting.smooth_edges.detail": "Lisse les arêtes des modèles, au prix d’un peu de vitesse.",
+ "setting.smooth_edges.detail": "Lissage 4× supplémentaire pendant le mouvement du modèle. Les arêtes sont lisses sans lui ; les grands assemblages tournent plus lentement avec.",
  "setting.smooth_edges.disabled": "Indisponible avec les graphismes compatibles.",
 
  "finder.ok": "L’aperçu et l’ouverture depuis le Finder sont activés",

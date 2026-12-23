@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "Equilibrados",
  "setting.graphics.compatible": "Compatibles",
  "setting.smooth_edges": "Suavizado de aristas",
- "setting.smooth_edges.detail": "Suaviza las aristas de los modelos a cambio de un poco de velocidad.",
+ "setting.smooth_edges.detail": "Suavizado 4× adicional mientras el modelo se mueve. Los bordes son suaves sin él; con él, los ensamblajes grandes giran más despacio.",
  "setting.smooth_edges.disabled": "No disponible con gráficos compatibles.",
 
  "finder.ok": "La vista previa y la apertura desde el Finder están activadas",

@@ -256,7 +256,7 @@
  "setting.graphics.balanced": "Ausgewogen",
  "setting.graphics.compatible": "Kompatibel",
  "setting.smooth_edges": "Kantenglättung",
- "setting.smooth_edges.detail": "Glättet Modellkanten, kostet etwas Geschwindigkeit.",
+ "setting.smooth_edges.detail": "Zusätzliche 4×-Glättung, während sich das Modell bewegt. Kanten sind auch ohne sie glatt; große Baugruppen drehen sich mit ihr langsamer.",
  "setting.smooth_edges.disabled": "Mit kompatibler Grafik nicht verfügbar.",
 
  "finder.ok": "Vorschau und Öffnen aus dem Finder sind aktiv",
