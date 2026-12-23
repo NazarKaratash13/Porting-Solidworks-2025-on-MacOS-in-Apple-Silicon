@@ -297,16 +297,31 @@ struct SupportColumn: View {
 
     var body: some View {
         SettingsGroup(title: t("settings.support")) {
-            HStack(spacing: Space.s) {
-                Button { model.openLogs() } label: { IconLabel(title: t("support.logs"), systemImage: "doc.text.magnifyingglass") }
-                Button { model.modal = .activity(product: model.focusProduct?.id ?? "solidworks") } label: {
-                    IconLabel(title: t("support.activity_short"), systemImage: "square.grid.3x3.fill")
+            // In some languages the three do not fit in one row.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.s) { logs; activity; report }
+                VStack(alignment: .leading, spacing: Space.s) {
+                    HStack(spacing: Space.s) { logs; activity }
+                    report
                 }
-                Button { model.modal = .report } label: { IconLabel(title: t("support.report"), systemImage: "exclamationmark.bubble") }
             }
             .buttonStyle(.port(.secondary, .small))
             .padding(.vertical, Space.m)
         }
+    }
+
+    private var logs: some View {
+        Button { model.openLogs() } label: { IconLabel(title: t("support.logs"), systemImage: "doc.text.magnifyingglass") }
+    }
+
+    private var activity: some View {
+        Button { model.modal = .activity(product: model.focusProduct?.id ?? "solidworks") } label: {
+            IconLabel(title: t("support.activity_short"), systemImage: "square.grid.3x3.fill")
+        }
+    }
+
+    private var report: some View {
+        Button { model.modal = .report } label: { IconLabel(title: t("support.report"), systemImage: "exclamationmark.bubble") }
     }
 }
 
