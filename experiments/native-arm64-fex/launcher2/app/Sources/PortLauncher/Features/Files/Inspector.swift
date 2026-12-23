@@ -113,8 +113,8 @@ struct LaunchStatusBar: View {
         HStack(alignment: .top, spacing: Space.s + 2) {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(Palette.warning).font(.system(size: 15, weight: .semibold))
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(Typography.bodyStrong).foregroundStyle(Palette.ink)
-                Text(detail).font(Typography.small).foregroundStyle(Palette.sub).lineLimit(1)
+                Text(title).font(Typography.bodyStrong).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+                Text(detail).font(Typography.small).foregroundStyle(Palette.sub).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

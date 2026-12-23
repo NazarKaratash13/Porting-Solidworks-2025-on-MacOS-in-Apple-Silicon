@@ -102,7 +102,7 @@ pub fn torture(baseline: &WindowRecord, top: u64, roots: &[u64], frame: Option<u
     let mut out = Outcome { defects: Vec::new(), windows: Vec::new() };
     let mut told: BTreeSet<(&'static str, String)> = BTreeSet::new();
     for what in PROVOCATIONS {
-        if !win::alive(top) || unsafe { IsHungAppWindow(win::hwnd(top)) }.as_bool() {
+        if crate::control::cut() || !win::alive(top) || unsafe { IsHungAppWindow(win::hwnd(top)) }.as_bool() {
             break;
         }
         if !provoke(top, frame, what) {
