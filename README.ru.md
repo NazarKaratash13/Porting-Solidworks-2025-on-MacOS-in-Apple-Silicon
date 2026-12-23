@@ -7,7 +7,7 @@
 
 Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon без виртуальной машины Windows. Работают RealView и Simulation, а файлы SOLIDWORKS открываются, просматриваются и вращаются в 3D прямо в Finder.
 
-**[Скачать для Mac](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg)** · [Все релизы](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases) · [Что нового в v0.9.0](docs/RELEASE-v0.9.0.md#по-русски) · [English](README.md)
+**[Скачать для Mac](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg)** · [Все релизы](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases) · [Что нового в v0.9.1](docs/RELEASE-v0.9.1.md#по-русски) · [English](README.md)
 
 ![Сборка из 733 компонентов с RealView, тенями и ambient occlusion на Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
@@ -36,7 +36,7 @@ Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon без вирту
 
 ### SOLIDWORKS
 
-- **Графика.** RealView, тени и ambient occlusion через CADMetalGL, драйвер OpenGL поверх Metal. Сборка из 733 компонентов со всеми тремя эффектами вращалась при 26,4 кадра/с в окне 1800×943 на M4 (замер на v0.6.0).
+- **Графика.** RealView, тени и ambient occlusion через CADMetalGL, драйвер OpenGL поверх Metal. Сборка из 733 компонентов со всеми тремя эффектами вращалась при 26,4 кадра/с в окне 1800×943 на M4 (замер на v0.6.0). Края сглажены, а после остановки вида картинка становится ещё чётче.
 - **Simulation.** Исследования строят сетку, решаются и показывают результаты.
 - **Toolbox** со стандартными деталями в «Библиотеке проектирования».
 - **Таблицы параметров** в Excel для Mac, в обе стороны.
@@ -75,7 +75,8 @@ Windows-версия SOLIDWORKS 2025 на Mac с Apple Silicon без вирту
 
 - **PDF без SOLIDWORKS** показывает чертёж таким, каким его сохранили в последний раз. Закрашенные виды рисуются линиями, чертежи из SOLIDWORKS 2014 и старше не преобразуются. Мелкий текст в некоторых штампах может накладываться. Если часть чертежа не нарисована, лаунчер предупреждает. [Подробнее](experiments/native-arm64-fex/sw-drawing/README.md#limits).
 - **Большим сборкам в лаунчере нужна память:** 1860 компонентов заняли при показе до 1,7 ГБ.
-- **По умолчанию края не сглаживаются.** «Сглаживание» в настройках включает режим 4× и замедляет большие сборки.
+- **Тени грубые.** Их края бывают ступенчатыми, а на пустом фоне может появиться лишняя тёмная полоса.
+- **«Сглаживание» в настройках** добавляет режим 4× при движении модели и замедляет большие сборки. Края гладкие и без него.
 - **Управления Excel для Windows нет**, поэтому спецификации на основе Excel не работают, а «Сохранить как Excel» для спецификации сообщает об успехе, но ничего не записывает. Экспортируйте спецификацию в CSV.
 - **Осевые линии** на видах чертежа могут рисоваться сплошными.
 - **SOLIDWORKS всё ещё может вылететь или зависнуть.** Автоматический обход команд нашёл редкие случаи, их причины выясняются. Чаще сохраняйтесь и держите копии важных файлов.
