@@ -143,7 +143,7 @@ index f51be60..7a858f8 100644
 +// Whether frames are being compared, for the GPU tests: the library exports only wmgl_ names.
  extern "C" __attribute__((visibility("default"))) bool wmgl_comparing_frames(void);
 diff --git a/src/core/context.mm b/src/core/context.mm
-index 39be32c..6bd7c23 100644
+index 39be32c..185bf7a 100644
 --- a/src/core/context.mm
 +++ b/src/core/context.mm
 @@ -17,6 +17,7 @@
@@ -215,7 +215,15 @@ index 39be32c..6bd7c23 100644
          g_compare.reset();
          std::fclose(g_compareFile);
          g_compareFile = nullptr;
-@@ -439,7 +451,8 @@ void compareFrameBoundary(Context* ctx, const char* how, int width, int height)
+@@ -430,6 +442,7 @@ void compareFrameBoundary(Context* ctx, const char* how, int width, int height)
+     const char* home = std::getenv("HOME");
+     if (!home) return;
+     const std::string dir = std::string(home) + "/Library/Logs/WineMetalGL/";
++    readSceneModeFile(dir);
+     const std::string trigger = dir + "compare-frames";
+     if (::access(trigger.c_str(), F_OK) != 0) return;
+     ::unlink(trigger.c_str());
+@@ -439,7 +452,8 @@ void compareFrameBoundary(Context* ctx, const char* how, int width, int height)
      if (!(g_compareFile = std::fopen(path, "w"))) return;
      g_compare = std::make_unique<FrameCompare>();
      g_compareEnds = ::time(nullptr) + kComparedSeconds;
@@ -225,7 +233,7 @@ index 39be32c..6bd7c23 100644
      WMGL_INFO(General, "comparing the GL calls of frames, to %s", path);
  }
  
-@@ -574,4 +587,4 @@ RefPtr<Buffer>* Context::bufferBinding(GLenum target) {
+@@ -574,4 +588,4 @@ RefPtr<Buffer>* Context::bufferBinding(GLenum target) {
  
  }  // namespace wmgl
  
@@ -710,10 +718,10 @@ index d1706f6..bb95baf 100644
      // The byte ranges the last changes wrote, by the version each made,
 diff --git a/src/core/scene.h b/src/core/scene.h
 new file mode 100644
-index 0000000..1e82d16
+index 0000000..1435c57
 --- /dev/null
 +++ b/src/core/scene.h
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,130 @@
 +// Scenes that are not drawn again. When a program redraws the picture with the calls of the last time (SOLIDWORKS
 +// does for every face, edge and point the pointer lights up, util/scene_reuse.h), the layers of the picture still
 +// hold what those calls would draw. The calls run as ever, for the state they leave, but the passes they record are
@@ -724,10 +732,12 @@ index 0000000..1e82d16
 +// a row drew, and only a scene that came out the same to the bit is reused.
 +//
 +// WINEMETALGL_SCENE_REUSE: 1 reuses scenes; verify draws them all and logs (perf, info) how often reuse would have
-+// been right; anything else, and by default, off.
++// been right; anything else, and by default, off. When it is set, to whatever, "1", "verify" or "0" written to
++// ~/Library/Logs/WineMetalGL/scene-reuse changes it while the program runs.
 +#pragma once
 +
 +#include <cstdint>
++#include <deque>
 +#include <map>
 +#include <memory>
 +#include <string>
@@ -761,9 +771,12 @@ index 0000000..1e82d16
 +    // What the scene drew, summed up by the GPU, and a copy of what it drew to the window.
 +    bool measure(const RecordedWork& work, uint32_t why);
 +    void copyWindow(bool restore);
++    // The sums the GPU has finished.
 +    void readMeasure();
++    bool proven() const { return provenChain_ == chain_; }
 +    bool sameWindowCopies() const;
-+    void report(uint32_t why, bool reused);
++    // `other`: the scene's work that is not followed (RecordedWork::other), before measure() added its own.
++    void report(uint32_t why, bool reused, const char* other);
 +    void forget();
 +
 +    Context& ctx_;
@@ -795,7 +808,9 @@ index 0000000..1e82d16
 +    bool readsKnown_ = false;
 +    SceneStart::Parts ignore_;
 +    bool touched_ = false;  // something else was drawn to them since
-+    bool valid_ = false;    // they hold what this scene draws
++    // They hold what this scene draws once the sums of two scenes in a row were equal. A chain is scenes drawn one
++    // after another with nothing in the way of reuse: what is proven for one of them holds for the rest.
++    uint64_t chain_ = 1, provenChain_ = 0;
 +    struct WindowCopy {
 +        int part = 0;
 +        id<MTLTexture> copy = nil;
@@ -803,16 +818,22 @@ index 0000000..1e82d16
 +    std::vector<WindowCopy> windowCopies_;
 +    int64_t windowCopyStencil_ = -1;
 +    const char* unmeasured_ = nullptr;
-+    // The sums of the last scene whose sums are known, and of the last one drawn.
++    // The sums of the last scene whose sums are known, and of those drawn since, which the GPU may not have
++    // finished when the next scene starts.
++    struct Pending {
++        id<MTLBuffer> sums = nil;
++        uint64_t serial = 0;
++        size_t count = 0;
++        uint32_t why = 0;
++        uint64_t chain = 0;
++    };
 +    std::vector<uint32_t> sums_;
-+    id<MTLBuffer> pendingSums_ = nil;
-+    uint64_t pendingSerial_ = 0;
-+    size_t pendingCount_ = 0;
-+    uint32_t pendingWhy_ = 0;
++    std::deque<Pending> pending_;
 +    std::vector<std::string> measured_;  // what each sum is of, for the log
 +
 +    struct Tally {
 +        uint64_t scenes = 0, reused = 0, equal = 0, different = 0;
++        uint64_t unproven = 0;  // only the sums were missing
 +    };
 +    std::map<uint32_t, Tally> tallies_;
 +    uint64_t scenes_ = 0;
@@ -822,6 +843,8 @@ index 0000000..1e82d16
 +extern bool g_sceneCalls;
 +// Reads WINEMETALGL_SCENE_REUSE, once.
 +void initSceneReuse();
++// Changes the mode to what the file "scene-reuse" in `folder` says, and removes the file.
++void readSceneModeFile(const std::string& folder);
 +void sceneCall(Context& ctx, const FrameCall& call);
 +void sceneFrameBoundary(Context* ctx);
 +
@@ -831,14 +854,15 @@ index 0000000..1e82d16
 +extern "C" __attribute__((visibility("default"))) unsigned long long wmgl_scene_reuse(int mode);
 diff --git a/src/core/scene.mm b/src/core/scene.mm
 new file mode 100644
-index 0000000..9a94aa4
+index 0000000..68dd80d
 --- /dev/null
 +++ b/src/core/scene.mm
-@@ -0,0 +1,646 @@
+@@ -0,0 +1,680 @@
 +#include "core/scene.h"
 +
 +#include <algorithm>
 +#include <atomic>
++#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
 +#include <mutex>
@@ -858,11 +882,15 @@ index 0000000..9a94aa4
 +// Frames of more calls are not followed: glBegin loses its fast paths while calls are compared.
 +constexpr size_t kMostCalls = 60000;
 +constexpr int kPauseFrames = 300;
++constexpr size_t kMostPending = 8;
++// They say nothing of what the scene drew.
++constexpr uint32_t kHarmless = kSceneContents | kSceneCommitted;
 +
 +std::atomic<SceneMode> g_mode{SceneMode::Off};
 +std::atomic<uint64_t> g_epoch{1};  // changes when calls were missed
 +std::atomic<int> g_pause{0};       // frames until calls are followed again
 +std::atomic<uint64_t> g_reused{0};
++std::atomic<bool> g_modeFile{false};  // look for the file that changes the mode
 +
 +void follow(bool on) {
 +    if (on && !g_sceneCalls) ++g_epoch;
@@ -1007,8 +1035,9 @@ index 0000000..9a94aa4
 +    reads_.clear();
 +    windowCopies_.clear();
 +    sums_.clear();
-+    pendingSums_ = nil;
-+    readsKnown_ = touched_ = valid_ = false;
++    pending_.clear();
++    readsKnown_ = touched_ = false;
++    ++chain_;
 +    ignore_.reset();
 +    windowStencil_ = -1;
 +}
@@ -1126,12 +1155,12 @@ index 0000000..9a94aa4
 +    startState(start);
 +    why_ = tracker_.startFrame(start, ignore_, readsKnown_ ? &reads_ : nullptr);
 +    if (touched_) why_ |= kSceneTouched;
-+    if (!valid_) why_ |= kSceneContents;
 +    drew_ = setColor_ = setNormal_ = usesPixels_ = windowUncleared_ = windowStencilUsed_ = copiesBuffers_ = false;
 +    windowClearedBuffer_ = -1;
 +    memory_ = nullptr;
 +    stream.startWork();
-+    if (!why_ && g_mode == SceneMode::Reuse) stream.hold();
++    // Sums still to come may be there when the scene ends.
++    if (!why_ && (proven() || !pending_.empty()) && g_mode == SceneMode::Reuse) stream.hold();
 +}
 +
 +void SceneReuse::call(const FrameCall& call) {
@@ -1233,8 +1262,11 @@ index 0000000..9a94aa4
 +void SceneReuse::endScene() {
 +    CommandStream& stream = ctx_.stream();
 +    stream.completeWork();
++    readMeasure();
 +    const RecordedWork& work = stream.work();
++    const char* const other = work.other;
 +    uint32_t why = why_;
++    if (!proven()) why |= kSceneContents;
 +    if (work.other) why |= kSceneWork;
 +    if (work.memory || memory_) why |= kSceneMemory;
 +    ctx_.share().buffers.forEach([&](GLuint, const Buffer* buffer) {
@@ -1266,14 +1298,18 @@ index 0000000..9a94aa4
 +            images_ = images;
 +            shaderWritten_ = work.shaderWritten;
 +            sums_.clear();
++            pending_.clear();
 +        }
-+        valid_ = false;
-+        pendingSums_ = nil;
 +        const Surface* surface = ctx_.drawSurface();
-+        if (!(surface && surface->shiftsScene()) && !measure(work, why)) why |= kSceneWork;
++        const bool shifted = surface && surface->shiftsScene();
++        if (shifted || (why & ~kHarmless)) ++chain_;
++        if (!shifted && !measure(work, why)) {
++            why |= kSceneWork;
++            ++chain_;
++        }
 +    }
 +    touched_ = false;
-+    report(why, reused);
++    report(why, reused, other);
 +    // What follows is drawn over the scene.
 +    stream.startWork();
 +}
@@ -1282,6 +1318,7 @@ index 0000000..9a94aa4
 +    CommandStream& stream = ctx_.stream();
 +    id<MTLDevice> device = Device::get().mtl();
 +    unmeasured_ = nullptr;
++    if (pending_.size() == kMostPending) return true;  // the GPU is far behind: those before will do
 +    const auto cannot = [&](const char* what) {
 +        unmeasured_ = what;
 +        windowCopies_.clear();
@@ -1351,40 +1388,39 @@ index 0000000..9a94aa4
 +            threadsPerThreadgroup:MTLSizeMake(8, 4, 1)];
 +    }
 +    stream.endEncoder();
-+    pendingSums_ = results;
-+    pendingSerial_ = stream.serial();
-+    pendingCount_ = sums.size() * 4;
-+    pendingWhy_ = why;
++    pending_.push_back({results, stream.serial(), sums.size() * 4, why, chain_});
 +    return true;
 +}
 +
 +void SceneReuse::readMeasure() {
-+    if (!pendingSums_ || !ctx_.stream().queue().isComplete(pendingSerial_)) return;
-+    const auto* words = static_cast<const uint32_t*>(pendingSums_.contents);
-+    const std::vector<uint32_t> sums(words, words + pendingCount_);
-+    pendingSums_ = nil;
-+    const bool known = sums_.size() == sums.size();
-+    valid_ = known && sums == sums_;
-+    if (known) {
-+        Tally& tally = tallies_[pendingWhy_ & ~uint32_t{kSceneContents}];
-+        ++(valid_ ? tally.equal : tally.different);
-+        if (!valid_ && tally.different <= 3) {
-+            std::string text;
-+            for (size_t i = 0; i < sums.size() / 4; ++i)
-+                if (!std::equal(sums.begin() + static_cast<std::ptrdiff_t>(4 * i), sums.begin() + static_cast<std::ptrdiff_t>(4 * i + 4),
-+                                sums_.begin() + static_cast<std::ptrdiff_t>(4 * i)))
-+                    text += (text.empty() ? "" : "; ") + (i < measured_.size() ? measured_[i] : std::to_string(i));
-+            WMGL_INFO(Perf, "scene reuse: the same calls drew other contents in %s", text.c_str());
++    while (!pending_.empty() && ctx_.stream().queue().isComplete(pending_.front().serial)) {
++        const Pending pending = pending_.front();
++        pending_.pop_front();
++        const auto* words = static_cast<const uint32_t*>(pending.sums.contents);
++        std::vector<uint32_t> sums(words, words + pending.count);
++        if (sums_.size() == sums.size()) {
++            const bool equal = sums == sums_;
++            provenChain_ = equal ? pending.chain : 0;
++            Tally& tally = tallies_[pending.why & ~uint32_t{kSceneContents}];
++            ++(equal ? tally.equal : tally.different);
++            if (!equal && tally.different <= 3) {
++                std::string text;
++                for (size_t i = 0; i < sums.size() / 4; ++i)
++                    if (std::memcmp(&sums[4 * i], &sums_[4 * i], 16))
++                        text += (text.empty() ? "" : "; ") + (i < measured_.size() ? measured_[i] : std::to_string(i));
++                WMGL_INFO(Perf, "scene reuse: the same calls drew other contents in %s", text.c_str());
++            }
 +        }
++        sums_ = std::move(sums);
 +    }
-+    sums_ = sums;
 +}
 +
-+void SceneReuse::report(uint32_t why, bool reused) {
++void SceneReuse::report(uint32_t why, bool reused, const char* other) {
 +    const uint32_t key = why & ~uint32_t{kSceneContents};
 +    Tally& tally = tallies_[key];
 +    ++tally.scenes;
 +    tally.reused += reused;
++    tally.unproven += (why & kSceneContents) != 0;
 +    ++scenes_;
 +    if (!logEnabled(LogLevel::Info, LogCategory::Perf)) return;
 +    const auto names = [](uint32_t bits) {
@@ -1403,7 +1439,7 @@ index 0000000..9a94aa4
 +        for (int i = 0; i < SceneStart::kParts; ++i)
 +            if (tracker_.differentParts()[static_cast<size_t>(i)] && listed++ < 12) text += "; state: " + partName(i);
 +        add("objects:", tracker_.changed());
-+        add("work:", work.other);
++        add("work:", other);
 +        add("work:", unmeasured_);
 +        add("memory:", work.memory ? work.memory : memory_);
 +        add("committed by", work.committed);
@@ -1415,8 +1451,10 @@ index 0000000..9a94aa4
 +    }
 +    if (scenes_ % 50) return;
 +    for (const auto& [bits, t] : tallies_)
-+        WMGL_INFO(Perf, "scene reuse: obstacles %s: %llu repeated scenes, %llu reused; drawn again: %llu equal, %llu different",
++        WMGL_INFO(Perf, "scene reuse: obstacles %s: %llu repeated scenes, %llu reused, %llu without sums to compare yet; "
++                  "drawn again: %llu equal, %llu different",
 +                  names(bits).c_str(), static_cast<unsigned long long>(t.scenes), static_cast<unsigned long long>(t.reused),
++                  static_cast<unsigned long long>(t.unproven),
 +                  static_cast<unsigned long long>(t.equal), static_cast<unsigned long long>(t.different));
 +}
 +
@@ -1430,9 +1468,34 @@ index 0000000..9a94aa4
 +    images_.clear();
 +    shaderWritten_.clear();
 +    sums_.clear();
-+    pendingSums_ = nil;
-+    readsKnown_ = valid_ = touched_ = false;
++    pending_.clear();
++    readsKnown_ = touched_ = false;
++    ++chain_;
 +    ignore_.reset();
++}
++
++namespace {
++
++void setMode(SceneMode mode) {
++    g_mode = mode;
++    follow(false);
++    if (mode != SceneMode::Off) follow(true);
++    WMGL_INFO(Perf, "scene reuse: %s", mode == SceneMode::Off ? "off" : mode == SceneMode::Verify ? "verifying" : "on");
++}
++
++}  // namespace
++
++void readSceneModeFile(const std::string& folder) {
++    if (!g_modeFile) return;
++    const std::string path = folder + "scene-reuse";
++    std::FILE* file = std::fopen(path.c_str(), "r");
++    if (!file) return;
++    char text[16] = {};
++    const bool read = std::fscanf(file, "%15s", text) == 1;
++    std::fclose(file);
++    if (!read) return;  // still being written
++    std::remove(path.c_str());
++    setMode(!std::strcmp(text, "1") ? SceneMode::Reuse : !std::strcmp(text, "verify") ? SceneMode::Verify : SceneMode::Off);
 +}
 +
 +void initSceneReuse() {
@@ -1440,11 +1503,9 @@ index 0000000..9a94aa4
 +    std::call_once(once, [] {
 +        const char* v = std::getenv("WINEMETALGL_SCENE_REUSE");
 +        if (!v || !*v) return;
-+        if (!std::strcmp(v, "1")) g_mode = SceneMode::Reuse;
-+        else if (!std::strcmp(v, "verify")) g_mode = SceneMode::Verify;
-+        else return;
-+        WMGL_INFO(Perf, "scene reuse: %s", g_mode == SceneMode::Verify ? "verifying" : "on");
-+        follow(true);
++        g_modeFile = true;
++        if (!std::strcmp(v, "1")) setMode(SceneMode::Reuse);
++        else if (!std::strcmp(v, "verify")) setMode(SceneMode::Verify);
 +    });
 +}
 +
@@ -1474,11 +1535,7 @@ index 0000000..9a94aa4
 +
 +extern "C" unsigned long long wmgl_scene_reuse(int mode) {
 +    using namespace wmgl;
-+    if (mode >= 0) {
-+        g_mode = static_cast<SceneMode>(mode);
-+        follow(false);
-+        if (g_mode != SceneMode::Off) follow(true);
-+    }
++    if (mode >= 0) setMode(static_cast<SceneMode>(mode));
 +    return g_reused;
 +}
 diff --git a/src/core/share_group.h b/src/core/share_group.h
@@ -1890,10 +1947,10 @@ index 0000000..a0f7306
 +}  // namespace wmgl
 diff --git a/tests/gpu/scene_reuse_tests.mm b/tests/gpu/scene_reuse_tests.mm
 new file mode 100644
-index 0000000..3ae2e24
+index 0000000..7a4e92d
 --- /dev/null
 +++ b/tests/gpu/scene_reuse_tests.mm
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,365 @@
 +// Scenes that are not drawn again (core/scene.h): a layer drawn to a framebuffer object, put on the window with
 +// something lit over it, as SOLIDWORKS draws a model under the pointer.
 +#import <Metal/Metal.h>
@@ -2020,8 +2077,8 @@ index 0000000..3ae2e24
 +        glClearColor(0, 0, 0, 0);
 +    }
 +    void show() {
-+        wmgl_surface_swap(surface);
 +        glFinish();  // the sums of this scene are known when the next one starts
++        wmgl_surface_swap(surface);
 +    }
 +    // Reads the window before it is shown: red model, green part, light.
 +    void expect(float red, float lit) {
@@ -2036,6 +2093,78 @@ index 0000000..3ae2e24
 +    }
 +    void clearStencil() {
 +        glClear(GL_STENCIL_BUFFER_BIT);
++    }
++};
++
++template <typename Function>
++Function entry(const char* name) {
++    const auto f = reinterpret_cast<Function>(wmgl_get_proc_address(name));
++    CHECK(f);
++    return f;
++}
++
++// SOLIDWORKS's way: the light is drawn to the back buffer, which is copied to the front one and flushed, without a
++// swap. A small frame follows, straight to the front buffer, with a mark at the pointer.
++struct FrontBuffer {
++    void (*drawBuffer)(GLenum) = entry<void (*)(GLenum)>("glDrawBuffer");
++    void (*matrixMode)(GLenum) = entry<void (*)(GLenum)>("glMatrixMode");
++    void (*loadIdentity)() = entry<void (*)()>("glLoadIdentity");
++    void (*pushMatrix)() = entry<void (*)()>("glPushMatrix");
++    void (*popMatrix)() = entry<void (*)()>("glPopMatrix");
++    void (*ortho)(double, double, double, double, double, double) =
++        entry<void (*)(double, double, double, double, double, double)>("glOrtho");
++    void (*rasterPos)(GLint, GLint) = entry<void (*)(GLint, GLint)>("glRasterPos2i");
++    void (*copyPixels)(GLint, GLint, GLsizei, GLsizei, GLenum) =
++        entry<void (*)(GLint, GLint, GLsizei, GLsizei, GLenum)>("glCopyPixels");
++    void (*bitmap)(GLsizei, GLsizei, GLfloat, GLfloat, GLfloat, GLfloat, const GLubyte*) =
++        entry<void (*)(GLsizei, GLsizei, GLfloat, GLfloat, GLfloat, GLfloat, const GLubyte*)>("glBitmap");
++    void (*color)(GLfloat, GLfloat, GLfloat) = entry<void (*)(GLfloat, GLfloat, GLfloat)>("glColor3f");
++    bool ok = drawBuffer && matrixMode && loadIdentity && pushMatrix && popMatrix && ortho && rasterPos && copyPixels &&
++              bitmap && color;
++
++    void pixels() {
++        glUseProgram(0);
++        matrixMode(GL_PROJECTION);
++        loadIdentity();
++        ortho(0, kSize, 0, kSize, -1, 1);
++        matrixMode(GL_MODELVIEW);
++        loadIdentity();
++    }
++    // One step of the pointer: `place` counts eighths of the window from the left, along its upper edge.
++    void step(Window& w, int place, float strength) {
++        drawBuffer(GL_BACK);
++        w.model(1);
++        glEnable(GL_SCISSOR_TEST);
++        glScissor(place * kSize / 8, kSize * 3 / 4, kSize / 8, kSize / 4);
++        glClearColor(strength, strength, 0, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glDisable(GL_SCISSOR_TEST);
++        glScissor(0, 0, kSize, kSize);  // the state the next scene starts in
++        glClearColor(0, 0, 0, 0);
++        pixels();
++        glReadBuffer(GL_BACK);
++        drawBuffer(GL_FRONT);
++        // SOLIDWORKS copies the part that changed, another one each time.
++        const int bottom = place % 3;
++        rasterPos(0, bottom);
++        copyPixels(0, bottom, kSize, kSize - bottom, GL_COLOR);
++        glFlush();
++
++        drawBuffer(GL_FRONT);
++        glClearDepth(1);
++        glClearStencil(0);
++        glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
++        pixels();
++        pushMatrix();
++        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++        color(1, 1, 1);
++        rasterPos(0, 0);
++        const GLubyte bits[4] = {0xf0, 0xf0, 0xf0, 0xf0};
++        bitmap(0, 0, 0, 0, static_cast<float>(place * kSize / 8), kSize / 2, nullptr);
++        bitmap(4, 4, 0, 0, 0, 0, bits);
++        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
++        popMatrix();
++        glFlush();
 +    }
 +};
 +
@@ -2084,6 +2213,44 @@ index 0000000..3ae2e24
 +            w.model(0.5f);
 +            w.highlight(0.25f);
 +            w.expect(0.5f, 0.25f);
++            CHECK_GL();
++        }
++    }
++}
++
++TEST(gpu_scene_reuse_front_buffer) {
++    @autoreleasepool {
++        for (const int samples : {1, 4}) {
++            Window w(samples);
++            CHECK(w.ok);
++            if (!w.ok) return;
++            FrontBuffer front;
++            CHECK(front.ok);
++            if (!front.ok) return;
++            glBindFramebuffer(GL_FRAMEBUFFER, 0);
++            const unsigned long long before = wmgl_scene_reuse(static_cast<int>(wmgl::SceneMode::Reuse));
++            // Nothing waits for the GPU here, so its sums may come some scenes late.
++            int steps = 0;
++            for (; steps < 500 && reused() == before; ++steps) front.step(w, steps % 8, static_cast<float>(steps % 5) / 4);
++            CHECK(reused() > before);
++            // From then on every step reuses the scene, whatever is lit.
++            const unsigned long long steady = reused();
++            const int places[] = {6, 1, 3, 2};
++            for (const int place : places) front.step(w, place, place == 2 ? 0.5f : 1);
++            CHECK_EQ(reused(), steady + 4);
++            // The front buffer has the model, the last light and its mark, and nothing of the lights before.
++            glReadBuffer(GL_FRONT);
++            const auto expect = [](int x, int y, uint8_t r, uint8_t g, uint8_t b) {
++                const uint8_t want[4] = {r, g, b, 255};
++                CHECK(gpu::near(gpu::readRGBA8(x, y, 1, 1).data(), want));
++            };
++            const int top = kSize * 7 / 8, eighth = kSize / 8;
++            expect(2 * eighth + 1, top, 128, 128, 0);
++            for (const int place : {1, 3, 6}) expect(place * eighth + 1, top, 255, 0, 0);
++            expect(2 * eighth + 1, kSize / 2 + 1, 255, 255, 255);
++            for (const int place : {1, 3, 6}) expect(place * eighth + 1, kSize / 2 + 1, 255, 0, 0);
++            expect(kSize / 4, kSize / 4, 0, 255, 0);
++            expect(kSize * 3 / 4, kSize / 4, 255, 0, 0);
 +            CHECK_GL();
 +        }
 +    }

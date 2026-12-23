@@ -16,6 +16,7 @@
 # the same picture, and what stood in its way otherwise.
 #   --gl-env WINEMETALGL_SCENE_REUSE=1   really reuse scenes (try it once the log of a session shows no mistakes)
 #   --gl-env WINEMETALGL_SCENE_REUSE=0   off, as in the core without this script
+# Also while SOLIDWORKS runs (1, verify or 0): echo 1 > ~/Library/Logs/WineMetalGL/scene-reuse
 # To see which calls differ: touch ~/Library/Logs/WineMetalGL/compare-frames with the view at rest, and move the pointer
 # over faces. The next 400 frames, or 60 seconds, are compared; the report is <program>-compare-<time>.txt in the same
 # folder. It has names of calls, numbers and hashes, no shaders and nothing of the model. SOLIDWORKS is slower meanwhile.
