@@ -504,7 +504,7 @@ index 0000000..0c3d911
 +}  // namespace wmgl
 diff --git a/src/core/util/frame_compare.h b/src/core/util/frame_compare.h
 new file mode 100644
-index 0000000..529970c
+index 0000000..4eca59f
 --- /dev/null
 +++ b/src/core/util/frame_compare.h
 @@ -0,0 +1,94 @@
@@ -579,7 +579,7 @@ index 0000000..529970c
 +class FrameCompare {
 +public:
 +    static constexpr size_t kKept = 8;        // frames a new one is compared with
-+    static constexpr size_t kListed = 40;     // differing calls listed for each frame
++    static constexpr size_t kListed = 400;    // differing calls listed for each frame
 +    static constexpr size_t kRuns = 60;       // runs of calls to one framebuffer listed for each frame
 +    static constexpr size_t kShortFrame = 200;  // frames of so few calls are listed whole
 +
@@ -603,10 +603,10 @@ index 0000000..529970c
 +
 +}  // namespace wmgl
 diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
-index 86e7ece..3feb5e1 100644
+index c1e4889..61e1527 100644
 --- a/tests/gpu/surface_failure_tests.mm
 +++ b/tests/gpu/surface_failure_tests.mm
-@@ -808,6 +808,82 @@ static void stillSamplesAverage(int interval) {
+@@ -872,6 +872,82 @@ static void stillSamplesAverage(int interval) {
  TEST(gpu_window_still_samples_average) { stillSamplesAverage(1); }
  TEST(gpu_window_still_samples_average_without_swap_interval) { stillSamplesAverage(0); }
  

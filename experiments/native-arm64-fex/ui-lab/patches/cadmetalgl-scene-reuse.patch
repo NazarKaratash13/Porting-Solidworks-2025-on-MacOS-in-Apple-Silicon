@@ -1,0 +1,2345 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 205a387..3b1144e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -105,6 +105,7 @@ add_library(wmgl_portable STATIC
+     src/core/util/frame_compare.cpp
+     src/core/util/log.cpp
+     src/core/util/metalfx_config.cpp
++    src/core/util/scene_reuse.cpp
+     src/core/util/settings.cpp
+     src/core/util/thread_qos.cpp
+     vendor/tessellator/tessellator.cpp
+@@ -171,7 +172,7 @@ install(TARGETS winemetalgl_core LIBRARY DESTINATION lib)
+ 
+ # Host tests (no GPU, no Wine).
+ add_executable(wmgl_host_tests tests/host/main.cpp tests/host/shader_tests.cpp tests/host/format_tests.cpp
+-    tests/host/fp64_tests.cpp tests/host/metalfx_tests.cpp tests/host/arb_program_tests.cpp tests/host/line_stipple_tests.cpp tests/host/frame_compare_tests.cpp tests/host/log_tests.cpp tests/host/settings_tests.cpp tests/host/version_tests.cpp)
++    tests/host/fp64_tests.cpp tests/host/metalfx_tests.cpp tests/host/arb_program_tests.cpp tests/host/line_stipple_tests.cpp tests/host/frame_compare_tests.cpp tests/host/scene_reuse_tests.cpp tests/host/log_tests.cpp tests/host/settings_tests.cpp tests/host/version_tests.cpp)
+ target_link_libraries(wmgl_host_tests PRIVATE wmgl_portable)
+ 
+ # GPU tests: drive the core on pbuffers and headless layers (Metal, no Wine).
+diff --git a/src/core/api/blit.mm b/src/core/api/blit.mm
+index ee083c7..4ee0bfc 100644
+--- a/src/core/api/blit.mm
++++ b/src/core/api/blit.mm
+@@ -146,7 +146,8 @@ bool tryCopy(Context& ctx, const RenderTargetDesc::Target& src, uint32_t srcW, u
+     clip = intersect(clip, {-dx, -dy, static_cast<int>(srcW) - dx, static_cast<int>(srcH) - dy});
+     if (clip.empty()) return true;
+     const bool src3D = src.texture.textureType == MTLTextureType3D, dst3D = dst.texture.textureType == MTLTextureType3D;
+-    [ctx.stream().blit() copyFromTexture:src.texture sourceSlice:src3D ? 0 : src.slice sourceLevel:src.level
++    id<MTLBlitCommandEncoder> blit = ctx.stream().blitInto(dst.texture, dst.level, dst.slice);
++    [blit copyFromTexture:src.texture sourceSlice:src3D ? 0 : src.slice sourceLevel:src.level
+                             sourceOrigin:MTLOriginMake(clip.x0 + dx, clip.y0 + dy, src3D ? src.slice : 0)
+                               sourceSize:MTLSizeMake(clip.x1 - clip.x0, clip.y1 - clip.y0, 1)
+                                toTexture:dst.texture destinationSlice:dst3D ? 0 : dst.slice destinationLevel:dst.level
+@@ -564,7 +565,7 @@ bool copyRegionGpu(Context& ctx, const RenderTargetDesc::Target& src, const Form
+     // An RGB destination's stored alpha is one; a raw copy from a format with alpha would change it.
+     const bool keepAlpha = dstInfo.storedAlphaIsOne && !srcInfo.storedAlphaIsOne;
+     if (from.pixelFormat == to.pixelFormat && !keepAlpha && !depth) {
+-        [ctx.stream().blit() copyFromTexture:from sourceSlice:src3D ? 0 : src.slice sourceLevel:src.level
++        [ctx.stream().blitInto(to, dst.level, dst.slice) copyFromTexture:from sourceSlice:src3D ? 0 : src.slice sourceLevel:src.level
+                                 sourceOrigin:MTLOriginMake(sx, sy, src3D ? src.slice : 0) sourceSize:MTLSizeMake(w, h, 1)
+                                    toTexture:to destinationSlice:dst3D ? 0 : dst.slice destinationLevel:dst.level
+                            destinationOrigin:MTLOriginMake(dx, dy, dst3D ? dst.slice : 0)];
+diff --git a/src/core/api/buffer.mm b/src/core/api/buffer.mm
+index a907f4c..2bf35b3 100644
+--- a/src/core/api/buffer.mm
++++ b/src/core/api/buffer.mm
+@@ -505,8 +505,8 @@ void BufferSubData(Context& ctx, GLenum target, GLintptr offset, GLsizeiptr size
+             TransientAllocation staging = ctx.draw().transient().allocate(static_cast<size_t>(size), ctx.stream().serial(), 16,
+                                                                            TransientSite::BufferUpdate);
+             std::memcpy(staging.data, data, static_cast<size_t>(size));
+-            [ctx.stream().blit(true) copyFromBuffer:staging.buffer sourceOffset:staging.offset toBuffer:buffer->mtl
+-                                destinationOffset:static_cast<NSUInteger>(offset) size:static_cast<NSUInteger>(size)];
++            ctx.stream().copyBuffer(staging.buffer, staging.offset, buffer->mtl, static_cast<NSUInteger>(offset),
++                            static_cast<NSUInteger>(size));
+             buffer->lastUseSerial = buffer->lastWriteSerial = ctx.stream().serial();
+             buffer->shadowWrite(offset, size, data);
+             ++buffer->version;
+@@ -559,8 +559,8 @@ void ClearBufferSubData(Context& ctx, GLenum target, GLenum internalformat, GLin
+                                                                    TransientSite::BufferClear);
+     for (size_t at = 0; at < static_cast<size_t>(size); at += element)
+         std::memcpy(static_cast<uint8_t*>(staging.data) + at, texel, element);
+-    [ctx.stream().blit(true) copyFromBuffer:staging.buffer sourceOffset:staging.offset toBuffer:buffer->mtl
+-                        destinationOffset:static_cast<NSUInteger>(offset) size:static_cast<NSUInteger>(size)];
++    ctx.stream().copyBuffer(staging.buffer, staging.offset, buffer->mtl, static_cast<NSUInteger>(offset),
++                            static_cast<NSUInteger>(size));
+     buffer->lastUseSerial = buffer->lastWriteSerial = ctx.stream().serial();
+     buffer->shadowValid = false;
+     ++buffer->version;
+@@ -689,9 +689,8 @@ GLboolean UnmapBuffer(Context& ctx, GLenum target) {
+     if (id<MTLBuffer> staging = buffer->mapStaging) {
+         // An invalidating map of busy storage: an ordered GPU copy into place.
+         const uint64_t serial = ctx.stream().serial();
+-        [ctx.stream().blit(true) copyFromBuffer:staging sourceOffset:0 toBuffer:buffer->mtl
+-                            destinationOffset:static_cast<NSUInteger>(buffer->mapOffset)
+-                                         size:static_cast<NSUInteger>(buffer->mapLength)];
++        ctx.stream().copyBuffer(staging, 0, buffer->mtl, static_cast<NSUInteger>(buffer->mapOffset),
++                            static_cast<NSUInteger>(buffer->mapLength));
+         buffer->lastUseSerial = buffer->lastWriteSerial = serial;
+         buffer->shadowWrite(buffer->mapOffset, buffer->mapLength, staging.contents);
+         retire(buffer->retiredStaging, staging, serial);
+@@ -743,8 +742,8 @@ void CopyBufferSubData(Context& ctx, GLenum readTarget, GLenum writeTarget, GLin
+         dst->wrote(writeOffset, size);
+         return;
+     }
+-    [ctx.stream().blit(true) copyFromBuffer:src->mtl sourceOffset:static_cast<NSUInteger>(readOffset) toBuffer:dst->mtl
+-                        destinationOffset:static_cast<NSUInteger>(writeOffset) size:static_cast<NSUInteger>(size)];
++    ctx.stream().copyBuffer(src->mtl, static_cast<NSUInteger>(readOffset), dst->mtl, static_cast<NSUInteger>(writeOffset),
++                            static_cast<NSUInteger>(size));
+     // The copied bytes are on the CPU when the source has no pending GPU
+     // writes (or a shadow of them): the destination's shadow takes them too,
+     // so CPU reads of its indices and vertices need not wait for the copy.
+diff --git a/src/core/api/texture.mm b/src/core/api/texture.mm
+index 79d5637..965510f 100644
+--- a/src/core/api/texture.mm
++++ b/src/core/api/texture.mm
+@@ -845,7 +845,8 @@ void copyRegion(Context& ctx, Texture& tex, int face, int level, int dx, int dy,
+     const bool raw = dstInfo.baseFormat != GL_ALPHA && dstInfo.baseFormat != GL_LUMINANCE_ALPHA &&
+                      (!dstInfo.storedAlphaIsOne || src.info->storedAlphaIsOne);
+     if (raw && src.texture.pixelFormat == tex.mtl.pixelFormat && tex.target != GL_TEXTURE_1D_ARRAY) {
+-        id<MTLBlitCommandEncoder> blit = ctx.stream().blit();
++        id<MTLBlitCommandEncoder> blit = ctx.stream().blitInto(tex.mtl, static_cast<uint32_t>(level),
++                                                                static_cast<uint32_t>(tex.target == GL_TEXTURE_3D ? destZ : destSlice));
+         [blit copyFromTexture:src.texture sourceSlice:srcSlice sourceLevel:src.level sourceOrigin:MTLOriginMake(x0, y0, srcZ)
+                    sourceSize:MTLSizeMake(cw, ch, 1) toTexture:tex.mtl destinationSlice:destSlice
+              destinationLevel:static_cast<NSUInteger>(level) destinationOrigin:MTLOriginMake(mx, my, destZ)];
+diff --git a/src/core/context.h b/src/core/context.h
+index f51be60..7a858f8 100644
+--- a/src/core/context.h
++++ b/src/core/context.h
+@@ -44,6 +44,7 @@ struct ContextConfig {
+ class DrawState;
+ struct ImmediateState;
+ struct ListCompiler;
++class SceneReuse;
+ 
+ class Context {
+ public:
+@@ -219,6 +220,7 @@ public:
+     // ARB assembly programs: bindings, environment parameters, load errors.
+     compat::ArbContextState arb;
+     int listCallDepth = 0;
++    std::unique_ptr<SceneReuse> scene;  // made when calls are followed
+ 
+ private:
+     void initStrings();
+@@ -256,7 +258,8 @@ void captureFrameBoundary(Context* ctx);
+ // Frame comparison: when ~/Library/Logs/WineMetalGL/compare-frames appears, the calls of the next 400 frames, or
+ // those of 60 seconds, are compared with the frames before them (core/util/frame_compare.h): which are the same,
+ // and what differs. The text goes to ~/Library/Logs/WineMetalGL/<program>-compare-<time>.txt (and the trigger goes).
+-extern bool g_compareCalls;
++extern bool g_compareCalls;  // or scenes are followed (core/scene.h), which needs the calls too
++void updateComparedCalls();
+ extern std::atomic<int> g_compareStillSample;  // the frame being drawn is this still sample (Surface::still; 0: none)
+ // The call being compared: made by the generated entry point before the call runs, added when it goes.
+ struct ComparedCall {
+@@ -331,5 +334,5 @@ void finishUnlocked(Context& ctx);
+ 
+ }  // namespace wmgl
+ 
+-// Whether frames are being compared (g_compareCalls), for the GPU tests: the library exports only wmgl_ names.
++// Whether frames are being compared, for the GPU tests: the library exports only wmgl_ names.
+ extern "C" __attribute__((visibility("default"))) bool wmgl_comparing_frames(void);
+diff --git a/src/core/context.mm b/src/core/context.mm
+index 39be32c..6bd7c23 100644
+--- a/src/core/context.mm
++++ b/src/core/context.mm
+@@ -17,6 +17,7 @@
+ #include "core/format/pixel_transfer.h"
+ #include "core/metal/device.h"
+ #include "core/program.h"
++#include "core/scene.h"
+ #include "core/util/log.h"
+ 
+ #include <unistd.h>
+@@ -104,6 +105,7 @@ Context::Context(RefPtr<ShareGroup> share, const ContextConfig& config, int pixe
+         for (auto& unit : state.imageUnits) unit.format = GL_R32UI;
+     }
+     initStrings();
++    initSceneReuse();
+ }
+ 
+ Context::~Context() {
+@@ -361,8 +363,11 @@ std::mutex g_compareLock;  // contexts of several share groups draw at the same
+ std::unique_ptr<FrameCompare> g_compare;
+ FILE* g_compareFile = nullptr;
+ time_t g_compareEnds = 0;
++bool g_comparingFrames = false;
+ }  // namespace
+ 
++void updateComparedCalls() { g_compareCalls = g_comparingFrames || g_sceneCalls; }
++
+ ComparedCall::ComparedCall(Context& context, const char* command) : ctx(context) {
+     call.command = command;
+     if (ctx.state.program) call.program = ctx.state.program->name;
+@@ -370,6 +375,7 @@ ComparedCall::ComparedCall(Context& context, const char* command) : ctx(context)
+ }
+ 
+ ComparedCall::~ComparedCall() {
++    if (g_sceneCalls) sceneCall(ctx, call);
+     std::lock_guard<std::mutex> lock(g_compareLock);
+     if (g_compare) g_compare->add(call);
+ }
+@@ -393,16 +399,21 @@ void compareUnmap(const Buffer& buffer) {
+     call.value(static_cast<uint64_t>(buffer.mapOffset));
+     call.value(static_cast<uint64_t>(buffer.mapLength));
+     call.bytes(buffer.mapPointer, static_cast<size_t>(buffer.mapLength));
++    if (Context* ctx = currentContext(); ctx && g_sceneCalls) {
++        if (ctx->state.drawFramebuffer) call.framebuffer = ctx->state.drawFramebuffer->name;
++        sceneCall(*ctx, call);
++    }
+     std::lock_guard<std::mutex> lock(g_compareLock);
+     if (g_compare) g_compare->add(call);
+ }
+ 
+ void compareFrameBoundary(Context* ctx, const char* how, int width, int height) {
++    sceneFrameBoundary(ctx);
+     // Persistent mappings show no call when the program writes to them. The share group is locked before
+     // g_compareLock, as in the calls.
+     uint64_t mapped = 0;
+     size_t buffers = 0, bytes = 0;
+-    if (g_compareCalls && ctx) {
++    if (g_comparingFrames && ctx) {
+         ShareLock share(*ctx);
+         ctx->share().buffers.forEach([&](GLuint name, const Buffer* buffer) {
+             if (!buffer->mapPointer || !(buffer->mapAccess & GL_MAP_PERSISTENT_BIT)) return;
+@@ -418,7 +429,8 @@ void compareFrameBoundary(Context* ctx, const char* how, int width, int height)
+                       std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+         g_compare->endFrame(g_compareFile, note, mapped, buffers, bytes);
+         if (g_compare->frames() < kComparedFrames && ::time(nullptr) < g_compareEnds) return;
+-        g_compareCalls = false;
++        g_comparingFrames = false;
++        updateComparedCalls();
+         g_compare.reset();
+         std::fclose(g_compareFile);
+         g_compareFile = nullptr;
+@@ -439,7 +451,8 @@ void compareFrameBoundary(Context* ctx, const char* how, int width, int height)
+     if (!(g_compareFile = std::fopen(path, "w"))) return;
+     g_compare = std::make_unique<FrameCompare>();
+     g_compareEnds = ::time(nullptr) + kComparedSeconds;
+-    g_compareCalls = true;
++    g_comparingFrames = true;
++    updateComparedCalls();
+     WMGL_INFO(General, "comparing the GL calls of frames, to %s", path);
+ }
+ 
+@@ -574,4 +587,4 @@ RefPtr<Buffer>* Context::bufferBinding(GLenum target) {
+ 
+ }  // namespace wmgl
+ 
+-extern "C" bool wmgl_comparing_frames(void) { return wmgl::g_compareCalls; }
++extern "C" bool wmgl_comparing_frames(void) { return wmgl::g_comparingFrames; }
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index 4db0065..c04c340 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -837,6 +837,9 @@ bool DrawState::bindVertexInputs(id<MTLRenderCommandEncoder> encoder, PipelineKe
+             break;
+         }
+         case Plan::Converted:
++            // Vertices the program writes without a GL call. Those of glBegin are calls.
++            if (!a.buffer && ctx_.stream().working() && !(ctx_.immediate && ctx_.state.vertexArray == ctx_.immediate->vao))
++                ctx_.stream().noteProgramMemory("vertices");
+             if (a.buffer && !a.buffer->mtl) {
+                 ctx_.setError(GL_INVALID_OPERATION);
+                 return false;
+@@ -1283,7 +1286,7 @@ id<MTLTexture> DrawState::imageBinding(LinkedProgram& program, size_t index) {
+             const uint64_t serial = ctx_.stream().serial();
+             u.texture->lastUseSerial = serial;
+             u.texture->root().touchSerial = serial;
+-            if (u.access != GL_READ_ONLY) ctx_.stream().noteShaderWrites();
++            if (u.access != GL_READ_ONLY) ctx_.stream().noteShaderWrites(view);
+             // Stores to a buffer image change the buffer: CPU reads and later uploads wait for this draw.
+             if (Buffer* buffer = u.texture->buffer.get(); buffer && u.access != GL_READ_ONLY) {
+                 buffer->lastUseSerial = buffer->lastWriteSerial = serial;
+@@ -1490,7 +1493,9 @@ void DrawState::uniformBlockBuffer(LinkedProgram& program, size_t index, __stron
+     const GLuint binding = block < p.uniformBlockBindings.size() ? p.uniformBlockBindings[block] : 0;
+     if (binding >= ContextState::kMaxUniformBufferBindings) return;
+     const IndexedBufferBinding& ib = ctx_.state.uniformBufferBindings[binding];
++    ctx_.stream().noteUniformBinding(binding);
+     if (!ib.buffer || !ib.buffer->mtl) return;
++    ib.buffer->workUse = ctx_.stream().workId();
+     // A range starting past the end (the buffer shrank after binding) reads as unbound.
+     if (ib.offset < 0 || ib.offset >= ib.buffer->size) return;
+     Buffer& source = *ib.buffer;
+@@ -1542,8 +1547,9 @@ void DrawState::atomicCounterBuffer(LinkedProgram& program, size_t index, __stro
+     offset = static_cast<NSUInteger>(ib.offset);
+     // Counters change the buffer: CPU reads and later uploads wait for this draw.
+     ib.buffer->lastUseSerial = ib.buffer->lastWriteSerial = ctx_.stream().serial();
++    ib.buffer->workUse = ctx_.stream().workId();
+     ib.buffer->shadowValid = false;
+-    ctx_.stream().noteShaderWrites();
++    ctx_.stream().noteShaderWrites(ib.buffer->mtl);
+     ++ib.buffer->version;
+ }
+ 
+@@ -1579,12 +1585,13 @@ bool DrawState::storageArguments(const shader::StageOutput& stage, const Program
+                 const GLsizeiptr available = ib.buffer->size - ib.offset;
+                 size = static_cast<uint32_t>(std::min<GLsizeiptr>(ib.size ? std::min(ib.size, available) : available, UINT32_MAX));
+                 ib.buffer->lastUseSerial = serial;
++                ib.buffer->workUse = ctx_.stream().workId();
+                 if (arg.writes) {
+                     // Stores change the buffer: CPU reads and later uploads wait for this work.
+                     ib.buffer->lastWriteSerial = serial;
+                     ib.buffer->shadowValid = false;
+                     ++ib.buffer->version;
+-                    ctx_.stream().noteShaderWrites();
++                    ctx_.stream().noteShaderWrites(ib.buffer->mtl);
+                 }
+             }
+         }
+@@ -1680,6 +1687,7 @@ void DrawState::samplerBinding(LinkedProgram& program, size_t index, __strong id
+     const auto [owner, ownIndex] = samplerSource(program, index);
+     const GLint unit = owner && ownIndex < owner->samplerUnits.size() ? owner->samplerUnits[ownIndex] : 0;
+     Texture* texture = nullptr;
++    if (unit >= 0) ctx_.stream().noteTextureUnit(static_cast<uint32_t>(unit));
+     if (unit >= 0 && unit < ContextState::kMaxTextureUnits && slot.textureTarget >= 0)
+         texture = ctx_.state.textureUnits[unit].bound[slot.textureTarget].get();
+     Sampler* samplerObject = unit >= 0 && unit < ContextState::kMaxTextureUnits
+@@ -3267,7 +3275,7 @@ void DrawState::commitLargeWork(const RenderTargetDesc* target) {
+     static const uint64_t eagerNanos = micros("WINEMETALGL_EAGER_US", 0);
+     CommandStream& stream = ctx_.stream();
+     const uint64_t recorded = stream.drawsSinceCommit();
+-    if (!draws || !recorded) return;
++    if (!draws || !recorded || stream.held()) return;
+     if (target && passNanos && !stream.continuesPass(*target) && stats::nowNanos() - stream.lastCommitNanos() >= passNanos) {
+         stream.flush(true);
+         return;
+@@ -3526,6 +3534,7 @@ DrawState::Capture DrawState::captureTransformFeedback(GLenum mode, const std::v
+     for (int b = 0; b < link.xfbBufferCount; ++b) {
+         if (!link.xfbBufferUsed(b)) continue;
+         Buffer& buffer = *xfb.buffers[b].buffer;
++        ctx_.stream().noteOther("transform feedback");
+         xfb.written[b] += static_cast<GLsizeiptr>(primitives * perPrimitive * link.xfbStride[b] * 4);
+         buffer.lastUseSerial = buffer.lastWriteSerial = serial;
+         buffer.shadowValid = false;
+diff --git a/src/core/metal/command_stream.h b/src/core/metal/command_stream.h
+index 441e12f..2cfc908 100644
+--- a/src/core/metal/command_stream.h
++++ b/src/core/metal/command_stream.h
+@@ -10,6 +10,7 @@
+ #import <QuartzCore/CAMetalLayer.h>
+ 
+ #include <array>
++#include <bitset>
+ #include <cstdint>
+ #include <functional>
+ #include <string>
+@@ -59,12 +60,42 @@ struct PendingClear {
+     bool any() const { return colorMask || depth || stencil; }
+ };
+ 
++// What was recorded since CommandStream::startWork, for the scenes that are not drawn again (core/scene.h).
++struct RecordedWork {
++    // Images render passes and copies wrote, each once, in order. Of the texture itself, not a view.
++    struct Image {
++        id<MTLTexture> texture = nil;
++        uint32_t level = 0, slice = 0;
++        bool operator==(const Image& o) const { return texture == o.texture && level == o.level && slice == o.slice; }
++    };
++    std::vector<Image> images;
++    // Textures and buffers shaders wrote.
++    std::vector<id<MTLResource>> shaderWritten;
++    // Copies between buffers, which have to run even if the passes do not.
++    struct Copy {
++        id<MTLBuffer> from, to;
++        NSUInteger fromOffset, toOffset, size;
++    };
++    std::vector<Copy> copies;
++    // Uniform buffer bindings and texture units draws used.
++    std::bitset<96> uniformBindings, textureUnits;
++    const char* other = nullptr;      // other work: it cannot be left out
++    const char* memory = nullptr;     // draws read the program's own memory
++    const char* committed = nullptr;  // the GL command that had held work committed
++
++    void wrote(id<MTLTexture> texture, uint32_t level, uint32_t slice);
++};
++
+ class CommandStream {
+ public:
+     explicit CommandStream(Queue& queue) : queue_(queue) {}
+     ~CommandStream();
+ 
+-    id<MTLCommandBuffer> commandBuffer();
++    // For work the stream has no function for.
++    id<MTLCommandBuffer> commandBuffer() {
++        noteOther("other work");
++        return recording();
++    }
+     // Serial of the command buffer currently being recorded (creates one).
+     // Inline: the draw path asks for it many times per draw.
+     uint64_t serial() { return buffer_ ? serial_ : serialSlow(); }
+@@ -141,6 +172,10 @@ public:
+     // A blit that writes texture contents the API is replacing (uploads,
+     // storage reallocation): deferred work (setDeferred) stays deferred.
+     id<MTLBlitCommandEncoder> uploadBlit(bool keepPendingClear = false);
++    // blit() for copies that write only this image.
++    id<MTLBlitCommandEncoder> blitInto(id<MTLTexture> texture, uint32_t level, uint32_t slice);
++    // A copy between buffers, in order.
++    void copyBuffer(id<MTLBuffer> from, NSUInteger fromOffset, id<MTLBuffer> to, NSUInteger toOffset, NSUInteger size);
+     // An upload to storage the command buffer being recorded has not used
+     // (the caller knows: Texture::touchSerial): recorded in a command buffer
+     // committed just ahead of it, so a render pass in progress goes on. Nil
+@@ -210,7 +245,41 @@ public:
+     // counters. Metal's hazard tracking does not order those writes (texture
+     // atomics in particular) before later encoders, so the encoder updates a
+     // fence when it ends and every later encoder waits for it.
+-    void noteShaderWrites() { shaderWrites_ = true; }
++    // `resource`: what they write.
++    void noteShaderWrites(id<MTLResource> resource) {
++        shaderWrites_ = true;
++        if (__builtin_expect(working_, 0)) noteShaderWritten(resource);
++    }
++
++    // Scenes that are not drawn again (core/scene.h).
++    // Starts noting what is recorded; stopWork ends that.
++    void startWork();
++    void stopWork();
++    bool working() const { return working_; }
++    const RecordedWork& work() const { return work_; }
++    // A number for this startWork, never 0: Buffer::workUse of the uniform buffers used since.
++    uint64_t workId() const { return workId_; }
++    void noteOther(const char* what) {
++        if (__builtin_expect(working_, 0) && !work_.other) work_.other = what;
++    }
++    void noteProgramMemory(const char* what) {
++        if (__builtin_expect(working_, 0) && !work_.memory) work_.memory = what;
++    }
++    void noteUniformBinding(uint32_t binding) {
++        if (__builtin_expect(working_, 0) && binding < work_.uniformBindings.size()) work_.uniformBindings.set(binding);
++    }
++    void noteTextureUnit(uint32_t unit) {
++        if (__builtin_expect(working_, 0) && unit < work_.textureUnits.size()) work_.textureUnits.set(unit);
++    }
++    // Runs what waits for later work, so that all of the work so far is recorded.
++    void completeWork();
++    // Commits what is recorded and holds what follows in one command buffer, until dropHeld, releaseHeld or the
++    // first commit something needs (work().committed says what).
++    void hold();
++    bool held() const { return held_; }
++    void releaseHeld() { held_ = false; }
++    // Forgets the held work but for its buffer copies. False: a command buffer could not be made, nothing changed.
++    bool dropHeld();
+ 
+     // Commits the command buffer; returns its serial (0 if nothing was recorded).
+     // keepPendingClear: a pending clear stays pending (for the next command
+@@ -270,6 +339,14 @@ public:
+     bool continuesPass(const RenderTargetDesc& target) const { return render_ && target_ == target; }
+ 
+ private:
++    id<MTLCommandBuffer> recording();
++    id<MTLBlitCommandEncoder> openBlit(bool keepPendingClear);
++    void noteShaderWritten(id<MTLResource> resource);
++    bool working_ = false, held_ = false;
++    uint64_t workId_ = 1;
++    RecordedWork work_;
++    bool heldFenced_ = false;  // fenced_, fenceSerial_ when the work held started
++    uint64_t heldFenceSerial_ = 0;
+     uint64_t serialSlow();
+     void commitPrelude();
+     void startRender(const RenderTargetDesc& target);
+diff --git a/src/core/metal/command_stream.mm b/src/core/metal/command_stream.mm
+index 1407320..e4a45c9 100644
+--- a/src/core/metal/command_stream.mm
++++ b/src/core/metal/command_stream.mm
+@@ -35,13 +35,13 @@ bool RenderTargetDesc::hasAnyAttachment() const {
+ 
+ CommandStream::~CommandStream() { flush(); }
+ 
+-id<MTLCommandBuffer> CommandStream::commandBuffer() {
++id<MTLCommandBuffer> CommandStream::recording() {
+     if (!buffer_) buffer_ = queue_.create(&serial_);
+     return buffer_;
+ }
+ 
+ uint64_t CommandStream::serialSlow() {
+-    commandBuffer();
++    recording();
+     return serial_;
+ }
+ 
+@@ -204,10 +204,19 @@ void CommandStream::startRender(const RenderTargetDesc& target) {
+         pass.sampleBufferAttachments[0].endOfFragmentSampleIndex = sampleEnd;
+     }
+     if (clearsApply) pending_ = PendingClear();
++    if (__builtin_expect(working_, 0)) {
++        for (const auto& t : target.color) work_.wrote(t.texture, t.level, t.slice);
++        for (id<MTLTexture> resolve : target.colorResolve) work_.wrote(resolve, 0, 0);
++        work_.wrote(target.depth.texture, target.depth.level, target.depth.slice);
++        work_.wrote(target.stencil.texture, target.stencil.level, target.stencil.slice);
++        if (target.layers) noteOther("layered passes");
++        if (visibilityWanted_) noteOther("occlusion queries");
++        if (timing_ || passProfile()) noteOther("timed passes");
++    }
+     id<MTLCommandBuffer> buffer;
+     {
+         stats::Timer t(&stats::Frame::passBufferNanos);
+-        buffer = commandBuffer();
++        buffer = recording();
+     }
+     {
+         stats::Timer t(&stats::Frame::passEncoderNanos);
+@@ -604,6 +613,11 @@ void CommandStream::endTiming(TimingMark& last) {
+ }
+ 
+ id<MTLBlitCommandEncoder> CommandStream::uploadBlit(bool keepPendingClear) {
++    noteOther("texture uploads in order");
++    return openBlit(keepPendingClear);
++}
++
++id<MTLBlitCommandEncoder> CommandStream::openBlit(bool keepPendingClear) {
+     loadDiscard_ = Discard();  // the copies may write the invalidated attachments
+     // A clear recorded after this encoder opened must run before new commands.
+     if (blit_ && (keepPendingClear || !clearsPending())) return blit_;
+@@ -616,9 +630,9 @@ id<MTLBlitCommandEncoder> CommandStream::uploadBlit(bool keepPendingClear) {
+         pass.sampleBufferAttachments[0].sampleBuffer = samples_;
+         pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = start;
+         pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = end;
+-        blit_ = [commandBuffer() blitCommandEncoderWithDescriptor:pass];
++        blit_ = [recording() blitCommandEncoderWithDescriptor:pass];
+     } else {
+-        blit_ = [commandBuffer() blitCommandEncoder];
++        blit_ = [recording() blitCommandEncoder];
+     }
+     waitForShaderWrites(blit_, false);
+     return blit_;
+@@ -627,7 +641,94 @@ id<MTLBlitCommandEncoder> CommandStream::uploadBlit(bool keepPendingClear) {
+ id<MTLBlitCommandEncoder> CommandStream::blit(bool keepPendingClear) {
+     if (__builtin_expect(deferred_ != nullptr, 0)) runDeferred();
+     hoistBlocked_ = true;  // a copy that may read or write any texture
+-    return uploadBlit(keepPendingClear);
++    noteOther("copies");
++    return openBlit(keepPendingClear);
++}
++
++id<MTLBlitCommandEncoder> CommandStream::blitInto(id<MTLTexture> texture, uint32_t level, uint32_t slice) {
++    if (__builtin_expect(deferred_ != nullptr, 0)) runDeferred();
++    hoistBlocked_ = true;
++    if (__builtin_expect(working_, 0)) work_.wrote(texture, level, slice);
++    return openBlit(false);
++}
++
++void CommandStream::copyBuffer(id<MTLBuffer> from, NSUInteger fromOffset, id<MTLBuffer> to, NSUInteger toOffset,
++                               NSUInteger size) {
++    if (__builtin_expect(deferred_ != nullptr, 0)) runDeferred();
++    hoistBlocked_ = true;
++    if (__builtin_expect(held_, 0)) work_.copies.push_back({from, to, fromOffset, toOffset, size});
++    [openBlit(true) copyFromBuffer:from sourceOffset:fromOffset toBuffer:to destinationOffset:toOffset size:size];
++}
++
++void RecordedWork::wrote(id<MTLTexture> texture, uint32_t level, uint32_t slice) {
++    if (!texture) return;
++    if (id<MTLTexture> parent = texture.parentTexture) {
++        level += static_cast<uint32_t>(texture.parentRelativeLevel);
++        slice += static_cast<uint32_t>(texture.parentRelativeSlice);
++        texture = parent;
++    }
++    const Image image{texture, level, slice};
++    if (std::find(images.begin(), images.end(), image) == images.end()) images.push_back(image);
++}
++
++void CommandStream::noteShaderWritten(id<MTLResource> resource) {
++    if (!resource) return noteOther("shader writes");
++    if ([resource conformsToProtocol:@protocol(MTLTexture)]) {
++        id<MTLTexture> texture = static_cast<id<MTLTexture>>(resource);
++        if (texture.parentTexture) resource = texture.parentTexture;
++        else if (texture.buffer) resource = texture.buffer;
++    }
++    if (std::find(work_.shaderWritten.begin(), work_.shaderWritten.end(), resource) == work_.shaderWritten.end())
++        work_.shaderWritten.push_back(resource);
++}
++
++void CommandStream::startWork() {
++    held_ = false;
++    working_ = true;
++    ++workId_;
++    work_ = RecordedWork();
++}
++
++void CommandStream::stopWork() {
++    held_ = working_ = false;
++    work_ = RecordedWork();
++}
++
++void CommandStream::completeWork() {
++    if (deferred_) runDeferred();
++    resolvePendingClear();
++    endEncoder();
++}
++
++void CommandStream::hold() {
++    // What came before is not part of it.
++    if (buffer_ || clearsPending() || deferred_) flush();
++    held_ = true;
++    heldFenced_ = fenced_;
++    heldFenceSerial_ = fenceSerial_;
++}
++
++bool CommandStream::dropHeld() {
++    if (!held_) return false;
++    completeWork();
++    if (!held_) return false;
++    held_ = false;
++    if (buffer_) {
++        id<MTLCommandBuffer> fresh = queue_.recreate();
++        if (!fresh) return false;
++        // The same serial: objects used by the work that goes note it as the one that has to complete.
++        buffer_ = fresh;
++    }
++    drawsSinceCommit_ = 0;
++    storeDiscard_ = loadDiscard_ = Discard();
++    // No encoder left updates the fence for them.
++    fenced_ = heldFenced_;
++    fenceSerial_ = heldFenceSerial_;
++    if (work_.copies.empty()) return true;
++    id<MTLBlitCommandEncoder> blit = openBlit(true);
++    for (const RecordedWork::Copy& c : work_.copies)
++        [blit copyFromBuffer:c.from sourceOffset:c.fromOffset toBuffer:c.to destinationOffset:c.toOffset size:c.size];
++    return true;
+ }
+ 
+ id<MTLCommandBuffer> CommandStream::preludeInit() {
+@@ -654,6 +755,7 @@ id<MTLBlitCommandEncoder> CommandStream::preludeUpload() {
+ id<MTLComputeCommandEncoder> CommandStream::compute(bool keepPendingClear) {
+     if (__builtin_expect(deferred_ != nullptr, 0)) runDeferred();
+     hoistBlocked_ = true;  // a dispatch that may read or write any texture
++    noteOther("dispatches");
+     loadDiscard_ = Discard();  // the dispatches may write the invalidated attachments
+     if (compute_ && (keepPendingClear || !clearsPending())) return compute_;
+     if (!keepPendingClear) resolvePendingClear();
+@@ -665,9 +767,9 @@ id<MTLComputeCommandEncoder> CommandStream::compute(bool keepPendingClear) {
+         pass.sampleBufferAttachments[0].sampleBuffer = samples_;
+         pass.sampleBufferAttachments[0].startOfEncoderSampleIndex = start;
+         pass.sampleBufferAttachments[0].endOfEncoderSampleIndex = end;
+-        compute_ = [commandBuffer() computeCommandEncoderWithDescriptor:pass];
++        compute_ = [recording() computeCommandEncoderWithDescriptor:pass];
+     } else {
+-        compute_ = [commandBuffer() computeCommandEncoder];
++        compute_ = [recording() computeCommandEncoder];
+     }
+     waitForShaderWrites(compute_, false);
+     return compute_;
+@@ -690,7 +792,8 @@ bool CommandStream::allocateVisibilitySlot(__strong id<MTLBuffer>& buffer, NSUIn
+ }
+ 
+ void CommandStream::present(id<CAMetalDrawable> drawable) {
+-    [commandBuffer() presentDrawable:drawable];
++    noteOther("presents");
++    [recording() presentDrawable:drawable];
+     indirectWaited_ = false;
+ }
+ 
+@@ -778,8 +881,14 @@ void CommandStream::waitForPrelude() {
+     lastPrelude_ = nil;
+ }
+ 
++const char* currentCommandName();  // context.mm
++
+ uint64_t CommandStream::flush(bool keepPendingClear) {
+     flushDeferred_ = false;
++    if (__builtin_expect(held_, 0) && (buffer_ || deferred_ || clearsPending())) {
++        held_ = false;
++        work_.committed = currentCommandName();
++    }
+     if (__builtin_expect(deferred_ != nullptr, 0)) runDeferred();
+     if (!keepPendingClear) resolvePendingClear();
+     endEncoder(PassEnd::Commit);
+@@ -803,8 +912,6 @@ uint64_t CommandStream::flush(bool keepPendingClear) {
+     return lastCommitted_;
+ }
+ 
+-const char* currentCommandName();  // context.mm
+-
+ namespace {
+ 
+ // WINEMETALGL_WAIT_PROFILE=1: the CPU's waits for the GPU by the GL command
+diff --git a/src/core/metal/queue.h b/src/core/metal/queue.h
+index 3c27ca4..166a85f 100644
+--- a/src/core/metal/queue.h
++++ b/src/core/metal/queue.h
+@@ -22,6 +22,8 @@ public:
+ 
+     // Creates a command buffer and reserves its serial.
+     id<MTLCommandBuffer> create(uint64_t* serial);
++    // Another command buffer for a serial that create() gave, whose own is dropped without being committed.
++    id<MTLCommandBuffer> recreate();
+     // Commits a command buffer created by create().
+     void commit(id<MTLCommandBuffer> buffer, uint64_t serial);
+     // Drops a reserved serial whose command buffer was never committed.
+diff --git a/src/core/metal/queue.mm b/src/core/metal/queue.mm
+index f4205b7..f5a8c25 100644
+--- a/src/core/metal/queue.mm
++++ b/src/core/metal/queue.mm
+@@ -90,15 +90,15 @@ Queue::Queue() {
+     queue_.label = @"WineMetalGL";
+ }
+ 
++id<MTLCommandBuffer> Queue::recreate() {
++    if (!detailedErrors()) return [queue_ commandBuffer];
++    MTLCommandBufferDescriptor* desc = [MTLCommandBufferDescriptor new];
++    desc.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
++    return [queue_ commandBufferWithDescriptor:desc];
++}
++
+ id<MTLCommandBuffer> Queue::create(uint64_t* serial) {
+-    id<MTLCommandBuffer> buffer;
+-    if (detailedErrors()) {
+-        MTLCommandBufferDescriptor* desc = [MTLCommandBufferDescriptor new];
+-        desc.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+-        buffer = [queue_ commandBufferWithDescriptor:desc];
+-    } else {
+-        buffer = [queue_ commandBuffer];
+-    }
++    id<MTLCommandBuffer> buffer = recreate();
+     if (!buffer) {
+         *serial = 0;
+         logOnce(LogLevel::Error, LogCategory::Gpu, "no-command-buffer", "Metal gave no command buffer");
+diff --git a/src/core/objects.h b/src/core/objects.h
+index d1706f6..bb95baf 100644
+--- a/src/core/objects.h
++++ b/src/core/objects.h
+@@ -108,6 +108,7 @@ public:
+     // and of the last one that wrote it (CPU reads wait for that one).
+     uint64_t lastUseSerial = 0;
+     uint64_t lastWriteSerial = 0;
++    uint64_t workUse = 0;  // CommandStream::workId when a draw last used it as a uniform or storage buffer
+     // Incremented whenever the contents change (keys derived caches).
+     uint64_t version = 0;
+     // The byte ranges the last changes wrote, by the version each made,
+diff --git a/src/core/scene.h b/src/core/scene.h
+new file mode 100644
+index 0000000..1e82d16
+--- /dev/null
++++ b/src/core/scene.h
+@@ -0,0 +1,115 @@
++// Scenes that are not drawn again. When a program redraws the picture with the calls of the last time (SOLIDWORKS
++// does for every face, edge and point the pointer lights up, util/scene_reuse.h), the layers of the picture still
++// hold what those calls would draw. The calls run as ever, for the state they leave, but the passes they record are
++// held back, and dropped when the scene ended as it did the last time. Waiting for the GPU to draw the model again
++// was most of the time from the pointer's move to the light.
++//
++// That the contents would be the same is not only concluded from the calls: the GPU sums up what two equal scenes in
++// a row drew, and only a scene that came out the same to the bit is reused.
++//
++// WINEMETALGL_SCENE_REUSE: 1 reuses scenes; verify draws them all and logs (perf, info) how often reuse would have
++// been right; anything else, and by default, off.
++#pragma once
++
++#include <cstdint>
++#include <map>
++#include <memory>
++#include <string>
++#include <unordered_map>
++#include <unordered_set>
++#include <vector>
++
++#include "core/metal/command_stream.h"
++#include "core/util/scene_reuse.h"
++
++namespace wmgl {
++
++class Context;
++
++enum class SceneMode : int { Off, Reuse, Verify };
++
++class SceneReuse {
++public:
++    explicit SceneReuse(Context& ctx) : ctx_(ctx) {}
++    // Before each GL call.
++    void call(const FrameCall& call);
++    // After a frame was presented.
++    void endFrame();
++
++private:
++    void startFrame();
++    void endScene();
++    void startState(SceneStart& start) const;
++    void noteCall(const SceneCommand& command, const FrameCall& call);
++    void findReads(const RecordedWork& work);
++    // What the scene drew, summed up by the GPU, and a copy of what it drew to the window.
++    bool measure(const RecordedWork& work, uint32_t why);
++    void copyWindow(bool restore);
++    void readMeasure();
++    bool sameWindowCopies() const;
++    void report(uint32_t why, bool reused);
++    void forget();
++
++    Context& ctx_;
++    SceneTracker tracker_;
++    uint64_t epoch_ = 0;
++    std::unordered_map<const char*, SceneCommand> commands_;
++
++    // The frame being followed.
++    uint32_t why_ = 0;
++    bool drew_ = false, setColor_ = false, setNormal_ = false, usesPixels_ = false;
++    bool windowUncleared_ = false, windowStencilUsed_ = false, copiesBuffers_ = false;
++    int64_t windowClearedBuffer_ = -1;  // the draw buffer cleared before anything was drawn to the window
++    const char* memory_ = nullptr;      // the call that reads the program's memory
++    int64_t windowStencil_ = -1;        // the value all of the window's stencil buffer has, or -1
++
++    // The last scene drawn.
++    struct Image {
++        id<MTLTexture> texture = nil;  // nil: of the window
++        int part = 0;                  // Surface::imagePart
++        uint32_t level = 0, slice = 0;
++        bool operator==(const Image& o) const {
++            return texture == o.texture && part == o.part && level == o.level && slice == o.slice;
++        }
++    };
++    std::vector<Image> images_;
++    std::vector<Image> imagesOf(const RecordedWork& work) const;
++    std::vector<id<MTLResource>> shaderWritten_;
++    std::unordered_set<uint64_t> reads_;
++    bool readsKnown_ = false;
++    SceneStart::Parts ignore_;
++    bool touched_ = false;  // something else was drawn to them since
++    bool valid_ = false;    // they hold what this scene draws
++    struct WindowCopy {
++        int part = 0;
++        id<MTLTexture> copy = nil;
++    };
++    std::vector<WindowCopy> windowCopies_;
++    int64_t windowCopyStencil_ = -1;
++    const char* unmeasured_ = nullptr;
++    // The sums of the last scene whose sums are known, and of the last one drawn.
++    std::vector<uint32_t> sums_;
++    id<MTLBuffer> pendingSums_ = nil;
++    uint64_t pendingSerial_ = 0;
++    size_t pendingCount_ = 0;
++    uint32_t pendingWhy_ = 0;
++    std::vector<std::string> measured_;  // what each sum is of, for the log
++
++    struct Tally {
++        uint64_t scenes = 0, reused = 0, equal = 0, different = 0;
++    };
++    std::map<uint32_t, Tally> tallies_;
++    uint64_t scenes_ = 0;
++};
++
++// Whether the calls are followed (part of g_compareCalls).
++extern bool g_sceneCalls;
++// Reads WINEMETALGL_SCENE_REUSE, once.
++void initSceneReuse();
++void sceneCall(Context& ctx, const FrameCall& call);
++void sceneFrameBoundary(Context* ctx);
++
++}  // namespace wmgl
++
++// For the GPU tests: sets the mode (SceneMode; -1: leaves it) and returns how many scenes were reused so far.
++extern "C" __attribute__((visibility("default"))) unsigned long long wmgl_scene_reuse(int mode);
+diff --git a/src/core/scene.mm b/src/core/scene.mm
+new file mode 100644
+index 0000000..9a94aa4
+--- /dev/null
++++ b/src/core/scene.mm
+@@ -0,0 +1,646 @@
++#include "core/scene.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++
++#include "core/compat/arb_programs.h"
++#include "core/context.h"
++#include "core/draw.h"
++#include "core/metal/device.h"
++#include "core/util/log.h"
++
++namespace wmgl {
++
++bool g_sceneCalls = false;
++
++namespace {
++
++// Frames of more calls are not followed: glBegin loses its fast paths while calls are compared.
++constexpr size_t kMostCalls = 60000;
++constexpr int kPauseFrames = 300;
++
++std::atomic<SceneMode> g_mode{SceneMode::Off};
++std::atomic<uint64_t> g_epoch{1};  // changes when calls were missed
++std::atomic<int> g_pause{0};       // frames until calls are followed again
++std::atomic<uint64_t> g_reused{0};
++
++void follow(bool on) {
++    if (on && !g_sceneCalls) ++g_epoch;
++    g_sceneCalls = on;
++    updateComparedCalls();
++}
++
++// Parts of the state (SceneStart::parts).
++enum Part : int {
++    kPartFragments, kPartBuffers, kPartStorage, kPartImages, kPartActiveTexture, kPartObjects, kPartAttributes, kPartColor,
++    kPartNormal, kPartConventional, kPartRasterPos, kPartModelview, kPartProjection, kPartOtherMatrices, kPartLighting,
++    kPartTexturing, kPartPixels, kPartEvaluators, kPartHints, kPartSurface, kPartPrograms,
++    kPartNamed,
++    kPartUniforms = 32,                                                         // one for each binding
++    kPartTextures = kPartUniforms + ContextState::kMaxUniformBufferBindings,    // ... and unit
++    kPartsUsed = kPartTextures + ContextState::kMaxTextureUnits,
++};
++static_assert(kPartNamed <= kPartUniforms && kPartsUsed <= SceneStart::kParts, "SceneStart has room for the parts");
++
++std::string partName(int part) {
++    static const char* const kNames[kPartNamed] = {
++        "fragment operations", "buffer bindings", "storage bindings", "image units", "active texture", "bound objects",
++        "generic attributes",  "colour",          "normal",           "other attributes", "raster position", "modelview",
++        "projection",          "other matrices",  "lighting",         "texture environment", "pixel transfer", "evaluators",
++        "hints",               "surface",         "ARB programs"};
++    if (part < kPartNamed) return kNames[part];
++    if (part >= kPartTextures) return "texture unit " + std::to_string(part - kPartTextures);
++    return "uniform binding " + std::to_string(part - kPartUniforms);
++}
++
++// The bytes from one member up to another of the same object. Padding may differ without a reason: a scene is
++// then drawn, which is always right.
++template <typename From, typename To>
++uint64_t members(const From& from, const To& to, uint64_t seed = 0) {
++    const auto* begin = reinterpret_cast<const char*>(&from);
++    return hashBytes(begin, static_cast<size_t>(reinterpret_cast<const char*>(&to) - begin), seed);
++}
++
++template <typename T>
++uint64_t whole(const T& value, uint64_t seed = 0) {
++    return hashBytes(&value, sizeof(value), seed);
++}
++
++uint64_t stackHash(const std::vector<Mat4>& stack, uint64_t seed = 0) {
++    return hashBytes(stack.data(), stack.size() * sizeof(Mat4), hashBytes(nullptr, 0, seed + stack.size()));
++}
++
++// Sums of the texels and where they are, of 8x8 texels at a time. Bits, not values: equal means the same picture.
++const char* const kSumSource = R"(
++#include <metal_stdlib>
++using namespace metal;
++
++static uint4 mixed(uint4 h, uint4 v) {
++    h ^= v * 0xcc9e2d51u;
++    h = rotate(h, uint4(13, 15, 17, 19));
++    return h * 5u + uint4(0xe6546b64u, 0x561ccd1bu, 0x0bcaa747u, 0x85ebca6bu) + h.yzwx;
++}
++
++#define SUM(name, type, samples, bits)                                                                             \
++    kernel void wmgl_sum_##name(type t [[texture(0)]], device atomic_uint* out [[buffer(0)]],                      \
++                                uint2 tile [[thread_position_in_grid]]) {                                          \
++        const uint2 size = uint2(t.get_width(), t.get_height());                                                   \
++        const uint count = samples;                                                                                \
++        uint4 total = uint4(0);                                                                                    \
++        for (uint y = tile.y * 8; y < min(tile.y * 8 + 8, size.y); ++y)                                            \
++            for (uint x = tile.x * 8; x < min(tile.x * 8 + 8, size.x); ++x)                                        \
++                for (uint s = 0; s < count; ++s) {                                                                 \
++                    const uint2 p = uint2(x, y);                                                                   \
++                    uint4 h = mixed(uint4(x, y, s, x ^ (y << 16)) * 0x9e3779b1u + 1u, bits);                       \
++                    h = mixed(h, h.wzyx);                                                                          \
++                    total += h ^ (h >> 15);                                                                        \
++                }                                                                                                  \
++        for (uint i = 0; i < 4; ++i) atomic_fetch_add_explicit(out + i, total[i], memory_order_relaxed);           \
++    }
++typedef texture2d<float, access::read> float_texture;
++typedef texture2d<uint, access::read> uint_texture;
++typedef texture2d<int, access::read> int_texture;
++typedef depth2d<float, access::read> depth_texture;
++typedef texture2d_ms<float, access::read> float_texture_ms;
++typedef texture2d_ms<uint, access::read> uint_texture_ms;
++typedef texture2d_ms<int, access::read> int_texture_ms;
++typedef depth2d_ms<float, access::read> depth_texture_ms;
++SUM(float, float_texture, 1, as_type<uint4>(t.read(p)))
++SUM(uint, uint_texture, 1, t.read(p))
++SUM(int, int_texture, 1, as_type<uint4>(t.read(p)))
++SUM(depth, depth_texture, 1, uint4(as_type<uint>(t.read(p))))
++SUM(float_ms, float_texture_ms, t.get_num_samples(), as_type<uint4>(t.read(p, s)))
++SUM(uint_ms, uint_texture_ms, t.get_num_samples(), t.read(p, s))
++SUM(int_ms, int_texture_ms, t.get_num_samples(), as_type<uint4>(t.read(p, s)))
++SUM(depth_ms, depth_texture_ms, t.get_num_samples(), uint4(as_type<uint>(t.read(p, s))))
++)";
++
++enum SumKind : int { kSumFloat, kSumUint, kSumInt, kSumDepth, kSumKinds };
++
++SumKind sumKind(MTLPixelFormat format) {
++    switch (format) {
++    case MTLPixelFormatDepth16Unorm: case MTLPixelFormatDepth32Float: case MTLPixelFormatDepth32Float_Stencil8:
++        return kSumDepth;
++    case MTLPixelFormatR8Uint: case MTLPixelFormatR16Uint: case MTLPixelFormatRG8Uint: case MTLPixelFormatR32Uint:
++    case MTLPixelFormatRG16Uint: case MTLPixelFormatRGBA8Uint: case MTLPixelFormatRGB10A2Uint: case MTLPixelFormatRG32Uint:
++    case MTLPixelFormatRGBA16Uint: case MTLPixelFormatRGBA32Uint: case MTLPixelFormatStencil8:
++        return kSumUint;
++    case MTLPixelFormatR8Sint: case MTLPixelFormatR16Sint: case MTLPixelFormatRG8Sint: case MTLPixelFormatR32Sint:
++    case MTLPixelFormatRG16Sint: case MTLPixelFormatRGBA8Sint: case MTLPixelFormatRG32Sint: case MTLPixelFormatRGBA16Sint:
++    case MTLPixelFormatRGBA32Sint:
++        return kSumInt;
++    default: return kSumFloat;
++    }
++}
++
++id<MTLComputePipelineState> sumPipeline(SumKind kind, bool multisample) {
++    static id<MTLComputePipelineState> pipelines[2 * kSumKinds];
++    static std::once_flag once;
++    std::call_once(once, [] {
++        NSError* error = nil;
++        MTLCompileOptions* options = [MTLCompileOptions new];
++        options.languageVersion = MTLLanguageVersion3_0;
++        id<MTLDevice> device = Device::get().mtl();
++        id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithUTF8String:kSumSource] options:options error:&error];
++        if (!library) WMGL_ERR(Pipeline, "scene sum shaders: %s", error.localizedDescription.UTF8String);
++        static const char* const kNames[] = {"float", "uint", "int", "depth"};
++        for (int i = 0; library && i < 2 * kSumKinds; ++i) {
++            NSString* name = [NSString stringWithFormat:@"wmgl_sum_%s%s", kNames[i % kSumKinds], i < kSumKinds ? "" : "_ms"];
++            pipelines[i] = [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&error];
++            if (!pipelines[i]) WMGL_ERR(Pipeline, "%s: %s", name.UTF8String, error.localizedDescription.UTF8String);
++        }
++    });
++    return pipelines[kind + (multisample ? kSumKinds : 0)];
++}
++
++bool sameKind(id<MTLTexture> a, id<MTLTexture> b) {
++    return a.width == b.width && a.height == b.height && a.pixelFormat == b.pixelFormat && a.sampleCount == b.sampleCount;
++}
++
++}  // namespace
++
++void SceneReuse::forget() {
++    ctx_.stream().stopWork();
++    tracker_.forget();
++    images_.clear();
++    shaderWritten_.clear();
++    reads_.clear();
++    windowCopies_.clear();
++    sums_.clear();
++    pendingSums_ = nil;
++    readsKnown_ = touched_ = valid_ = false;
++    ignore_.reset();
++    windowStencil_ = -1;
++}
++
++void SceneReuse::startState(SceneStart& start) const {
++    const ContextState& s = ctx_.state;
++    const FixedState& f = s.fixed;
++    uint64_t* p = start.parts;
++    p[kPartFragments] = members(s.viewports, s.arrayBuffer);
++    p[kPartBuffers] = members(s.arrayBuffer, s.uniformBufferBindings);
++    for (int i = 0; i < ContextState::kMaxUniformBufferBindings; ++i) {
++        const IndexedBufferBinding& b = s.uniformBufferBindings[static_cast<size_t>(i)];
++        const uint64_t v[3] = {reinterpret_cast<uintptr_t>(b.buffer.get()), static_cast<uint64_t>(b.offset),
++                               static_cast<uint64_t>(b.size)};
++        p[kPartUniforms + i] = whole(v);
++    }
++    p[kPartStorage] = members(s.atomicCounterBufferBindings, s.imageUnits);
++    p[kPartImages] = members(s.imageUnits, s.textureUnits);
++    for (int i = 0; i < ContextState::kMaxTextureUnits; ++i)
++        p[kPartTextures + i] = whole(s.textureUnits[static_cast<size_t>(i)]);
++    p[kPartActiveTexture] = whole(s.activeTexture);
++    p[kPartObjects] = members(s.vertexArray, s.genericAttribs);
++    const auto* attribs = s.genericAttribs.data();
++    p[kPartAttributes] = hashBytes(attribs, sizeof(*attribs) * kConvVertex, 0);
++    p[kPartColor] = whole(attribs[kConvColor]);
++    p[kPartNormal] = whole(attribs[kConvNormal]);
++    // gl_Vertex has no current value; the rest are the secondary colour, the fog and texture coordinates.
++    p[kPartConventional] = hashBytes(&attribs[kConvSecondaryColor], sizeof(*attribs) * (kConvEnd - kConvSecondaryColor), 0);
++    p[kPartRasterPos] = whole(f.rasterPos);
++    p[kPartModelview] = stackHash(f.modelview, f.matrixMode);
++    p[kPartProjection] = stackHash(f.projection);
++    uint64_t other = stackHash(f.color);
++    for (const auto& stack : f.texture) other = stackHash(stack, other);
++    for (const auto& stack : f.programMatrix) other = stackHash(stack, other);
++    p[kPartOtherMatrices] = other;
++    p[kPartLighting] = members(f.lighting, f.textureEnables);
++    p[kPartTexturing] = members(f.textureEnables, f.rasterPos);
++    p[kPartPixels] = members(f.pixelZoom, f.evaluators);
++    p[kPartEvaluators] = members(f.evaluators, f.hintPerspective);
++    p[kPartHints] = members(f.hintPerspective, f.nameStack);
++    const Surface* surface = ctx_.drawSurface();
++    const uint64_t window[4] = {reinterpret_cast<uintptr_t>(surface), reinterpret_cast<uintptr_t>(ctx_.readSurface()),
++                                surface ? static_cast<uint64_t>(surface->width()) : 0,
++                                surface ? static_cast<uint64_t>(surface->height()) : 0};
++    p[kPartSurface] = whole(window);
++    const void* const programs[4] = {ctx_.arb.bound[0].get(), ctx_.arb.bound[1].get(), ctx_.arb.defaults[0].get(),
++                                     ctx_.arb.defaults[1].get()};
++    p[kPartPrograms] = whole(programs);
++    start.switches = ctx_.share().sceneSwitches;
++    start.shifted = surface && surface->shiftsScene();
++}
++
++// Follows what the calls do to the window, and what they need of the state before them.
++void SceneReuse::noteCall(const SceneCommand& command, const FrameCall& call) {
++    const ContextState& s = ctx_.state;
++    if (!std::strncmp(call.command, "glColor3", 8) || !std::strncmp(call.command, "glColor4", 8)) setColor_ |= !drew_;
++    if (!std::strncmp(call.command, "glNormal3", 9)) setNormal_ |= !drew_;
++    if (!std::strncmp(call.command, "glCopy", 6) && std::strstr(call.command, "Buffer")) copiesBuffers_ = true;
++    if (call.opaque && !memory_) memory_ = call.command;
++    if (command.elements && !(s.vertexArray && s.vertexArray->elementBuffer) && !memory_) memory_ = call.command;
++    drew_ |= command.draws;
++    usesPixels_ |= command.pixels;
++    if (s.drawFramebuffer) return;
++    if (!std::strcmp(call.command, "glClear")) {
++        const uint64_t mask = call.shown[0];
++        const bool everywhere = !(s.scissorTests & 1u) && !s.rasterizerDiscard;
++        const auto& colors = s.colorMask[0];
++        if (mask & GL_STENCIL_BUFFER_BIT)
++            windowStencil_ = everywhere && (s.stencilFront.writeMask & 0xffu) == 0xffu
++                                 ? static_cast<int64_t>(s.clearStencil & 0xff) : -1;
++        const uint64_t both = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT;
++        if (windowClearedBuffer_ < 0 && (mask & both) == both && everywhere && s.depthMask &&
++            std::all_of(colors.begin(), colors.end(), [](bool on) { return on; }))
++            windowClearedBuffer_ = static_cast<int64_t>(s.defaultDrawBuffer);
++        return;
++    }
++    const bool blit = !std::strncmp(call.command, "glBlit", 6);
++    if (!command.draws && !blit) return;
++    if (windowClearedBuffer_ != static_cast<int64_t>(s.defaultDrawBuffer)) windowUncleared_ = true;
++    // Lists can turn the test on; glClearBuffer and blits write stencil without it.
++    if (s.stencilTest || blit || !std::strncmp(call.command, "glCallList", 10) || !std::strncmp(call.command, "glClearBuffer", 13)) {
++        windowStencil_ = -1;
++        windowStencilUsed_ = true;
++    }
++}
++
++void SceneReuse::startFrame() {
++    CommandStream& stream = ctx_.stream();
++    readMeasure();
++    if (stream.working()) {
++        // What was drawn since the scene.
++        const RecordedWork& work = stream.work();
++        if (!work.shaderWritten.empty()) touched_ = true;
++        Surface* surface = ctx_.drawSurface();
++        for (const RecordedWork::Image& image : work.images) {
++            if (surface && surface->imagePart(image.texture)) continue;
++            for (const Image& scene : images_) touched_ = touched_ || scene.texture == image.texture;
++        }
++        // A buffer the scene's shaders wrote, and its calls too, has only what the calls wrote when the passes are
++        // dropped: nothing after the scene may read it.
++        const bool buffers = std::any_of(shaderWritten_.begin(), shaderWritten_.end(), [](id<MTLResource> r) {
++            return [r conformsToProtocol:@protocol(MTLBuffer)];
++        });
++        if (buffers) {
++            ctx_.share().buffers.forEach([&](GLuint, const Buffer* buffer) {
++                if (buffer->workUse == stream.workId() &&
++                    std::find(shaderWritten_.begin(), shaderWritten_.end(), buffer->mtl) != shaderWritten_.end())
++                    touched_ = true;
++            });
++        }
++    }
++    // What is still to be drawn belongs to what came before.
++    stream.completeWork();
++    SceneStart start;
++    startState(start);
++    why_ = tracker_.startFrame(start, ignore_, readsKnown_ ? &reads_ : nullptr);
++    if (touched_) why_ |= kSceneTouched;
++    if (!valid_) why_ |= kSceneContents;
++    drew_ = setColor_ = setNormal_ = usesPixels_ = windowUncleared_ = windowStencilUsed_ = copiesBuffers_ = false;
++    windowClearedBuffer_ = -1;
++    memory_ = nullptr;
++    stream.startWork();
++    if (!why_ && g_mode == SceneMode::Reuse) stream.hold();
++}
++
++void SceneReuse::call(const FrameCall& call) {
++    if (epoch_ != g_epoch) {
++        forget();
++        epoch_ = g_epoch;
++    }
++    auto known = commands_.find(call.command);
++    if (known == commands_.end()) known = commands_.emplace(call.command, sceneCommand(call.command)).first;
++    const SceneCommand& command = known->second;
++    SceneEffect effect = command.effect;
++    uint64_t buffer = 0;
++    if (!std::strncmp(call.command, "glBindBuffer", 12) && effect == SceneEffect::Object) {
++        // glBindBuffer: state of the context, but for the vertex array's elements.
++        if (call.shown[0] != GL_ELEMENT_ARRAY_BUFFER) effect = SceneEffect::None;
++    } else if (effect == SceneEffect::Upload) {
++        buffer = call.shown[0];
++        if (!std::strncmp(call.command, "glBuffer", 8)) {
++            RefPtr<Buffer>* bound = ctx_.bufferBinding(static_cast<GLenum>(call.shown[0]));
++            // The default vertex array's elements have no other name.
++            buffer = bound && *bound ? (*bound)->name : 0;
++        }
++    }
++    if (!tracker_.frameStarted()) startFrame();
++    switch (tracker_.call(call, effect, buffer)) {
++    case SceneTracker::Event::Differs: ctx_.stream().releaseHeld(); break;
++    case SceneTracker::Event::SceneEnd: endScene(); break;
++    case SceneTracker::Event::None: break;
++    }
++    noteCall(command, call);
++    if (tracker_.frameCalls() > kMostCalls) {
++        WMGL_INFO(Perf, "scene reuse: more than %zu calls in a frame, off for %d frames", kMostCalls, kPauseFrames);
++        ctx_.stream().stopWork();
++        g_pause = kPauseFrames;
++        follow(false);
++    }
++}
++
++void SceneReuse::findReads(const RecordedWork& work) {
++    reads_.clear();
++    readsKnown_ = !copiesBuffers_;
++    if (!readsKnown_) return;
++    const uint64_t id = ctx_.stream().workId();
++    const auto add = [&](const Buffer* buffer) {
++        if (buffer) reads_.insert(buffer->name);
++    };
++    ctx_.share().buffers.forEach([&](GLuint, const Buffer* buffer) {
++        if (buffer->workUse == id ||
++            std::find(work.shaderWritten.begin(), work.shaderWritten.end(), buffer->mtl) != work.shaderWritten.end())
++            add(buffer);
++    });
++    // Those a draw could have read otherwise, whether one did or not.
++    const auto addArray = [&](const VertexArray* array) {
++        if (!array) return;
++        add(array->elementBuffer.get());
++        for (const VertexAttrib& a : array->attribs) add(a.buffer.get());
++        for (const auto& b : array->bindings) add(b.buffer.get());
++    };
++    ctx_.vertexArrays.forEach([&](GLuint, const VertexArray* array) { addArray(array); });
++    addArray(ctx_.defaultVertexArray.get());
++    ctx_.share().textures.forEach([&](GLuint, const Texture* texture) { add(texture->buffer.get()); });
++    const ContextState& s = ctx_.state;
++    for (const auto* b : {&s.arrayBuffer, &s.copyReadBuffer, &s.pixelUnpackBuffer, &s.textureBuffer, &s.drawIndirectBuffer,
++                          &s.dispatchIndirectBuffer, &s.parameterBuffer})
++        add(b->get());
++    for (const auto& b : s.shaderStorageBufferBindings) add(b.buffer.get());
++    for (const auto& b : s.atomicCounterBufferBindings) add(b.buffer.get());
++}
++
++std::vector<SceneReuse::Image> SceneReuse::imagesOf(const RecordedWork& work) const {
++    std::vector<Image> images;
++    Surface* surface = ctx_.drawSurface();
++    for (const RecordedWork::Image& i : work.images) {
++        const int part = surface ? surface->imagePart(i.texture) : 0;
++        images.push_back({part ? nil : i.texture, part, i.level, i.slice});
++    }
++    return images;
++}
++
++bool SceneReuse::sameWindowCopies() const {
++    Surface* surface = ctx_.drawSurface();
++    for (const WindowCopy& c : windowCopies_) {
++        id<MTLTexture> image = surface ? surface->partImage(c.part) : nil;
++        if (!image || !sameKind(c.copy, image)) return false;
++    }
++    // The window's stencil is in the copy of its depth.
++    return windowCopies_.empty() || !surface->hasStencil() || (windowStencil_ >= 0 && windowStencil_ == windowCopyStencil_);
++}
++
++void SceneReuse::copyWindow(bool restore) {
++    if (windowCopies_.empty()) return;
++    id<MTLBlitCommandEncoder> blit = ctx_.stream().blit();
++    for (const WindowCopy& c : windowCopies_) {
++        id<MTLTexture> window = ctx_.drawSurface()->partImage(c.part);
++        [blit copyFromTexture:restore ? c.copy : window toTexture:restore ? window : c.copy];
++    }
++}
++
++void SceneReuse::endScene() {
++    CommandStream& stream = ctx_.stream();
++    stream.completeWork();
++    const RecordedWork& work = stream.work();
++    uint32_t why = why_;
++    if (work.other) why |= kSceneWork;
++    if (work.memory || memory_) why |= kSceneMemory;
++    ctx_.share().buffers.forEach([&](GLuint, const Buffer* buffer) {
++        if (buffer->mapPointer && (buffer->mapAccess & GL_MAP_WRITE_BIT) && (buffer->mapAccess & GL_MAP_PERSISTENT_BIT))
++            why |= kSceneMemory;
++    });
++    if (windowUncleared_ || windowStencilUsed_ || !sameWindowCopies()) why |= kSceneWindow;
++    if (work.committed) why |= kSceneCommitted;
++    const std::vector<Image> images = imagesOf(work);
++    const bool sameTargets = images == images_ && work.shaderWritten == shaderWritten_;
++    if (!images_.empty() && !sameTargets) why |= kSceneTargets;
++    bool reused = false;
++    if (!why && stream.held() && stream.dropHeld()) {
++        reused = true;
++        ++g_reused;
++        copyWindow(true);
++    } else {
++        stream.releaseHeld();
++        findReads(work);
++        ignore_.reset();
++        if (setColor_) ignore_.set(kPartColor);
++        if (setNormal_) ignore_.set(kPartNormal);
++        if (!usesPixels_) ignore_.set(kPartRasterPos);
++        for (int i = 0; i < ContextState::kMaxUniformBufferBindings; ++i)
++            if (!work.uniformBindings[static_cast<size_t>(i)]) ignore_.set(static_cast<size_t>(kPartUniforms + i));
++        for (int i = 0; i < ContextState::kMaxTextureUnits; ++i)
++            if (!work.textureUnits[static_cast<size_t>(i)]) ignore_.set(static_cast<size_t>(kPartTextures + i));
++        if (!sameTargets) {
++            images_ = images;
++            shaderWritten_ = work.shaderWritten;
++            sums_.clear();
++        }
++        valid_ = false;
++        pendingSums_ = nil;
++        const Surface* surface = ctx_.drawSurface();
++        if (!(surface && surface->shiftsScene()) && !measure(work, why)) why |= kSceneWork;
++    }
++    touched_ = false;
++    report(why, reused);
++    // What follows is drawn over the scene.
++    stream.startWork();
++}
++
++bool SceneReuse::measure(const RecordedWork& work, uint32_t why) {
++    CommandStream& stream = ctx_.stream();
++    id<MTLDevice> device = Device::get().mtl();
++    unmeasured_ = nullptr;
++    const auto cannot = [&](const char* what) {
++        unmeasured_ = what;
++        windowCopies_.clear();
++        return false;
++    };
++    struct Sum {
++        id<MTLTexture> texture;
++        id<MTLComputePipelineState> pipeline;
++    };
++    std::vector<Sum> sums;
++    std::vector<WindowCopy> copies;
++    measured_.clear();
++    Surface* surface = ctx_.drawSurface();
++    for (const RecordedWork::Image& image : work.images) {
++        id<MTLTexture> texture = image.texture;
++        const int window = surface ? surface->imagePart(texture) : 0;
++        if (window) {
++            WindowCopy c{window, nil};
++            for (const WindowCopy& old : windowCopies_)
++                if (old.part == window && sameKind(old.copy, texture)) c.copy = old.copy;
++            if (!c.copy) {
++                MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:texture.pixelFormat
++                                                                                                width:texture.width
++                                                                                               height:texture.height
++                                                                                            mipmapped:NO];
++                desc.storageMode = MTLStorageModePrivate;
++                desc.usage = texture.usage;
++                desc.textureType = texture.textureType;
++                desc.sampleCount = texture.sampleCount;
++                c.copy = [device newTextureWithDescriptor:desc];
++                c.copy.label = @"window after the scene";
++            }
++            if (!c.copy) return cannot("no memory for a copy of the window");
++            copies.push_back(c);
++        }
++        // Shaders write lists of fragments in the order they happen to run in: what was drawn from them counts.
++        if (std::find(work.shaderWritten.begin(), work.shaderWritten.end(), texture) != work.shaderWritten.end()) continue;
++        if (texture.textureType == MTLTextureType3D) return cannot("a slice of a 3D texture");
++        if (!(texture.usage & MTLTextureUsageShaderRead)) return cannot("a texture shaders cannot read");
++        const bool multisample = texture.sampleCount > 1;
++        const MTLTextureType flat = multisample ? MTLTextureType2DMultisample : MTLTextureType2D;
++        Sum sum{texture, sumPipeline(sumKind(texture.pixelFormat), multisample)};
++        if (texture.textureType != flat || texture.mipmapLevelCount > 1)
++            sum.texture = [texture newTextureViewWithPixelFormat:texture.pixelFormat textureType:flat
++                                                          levels:NSMakeRange(image.level, 1) slices:NSMakeRange(image.slice, 1)];
++        if (!sum.texture || !sum.pipeline) return cannot("a texture without a view or a shader for it");
++        sums.push_back(sum);
++        measured_.push_back(std::string(window ? "window " : "") + std::to_string(sum.texture.width) + "x" +
++                            std::to_string(sum.texture.height) + " format " +
++                            std::to_string(static_cast<unsigned>(texture.pixelFormat)) + " x" +
++                            std::to_string(static_cast<unsigned>(texture.sampleCount)) + " level " +
++                            std::to_string(image.level) + " slice " + std::to_string(image.slice));
++    }
++    if (sums.empty()) return cannot("nothing to sum up");
++    windowCopies_ = std::move(copies);
++    windowCopyStencil_ = windowStencil_;
++    id<MTLBuffer> results = [device newBufferWithLength:sums.size() * 16 options:MTLResourceStorageModeShared];
++    if (!results) return cannot("no memory for the sums");
++    std::memset(results.contents, 0, sums.size() * 16);
++    copyWindow(false);
++    id<MTLComputeCommandEncoder> encoder = stream.compute();
++    for (size_t i = 0; i < sums.size(); ++i) {
++        [encoder setComputePipelineState:sums[i].pipeline];
++        [encoder setTexture:sums[i].texture atIndex:0];
++        [encoder setBuffer:results offset:i * 16 atIndex:0];
++        [encoder dispatchThreads:MTLSizeMake((sums[i].texture.width + 7) / 8, (sums[i].texture.height + 7) / 8, 1)
++            threadsPerThreadgroup:MTLSizeMake(8, 4, 1)];
++    }
++    stream.endEncoder();
++    pendingSums_ = results;
++    pendingSerial_ = stream.serial();
++    pendingCount_ = sums.size() * 4;
++    pendingWhy_ = why;
++    return true;
++}
++
++void SceneReuse::readMeasure() {
++    if (!pendingSums_ || !ctx_.stream().queue().isComplete(pendingSerial_)) return;
++    const auto* words = static_cast<const uint32_t*>(pendingSums_.contents);
++    const std::vector<uint32_t> sums(words, words + pendingCount_);
++    pendingSums_ = nil;
++    const bool known = sums_.size() == sums.size();
++    valid_ = known && sums == sums_;
++    if (known) {
++        Tally& tally = tallies_[pendingWhy_ & ~uint32_t{kSceneContents}];
++        ++(valid_ ? tally.equal : tally.different);
++        if (!valid_ && tally.different <= 3) {
++            std::string text;
++            for (size_t i = 0; i < sums.size() / 4; ++i)
++                if (!std::equal(sums.begin() + static_cast<std::ptrdiff_t>(4 * i), sums.begin() + static_cast<std::ptrdiff_t>(4 * i + 4),
++                                sums_.begin() + static_cast<std::ptrdiff_t>(4 * i)))
++                    text += (text.empty() ? "" : "; ") + (i < measured_.size() ? measured_[i] : std::to_string(i));
++            WMGL_INFO(Perf, "scene reuse: the same calls drew other contents in %s", text.c_str());
++        }
++    }
++    sums_ = sums;
++}
++
++void SceneReuse::report(uint32_t why, bool reused) {
++    const uint32_t key = why & ~uint32_t{kSceneContents};
++    Tally& tally = tallies_[key];
++    ++tally.scenes;
++    tally.reused += reused;
++    ++scenes_;
++    if (!logEnabled(LogLevel::Info, LogCategory::Perf)) return;
++    const auto names = [](uint32_t bits) {
++        std::string text;
++        for (unsigned i = 0; i < kSceneObstacles; ++i)
++            if (bits & (1u << i)) text += std::string(text.empty() ? "" : "+") + sceneObstacleName(i);
++        return text.empty() ? std::string("none") : text;
++    };
++    if (key && tally.scenes <= 3) {
++        const RecordedWork& work = ctx_.stream().work();
++        std::string text;
++        const auto add = [&](const char* what, const char* detail) {
++            if (detail) text += std::string("; ") + what + " " + detail;
++        };
++        int listed = 0;
++        for (int i = 0; i < SceneStart::kParts; ++i)
++            if (tracker_.differentParts()[static_cast<size_t>(i)] && listed++ < 12) text += "; state: " + partName(i);
++        add("objects:", tracker_.changed());
++        add("work:", work.other);
++        add("work:", unmeasured_);
++        add("memory:", work.memory ? work.memory : memory_);
++        add("committed by", work.committed);
++        if (why & kSceneWindow)
++            text += std::string("; window:") + (windowUncleared_ ? " not cleared" : "") + (windowStencilUsed_ ? " stencil used" : "") +
++                    " stencil " + std::to_string(windowStencil_);
++        WMGL_INFO(Perf, "scene reuse: %zu calls repeated, not reusable for %s%s", tracker_.sceneCalls(), names(key).c_str(),
++                  text.c_str());
++    }
++    if (scenes_ % 50) return;
++    for (const auto& [bits, t] : tallies_)
++        WMGL_INFO(Perf, "scene reuse: obstacles %s: %llu repeated scenes, %llu reused; drawn again: %llu equal, %llu different",
++                  names(bits).c_str(), static_cast<unsigned long long>(t.scenes), static_cast<unsigned long long>(t.reused),
++                  static_cast<unsigned long long>(t.equal), static_cast<unsigned long long>(t.different));
++}
++
++void SceneReuse::endFrame() {
++    if (epoch_ != g_epoch || !tracker_.frameStarted()) return;
++    ctx_.stream().releaseHeld();
++    const char* const poison = tracker_.poison();
++    if (!tracker_.endFrame()) return;
++    if (poison) WMGL_TRACE(Perf, "scene reuse: %s after the last scene", poison);
++    // Another scene: nothing is known of it yet.
++    images_.clear();
++    shaderWritten_.clear();
++    sums_.clear();
++    pendingSums_ = nil;
++    readsKnown_ = valid_ = touched_ = false;
++    ignore_.reset();
++}
++
++void initSceneReuse() {
++    static std::once_flag once;
++    std::call_once(once, [] {
++        const char* v = std::getenv("WINEMETALGL_SCENE_REUSE");
++        if (!v || !*v) return;
++        if (!std::strcmp(v, "1")) g_mode = SceneMode::Reuse;
++        else if (!std::strcmp(v, "verify")) g_mode = SceneMode::Verify;
++        else return;
++        WMGL_INFO(Perf, "scene reuse: %s", g_mode == SceneMode::Verify ? "verifying" : "on");
++        follow(true);
++    });
++}
++
++void sceneCall(Context& ctx, const FrameCall& call) {
++    ShareGroup& share = ctx.share();
++    if (share.sceneContext != &ctx) {
++        // Another context matters when it changes objects or draws to textures.
++        const SceneCommand command = sceneCommand(call.command);
++        if (command.effect != SceneEffect::None || (command.draws && call.framebuffer)) {
++            share.sceneContext = &ctx;
++            ++share.sceneSwitches;
++        }
++    }
++    if (!ctx.drawSurface()) return;
++    if (!ctx.scene) ctx.scene = std::make_unique<SceneReuse>(ctx);
++    ctx.scene->call(call);
++}
++
++void sceneFrameBoundary(Context* ctx) {
++    if (g_pause > 0 && --g_pause == 0 && g_mode != SceneMode::Off) follow(true);
++    if (!ctx || !ctx->scene) return;
++    if (g_sceneCalls) ctx->scene->endFrame();
++    else ctx->stream().stopWork();
++}
++
++}  // namespace wmgl
++
++extern "C" unsigned long long wmgl_scene_reuse(int mode) {
++    using namespace wmgl;
++    if (mode >= 0) {
++        g_mode = static_cast<SceneMode>(mode);
++        follow(false);
++        if (g_mode != SceneMode::Off) follow(true);
++    }
++    return g_reused;
++}
+diff --git a/src/core/share_group.h b/src/core/share_group.h
+index 1d954cd..d7de26a 100644
+--- a/src/core/share_group.h
++++ b/src/core/share_group.h
+@@ -66,6 +66,10 @@ public:
+     // Compatibility profile: generated fixed-function programs by state key
+     // (core/compat/fixed_function.h), and display lists (compat/display_list.h).
+     std::unordered_map<std::string, RefPtr<Program>, ProgramKeyHash, std::equal_to<>> fixedFunctionPrograms;
++    // Scene reuse (core/scene.h): the context that last changed objects or drew to textures, and how often that was
++    // another one than before.
++    const void* sceneContext = nullptr;
++    uint64_t sceneSwitches = 0;
+     // Entries live for the lifetime of this group and keep their addresses on rehash.
+     const decltype(fixedFunctionPrograms)::value_type* lastFixedFunctionProgram = nullptr;
+     std::map<GLuint, RefPtr<DisplayList>> displayLists;
+diff --git a/src/core/surface.h b/src/core/surface.h
+index 7be1671..f3541d3 100644
+--- a/src/core/surface.h
++++ b/src/core/surface.h
+@@ -103,6 +103,12 @@ public:
+         return depth == 16 ? GL_DEPTH_COMPONENT16 : depth == 32 ? GL_DEPTH_COMPONENT32F : GL_DEPTH_COMPONENT24;
+     }
+     void describe(RenderTargetDesc& target, GLenum drawBuffer, bool srgb);
++    // Which of the window's images `texture` (not a view) is: 1 and up, 0 if none. A swap can exchange the front and
++    // the back image, so the same part can be another texture then.
++    int imagePart(id<MTLTexture> texture);
++    id<MTLTexture> partImage(int part);
++    // Whether sceneDraw moves draws now: a still sample other than the last is drawn.
++    bool shiftsScene() const { return stillSample_ > 0 && stillSample_ < stillCount_; }
+ 
+     bool presentFront(CommandStream& stream, const char* cause);
+     bool swapBuffers(CommandStream& stream, const char* cause);
+diff --git a/src/core/surface.mm b/src/core/surface.mm
+index 52a7c1b..dbb432e 100644
+--- a/src/core/surface.mm
++++ b/src/core/surface.mm
+@@ -387,6 +387,20 @@ void Surface::describe(RenderTargetDesc& target, GLenum drawBuffer, bool srgb) {
+     target.samples = samples_;
+ }
+ 
++int Surface::imagePart(id<MTLTexture> texture) {
++    if (!texture) return 0;
++    for (int part = 1; part <= 5; ++part)
++        if (partImage(part) == texture) return part;
++    return 0;
++}
++
++id<MTLTexture> Surface::partImage(int part) {
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (part == 5) return depthStencil_;
++    const ColorImage& image = colors_[part <= 2 ? front_ : front_ ^ 1u];
++    return part & 1 ? image.color : image.resolve;
++}
++
+ id<MTLTexture> Surface::readColor(CommandStream& stream, ColorTarget target, bool srgb, bool keepSamples) {
+     std::lock_guard<std::mutex> lock(mutex_);
+     ColorImage& image = colors_[colorIndex(target, front_)];
+diff --git a/src/core/util/scene_reuse.cpp b/src/core/util/scene_reuse.cpp
+new file mode 100644
+index 0000000..5dd114c
+--- /dev/null
++++ b/src/core/util/scene_reuse.cpp
+@@ -0,0 +1,218 @@
++#include "core/util/scene_reuse.h"
++
++#include <algorithm>
++#include <cstring>
++#include <iterator>
++#include <string>
++
++namespace wmgl {
++
++namespace {
++
++bool startsWith(const char* text, const char* prefix) { return !std::strncmp(text, prefix, std::strlen(prefix)); }
++
++template <size_t N>
++bool startsWithAny(const char* text, const char* const (&prefixes)[N]) {
++    return std::any_of(std::begin(prefixes), std::end(prefixes), [text](const char* p) { return startsWith(text, p); });
++}
++
++template <size_t N>
++bool isAny(const char* text, const char* const (&names)[N]) {
++    return std::any_of(std::begin(names), std::end(names), [text](const char* n) { return !std::strcmp(text, n); });
++}
++
++}  // namespace
++
++SceneCommand sceneCommand(const char* name) {
++    SceneCommand c;
++    // As the command it is an alias of.
++    std::string text = name;
++    if (text.ends_with("ARB") || text.ends_with("EXT")) text.resize(text.size() - 3);
++    const char* const command = text.c_str();
++    // Draws, whose results only the framebuffer they go to has (what shaders write elsewhere is noted where the
++    // draw is encoded).
++    if (isDrawCommand(command)) {
++        c.effect = SceneEffect::None;
++        c.draws = true;
++        c.elements = std::strstr(command, "Elements") && !startsWith(command, "glDrawElementsIndirect");
++        return c;
++    }
++    static const char* const kPixels[] = {"glDrawPixels", "glCopyPixels", "glBitmap"};
++    if (isAny(command, kPixels)) {
++        c.effect = SceneEffect::None;
++        c.draws = c.pixels = true;
++        return c;
++    }
++    static const char* const kUploads[] = {"glBufferSubData", "glNamedBufferSubData", "glBufferData", "glNamedBufferData",
++                                           "(written while mapped)"};
++    if (isAny(command, kUploads)) {
++        c.effect = SceneEffect::Upload;
++        return c;
++    }
++    // Reads of what was drawn into objects, and work whose results are not followed.
++    static const char* const kPoison[] = {
++        "glCopy",          "glDispatch",      "glBlit",         "glGenerate",       "glBeginTransformFeedback",
++        "glClearNamed",    "glClearTex",      "glClearBufferSubData", "glClearBufferData", "glBeginQuery", "glEndQuery",
++        "glQueryCounter",  "glReadPixels",    "glReadnPixels",  "glGetTexImage",    "glGetTextureImage",
++        "glGetTextureSubImage", "glGetnTexImage", "glGetQueryBuffer", "glEndTransformFeedback", "glInvalidate", "glDiscard", "glAccum",
++        "glBeginConditionalRender", "glNewList", "glEndList",   "glRenderMode",     "glWaitSync"};
++    if (startsWithAny(command, kPoison)) return c;
++    static const char* const kWindowClears[] = {"glClearBufferfv", "glClearBufferiv", "glClearBufferuiv", "glClearBufferfi"};
++    if (isAny(command, kWindowClears)) {
++        c.effect = SceneEffect::None;
++        c.draws = true;
++        return c;
++    }
++    // State of the context, compared when a scene starts, and commands that keep nothing.
++    static const char* const kState[] = {
++        "glGet", "glIs", "glVertex2", "glVertex3", "glVertex4", "glColor3", "glColor4", "glColorMask",
++        "glColorMaterial", "glSecondaryColor3", "glNormal3", "glTexCoord1", "glTexCoord2", "glTexCoord3", "glTexCoord4",
++        "glMultiTexCoord", "glFogCoordf", "glFogCoordd", "glEdgeFlag", "glRect", "glEvalCoord", "glEvalMesh", "glEvalPoint",
++        "glMatrixMode", "glLoadIdentity", "glLoadMatrix", "glLoadTransposeMatrix", "glMultMatrix", "glMultTransposeMatrix",
++        "glPushMatrix", "glPopMatrix", "glRotate", "glScaled", "glScalef", "glTranslate", "glOrtho", "glFrustum",
++        "glRasterPos", "glWindowPos", "glPixelZoom", "glPixelStore", "glPixelTransfer", "glBlend", "glDepthFunc",
++        "glDepthMask", "glDepthRange", "glStencil", "glAlphaFunc", "glLineWidth", "glLineStipple", "glPolygon",
++        "glPointSize", "glPointParameter", "glCullFace", "glFrontFace", "glShadeModel", "glLight", "glMaterial", "glFog",
++        "glTexEnv", "glTexGen", "glClipPlane", "glClipControl", "glViewport", "glScissor", "glDrawBuffer", "glReadBuffer",
++        "glLogicOp", "glHint", "glActiveTexture", "glClientActiveTexture", "glUseProgram", "glBindTexture",
++        "glBindSampler", "glBindVertexArray", "glBindBufferRange", "glBindBufferBase", "glBindBuffersRange",
++        "glBindBuffersBase", "glBindFramebuffer", "glBindRenderbuffer", "glBindImageTexture", "glSampleCoverage",
++        "glSampleMask", "glMinSampleShading", "glProvokingVertex", "glPrimitiveRestart", "glPatchParameter",
++        "glClearColor", "glClearDepth", "glClearStencil", "glClearAccum", "glClearIndex", "glMap", "glUnmap",
++        "glFlushMapped", "glPushDebugGroup", "glPopDebugGroup", "glDebugMessage", "glMemoryBarrier", "glTextureBarrier",
++        "glVertexAttrib1", "glVertexAttrib2", "glVertexAttrib3", "glVertexAttrib4", "glVertexAttribI1",
++        "glVertexAttribI2", "glVertexAttribI3", "glVertexAttribI4", "glVertexAttribL1", "glVertexAttribL2",
++        "glVertexAttribL3", "glVertexAttribL4", "glFenceSync", "glDeleteSync"};
++    static const char* const kStateExact[] = {"glEnd", "glEnable", "glDisable", "glEnablei", "glDisablei", "glPushAttrib",
++                                              "glPopAttrib", "glFlush", "glFinish", "glClear", "glClientWaitSync",
++                                              "glInitNames", "glLoadName", "glPushName", "glPopName"};
++    // glMap1f and the like define evaluators, which are state too; glMapGrid as well.
++    const bool pointer = std::strstr(command, "Pointer") && !startsWith(command, "glGet");  // of the vertex array
++    if (!pointer && (isAny(command, kStateExact) || startsWithAny(command, kState))) {
++        c.effect = SceneEffect::None;
++        c.draws = !std::strcmp(command, "glEvalMesh1") || !std::strcmp(command, "glEvalMesh2") || startsWith(command, "glRect");
++        return c;
++    }
++    c.effect = SceneEffect::Object;
++    c.draws = startsWith(command, "glCallList");
++    return c;
++}
++
++const char* sceneObstacleName(unsigned bit) {
++    static const char* const kNames[] = {"new",     "state",    "objects", "poison", "context", "shifted", "touched",
++                                         "contents", "work",    "window",  "targets", "memory",  "committed"};
++    static_assert(sizeof(kNames) / sizeof(kNames[0]) == kSceneObstacles, "a name per SceneObstacle");
++    return bit < kSceneObstacles ? kNames[bit] : "?";
++}
++
++void SceneTracker::forget() {
++    scene_.clear();
++    frame_.clear();
++    changes_.clear();
++    changesBefore_.clear();
++    index_ = 0;
++    started_ = following_ = repeated_ = false;
++    poison_ = changed_ = nullptr;
++}
++
++uint32_t SceneTracker::startFrame(const SceneStart& start, const SceneStart::Parts& ignore,
++                                  const std::unordered_set<uint64_t>* reads) {
++    started_ = true;
++    start_ = start;
++    index_ = 0;
++    frame_.clear();
++    following_ = !scene_.empty();
++    differentParts_.reset();
++    changed_ = nullptr;
++    if (!following_) return kSceneNew;
++    uint32_t why = 0;
++    for (int i = 0; i < SceneStart::kParts; ++i)
++        if (start.parts[i] != sceneStart_.parts[i]) differentParts_.set(static_cast<size_t>(i));
++    differentParts_ &= ~ignore;
++    if (differentParts_.any()) why |= kSceneState;
++    if (start.switches != sceneStart_.switches) why |= kSceneContext;
++    if (start.shifted || sceneStart_.shifted) why |= kSceneShifted;
++    if (poison_) why |= kScenePoison;
++    // The scene, and what followed it, have to have come twice: the objects are then as they were when it started
++    // the last time.
++    if (!repeated_) return why | kSceneNew;
++    const auto next = [reads](const std::vector<Call>& calls, size_t i) {
++        while (i < calls.size() && calls[i].effect == SceneEffect::Upload && reads && !reads->count(calls[i].buffer)) ++i;
++        return i;
++    };
++    size_t a = next(changes_, 0), b = next(changesBefore_, 0);
++    while (a < changes_.size() && b < changesBefore_.size()) {
++        const Call &x = changes_[a], &y = changesBefore_[b];
++        if (x.command != y.command || x.arguments != y.arguments || x.data != y.data) break;
++        a = next(changes_, a + 1);
++        b = next(changesBefore_, b + 1);
++    }
++    if (a < changes_.size() || b < changesBefore_.size()) {
++        why |= kSceneBetween;
++        changed_ = a < changes_.size() ? changes_[a].command : changesBefore_[b].command;
++    }
++    return why;
++}
++
++void SceneTracker::between(const Call& call) {
++    if (call.effect == SceneEffect::None) return;
++    if (call.effect == SceneEffect::Poison) {
++        if (!poison_) poison_ = call.command;
++        return;
++    }
++    changes_.push_back(call);
++}
++
++void SceneTracker::startCycle() {
++    changesBefore_ = std::move(changes_);
++    changes_.clear();
++    poison_ = nullptr;
++    sceneStart_ = start_;
++}
++
++void SceneTracker::leaveScene(size_t calls) {
++    following_ = false;
++    frame_.assign(scene_.begin(), scene_.begin() + static_cast<std::ptrdiff_t>(calls));
++    for (const Call& earlier : frame_) between(earlier);
++}
++
++SceneTracker::Event SceneTracker::call(const FrameCall& call, SceneEffect effect, uint64_t buffer) {
++    const Call c{call.command, call.arguments, call.data, buffer, effect, call.framebuffer != 0};
++    const size_t index = index_++;
++    if (following_ && index == scene_.size()) {
++        following_ = false;
++        repeated_ = !poison_;
++        startCycle();
++        between(c);
++        return Event::SceneEnd;
++    }
++    if (following_ && scene_[index] == call) return Event::None;
++    const bool left = following_;
++    if (left) leaveScene(index);
++    between(c);
++    if (index == frame_.size()) frame_.push_back(c);  // not the calls after a repeated scene
++    return left ? Event::Differs : Event::None;
++}
++
++bool SceneTracker::endFrame() {
++    if (!started_) return false;
++    started_ = false;
++    if (following_) leaveScene(index_);
++    size_t end = frame_.size();
++    while (end && !frame_[end - 1].layer) --end;
++    if (!end) {
++        // Drawn to the window alone, over the scene: a change like the calls that followed it.
++        frame_.clear();
++        return false;
++    }
++    scene_.assign(frame_.begin(), frame_.begin() + static_cast<std::ptrdiff_t>(end));
++    changes_.clear();
++    startCycle();
++    changesBefore_.clear();
++    for (size_t i = end; i < frame_.size(); ++i) between(frame_[i]);
++    frame_.clear();
++    repeated_ = false;
++    return true;
++}
++
++}  // namespace wmgl
+diff --git a/src/core/util/scene_reuse.h b/src/core/util/scene_reuse.h
+new file mode 100644
+index 0000000..a0f7306
+--- /dev/null
++++ b/src/core/util/scene_reuse.h
+@@ -0,0 +1,120 @@
++// Finds out when a program draws the same scene again: SOLIDWORKS redraws the whole model for every face the pointer
++// lights up, with the same calls, and only what it draws over the model at the end differs.
++//
++// A frame is split at its last call to a framebuffer object: the scene (everything before, which fills the layers of
++// the picture) and the rest, which draws to the window. A scene that starts from the same state and makes the same
++// calls draws the same pictures, so its passes need not run (core/scene.h). This part follows the calls; plain C++
++// without Metal.
++#pragma once
++
++#include <bitset>
++#include <cstddef>
++#include <cstdint>
++#include <unordered_set>
++#include <vector>
++
++#include "core/util/frame_compare.h"
++
++namespace wmgl {
++
++// What a call between two scenes may change for the second one.
++enum class SceneEffect : uint8_t {
++    None,    // nothing, or context state (compared as a whole when the scene starts)
++    Object,  // an object: has to be repeated in every cycle
++    Upload,  // the contents of a buffer, which matter if the scene reads it
++    Poison,  // contents that depend on what was drawn, or something not looked into
++};
++struct SceneCommand {
++    SceneEffect effect = SceneEffect::Poison;
++    bool draws = false;          // draws with the current state
++    bool elements = false;       // reads indices, from client memory without an element buffer
++    bool pixels = false;         // draws at the raster position
++};
++SceneCommand sceneCommand(const char* command);
++
++// Why a scene was not reused, or could not have been.
++enum SceneObstacle : uint32_t {
++    kSceneNew = 1u << 0,         // not enough equal scenes yet
++    kSceneState = 1u << 1,       // it started from another state
++    kSceneBetween = 1u << 2,     // the calls since the scene before changed other objects
++    kScenePoison = 1u << 3,      // ... or did something whose effect is not known
++    kSceneContext = 1u << 4,     // another context of the share group was used
++    kSceneShifted = 1u << 5,     // a still sample is drawn shifted, or the scene before was
++    kSceneTouched = 1u << 6,     // something else was drawn to the scene's textures
++    kSceneContents = 1u << 7,    // two equal scenes did not give the same pictures (or this is not known yet)
++    kSceneWork = 1u << 8,        // it has work that cannot be left out
++    kSceneWindow = 1u << 9,      // it draws to the window without clearing it, or uses its stencil buffer
++    kSceneTargets = 1u << 10,    // it drew to other textures
++    kSceneMemory = 1u << 11,     // it reads memory the program can change without a call
++    kSceneCommitted = 1u << 12,  // part of it was submitted before its end
++    kSceneObstacles = 13,        // their number
++};
++const char* sceneObstacleName(unsigned bit);
++
++// What is compared besides the calls when a scene starts.
++struct SceneStart {
++    static constexpr int kParts = 256;
++    using Parts = std::bitset<kParts>;
++    uint64_t parts[kParts] = {};  // hashes of parts of the context's state
++    uint64_t switches = 0;        // changes from one context of the share group to another
++    bool shifted = false;
++};
++
++class SceneTracker {
++public:
++    enum class Event : uint8_t {
++        None,
++        Differs,   // the frame followed the scene until this call
++        SceneEnd,  // the scene's calls were all repeated; this call is the first after them
++    };
++    // Before the first call of a frame: whether the scene may start here, as far as calls and state show
++    // (SceneObstacle bits; valid until the scene ends). `ignore`: parts of the state that do not matter to it.
++    // `reads`: the buffers it reads, by name (null: not known, any).
++    uint32_t startFrame(const SceneStart& start, const SceneStart::Parts& ignore,
++                        const std::unordered_set<uint64_t>* reads = nullptr);
++    bool frameStarted() const { return started_; }
++    // Before each call. `buffer`: the name of the buffer a SceneEffect::Upload writes to.
++    Event call(const FrameCall& call, SceneEffect effect, uint64_t buffer = 0);
++    // After the last call of a frame. True: the frame had another scene, which is now the one to repeat.
++    bool endFrame();
++
++    // Calls of the scene, and of the frame so far.
++    size_t sceneCalls() const { return scene_.size(); }
++    size_t frameCalls() const { return index_; }
++    // The SceneStart::parts that differed at the last startFrame, and the call that poisoned the cycle.
++    const SceneStart::Parts& differentParts() const { return differentParts_; }
++    const char* poison() const { return poison_; }
++    // The first call that changed an object otherwise than in the cycle before (null: none).
++    const char* changed() const { return changed_; }
++    void forget();
++
++private:
++    struct Call {
++        const char* command;
++        uint64_t arguments, data;
++        uint64_t buffer;
++        SceneEffect effect;
++        bool layer;  // to a framebuffer object
++        bool operator==(const FrameCall& o) const {
++            return command == o.command && arguments == o.arguments && data == o.data;
++        }
++    };
++    void between(const Call& call);
++    void startCycle();
++    // The frame followed the scene for `calls` calls only.
++    void leaveScene(size_t calls);
++
++    std::vector<Call> scene_;   // the scene to repeat
++    std::vector<Call> frame_;   // the calls of a frame that differs from it
++    size_t index_ = 0;
++    bool started_ = false, following_ = false;
++    SceneStart start_, sceneStart_;
++    SceneStart::Parts differentParts_;
++    // The calls since the scene that changed objects, now and in the cycle before.
++    std::vector<Call> changes_, changesBefore_;
++    bool repeated_ = false;     // the scene was drawn twice, so changesBefore_ is known
++    const char* poison_ = nullptr;
++    const char* changed_ = nullptr;
++};
++
++}  // namespace wmgl
+diff --git a/tests/gpu/scene_reuse_tests.mm b/tests/gpu/scene_reuse_tests.mm
+new file mode 100644
+index 0000000..3ae2e24
+--- /dev/null
++++ b/tests/gpu/scene_reuse_tests.mm
+@@ -0,0 +1,255 @@
++// Scenes that are not drawn again (core/scene.h): a layer drawn to a framebuffer object, put on the window with
++// something lit over it, as SOLIDWORKS draws a model under the pointer.
++#import <Metal/Metal.h>
++#import <QuartzCore/CAMetalLayer.h>
++
++#include <vector>
++
++#include "core/scene.h"
++#include "gpu.h"
++
++// Gives no drawable: nothing is shown, and nothing waits.
++@interface WMGLSceneTestLayer : CAMetalLayer
++@end
++
++@implementation WMGLSceneTestLayer
++- (id<CAMetalDrawable>)nextDrawable { return nil; }
++@end
++
++namespace {
++
++constexpr int kSize = 32;
++
++struct Window {
++    gpu::Fixture gl{16, 16};
++    WMGLSceneTestLayer* layer = [WMGLSceneTestLayer layer];
++    wmgl_context* context = nullptr;
++    wmgl_surface* surface = nullptr;
++    GLuint flat = 0, textured = 0, uniforms = 0, layerTexture = 0, depth = 0, framebuffer = 0;
++    GLint tint = -1;
++    bool ok = false;
++
++    explicit Window(int samples) {
++        if (!gl.ok) return;
++        std::vector<wmgl_pixel_format> formats(256);
++        unsigned onscreen = 0;
++        wmgl_get_pixel_formats(formats.data(), static_cast<unsigned>(formats.size()), &onscreen);
++        for (unsigned i = 0; i < onscreen && i < formats.size() && !surface; ++i) {
++            const auto& f = formats[i];
++            if (!f.double_buffer || (f.samples > 1 ? f.samples : 1) != samples || f.srgb_capable || f.red_bits != 8 ||
++                f.alpha_bits != 8 || !f.depth_bits || !f.stencil_bits)
++                continue;
++            int error = 0;
++            context = wmgl_context_create(static_cast<int>(i + 1), nullptr, nullptr, &error);
++            surface = wmgl_surface_create_window((__bridge void*)layer, static_cast<int>(i + 1), kSize, kSize);
++            ok = surface && context && wmgl_make_current(context, surface, surface);
++        }
++        if (!ok) return;
++        wmgl_surface_flush(surface, WMGL_FLUSH_INTERVAL, 0, 0, 0);
++        flat = gpu::program("#version 330\nin vec2 position; uniform vec4 place;"
++                            "void main(){ gl_Position=vec4(position*place.xy+place.zw,0,1); }",
++                            "#version 330\nlayout(std140) uniform Light { vec4 light; };"
++                            "uniform vec4 tint; out vec4 color; void main(){ color=tint*light; }");
++        textured = gpu::program("#version 330\nin vec2 position; out vec2 at;"
++                                "void main(){ at=position*0.5+0.5; gl_Position=vec4(position,0,1); }",
++                                "#version 330\nuniform sampler2D layer; in vec2 at; out vec4 color;"
++                                "void main(){ color=texture(layer,at); }");
++        tint = glGetUniformLocation(flat, "tint");
++        gpu::quad();
++        glGenBuffers(1, &uniforms);
++        glBindBuffer(GL_UNIFORM_BUFFER, uniforms);
++        light(1);
++        glBindBufferBase(GL_UNIFORM_BUFFER, 0, uniforms);
++        glGenTextures(1, &layerTexture);
++        glBindTexture(GL_TEXTURE_2D, layerTexture);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glGenRenderbuffers(1, &depth);
++        glBindRenderbuffer(GL_RENDERBUFFER, depth);
++        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, kSize, kSize);
++        glGenFramebuffers(1, &framebuffer);
++        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, layerTexture, 0);
++        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
++        CHECK_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER), static_cast<GLenum>(GL_FRAMEBUFFER_COMPLETE));
++        glViewport(0, 0, kSize, kSize);
++        CHECK_GL();
++    }
++    ~Window() {
++        wmgl_scene_reuse(static_cast<int>(wmgl::SceneMode::Off));
++        wmgl_make_current(nullptr, nullptr, nullptr);
++        if (context) wmgl_context_destroy(context);
++        if (surface) wmgl_surface_destroy(surface);
++    }
++
++    void light(float strength) {
++        const float data[4] = {strength, strength, strength, 1};
++        glBufferData(GL_UNIFORM_BUFFER, sizeof(data), data, GL_DYNAMIC_DRAW);
++    }
++    void draw(float r, float g, float b, float size, float x, float y) {
++        glUseProgram(flat);
++        glUniform4f(glGetUniformLocation(flat, "place"), size, size, x, y);
++        glUniform4f(tint, r, g, b, 1);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    }
++    // The model fills the layer with `red` and has a green part in the lower left; the window gets a blue
++    // background and the layer, then the layer is used again, as SOLIDWORKS does. Nothing in it is lit.
++    void model(float red) {
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glClearColor(0, 0, 1, 1);
++        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
++        glClearColor(0, 0, 0, 1);
++        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++        draw(red, 0, 0, 1, 0, 0);
++        draw(0, 1, 0, 0.5f, -0.5f, -0.5f);
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glUseProgram(textured);
++        glEnable(GL_DEPTH_TEST);
++        glDepthFunc(GL_LEQUAL);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        glDisable(GL_DEPTH_TEST);
++        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
++        draw(0, 0, 0.5f, 0.25f, 0.75f, 0.75f);  // only in the layer, not in the window
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++    }
++    // Lights up a part in the upper left.
++    void highlight(float strength) {
++        glEnable(GL_SCISSOR_TEST);
++        glScissor(0, kSize * 3 / 4, kSize / 4, kSize / 4);
++        glClearColor(strength, strength, 0, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glDisable(GL_SCISSOR_TEST);
++        glClearColor(0, 0, 0, 0);
++    }
++    void show() {
++        wmgl_surface_swap(surface);
++        glFinish();  // the sums of this scene are known when the next one starts
++    }
++    // Reads the window before it is shown: red model, green part, light.
++    void expect(float red, float lit) {
++        const auto byte = [](float v) { return static_cast<uint8_t>(v * 255 + 0.5f); };
++        glReadBuffer(GL_BACK);
++        const uint8_t wantRed[4] = {byte(red), 0, 0, 255}, wantGreen[4] = {0, 255, 0, 255},
++                      wantLit[4] = {byte(lit), byte(lit), 0, 255};
++        CHECK(gpu::near(gpu::readRGBA8(kSize * 3 / 4, kSize / 4, 1, 1).data(), wantRed));
++        CHECK(gpu::near(gpu::readRGBA8(kSize * 7 / 8, kSize * 7 / 8, 1, 1).data(), wantRed));
++        CHECK(gpu::near(gpu::readRGBA8(kSize / 4, kSize / 4, 1, 1).data(), wantGreen));
++        CHECK(gpu::near(gpu::readRGBA8(kSize / 8, kSize * 7 / 8, 1, 1).data(), wantLit));
++    }
++    void clearStencil() {
++        glClear(GL_STENCIL_BUFFER_BIT);
++    }
++};
++
++unsigned long long reused() { return wmgl_scene_reuse(-1); }
++
++}  // namespace
++
++TEST(gpu_scene_reuse_highlight) {
++    @autoreleasepool {
++        for (const int samples : {1, 4}) {
++            Window w(samples);
++            CHECK(w.ok);
++            if (!w.ok) return;
++            glBindFramebuffer(GL_FRAMEBUFFER, 0);
++            const unsigned long long before = wmgl_scene_reuse(static_cast<int>(wmgl::SceneMode::Reuse));
++            for (int i = 0; i < 12; ++i) {
++                w.model(1);
++                w.highlight(static_cast<float>(i % 5) / 4);
++                w.clearStencil();
++                w.show();
++            }
++            const unsigned long long steady = reused();
++            CHECK(steady >= before + 6);
++            // What a reused scene shows, with another light.
++            w.model(1);
++            w.highlight(0.5f);
++            CHECK_EQ(reused(), steady + 1);
++            w.expect(1, 0.5f);
++            w.clearStencil();
++            w.show();
++            // Another model is drawn, and shown, at once.
++            const unsigned long long other = reused();
++            w.model(0.5f);
++            w.highlight(1);
++            CHECK_EQ(reused(), other);
++            w.expect(0.5f, 1);
++            w.clearStencil();
++            w.show();
++            for (int i = 0; i < 8; ++i) {
++                w.model(0.5f);
++                w.highlight(static_cast<float>(i % 3) / 2);
++                w.clearStencil();
++                w.show();
++            }
++            CHECK(reused() > other);
++            w.model(0.5f);
++            w.highlight(0.25f);
++            w.expect(0.5f, 0.25f);
++            CHECK_GL();
++        }
++    }
++}
++
++TEST(gpu_scene_reuse_changes_between) {
++    @autoreleasepool {
++        Window w(1);
++        CHECK(w.ok);
++        if (!w.ok) return;
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        wmgl_scene_reuse(static_cast<int>(wmgl::SceneMode::Reuse));
++        const auto settle = [&] {
++            const unsigned long long before = reused();
++            for (int i = 0; i < 10; ++i) {
++                w.model(1);
++                w.highlight(1);
++                w.clearStencil();
++                w.show();
++            }
++            CHECK(reused() > before);
++        };
++        // The scene reads a buffer the program wrote after it.
++        settle();
++        w.model(1);
++        w.light(0.5f);
++        w.show();
++        unsigned long long before = reused();
++        w.model(1);
++        w.highlight(1);
++        CHECK_EQ(reused(), before);
++        uint8_t want[4] = {128, 0, 0, 255};
++        CHECK(gpu::near(gpu::readRGBA8(kSize * 3 / 4, kSize / 4, 1, 1).data(), want));
++        w.light(1);
++        w.clearStencil();
++        w.show();
++        // A texture it drew was written between two scenes.
++        settle();
++        w.model(1);
++        w.clearStencil();
++        const std::vector<uint8_t> white(kSize * kSize * 4, 255);
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kSize, kSize, GL_RGBA, GL_UNSIGNED_BYTE, white.data());
++        w.show();
++        before = reused();
++        w.model(1);
++        w.highlight(1);
++        CHECK_EQ(reused(), before);
++        w.expect(1, 1);
++        w.clearStencil();
++        w.show();
++        // Verifying draws every scene.
++        const unsigned long long verified = wmgl_scene_reuse(static_cast<int>(wmgl::SceneMode::Verify));
++        for (int i = 0; i < 10; ++i) {
++            w.model(1);
++            w.highlight(static_cast<float>(i % 2));
++            w.clearStencil();
++            w.show();
++        }
++        CHECK_EQ(reused(), verified);
++        w.model(1);
++        w.highlight(0.5f);
++        w.expect(1, 0.5f);
++        CHECK_GL();
++    }
++}
+diff --git a/tests/host/scene_reuse_tests.cpp b/tests/host/scene_reuse_tests.cpp
+new file mode 100644
+index 0000000..e02e641
+--- /dev/null
++++ b/tests/host/scene_reuse_tests.cpp
+@@ -0,0 +1,188 @@
++// Following the calls of a scene that is drawn again (core/util/scene_reuse.h).
++#include <cstring>
++#include <unordered_set>
++
++#include "core/util/scene_reuse.h"
++#include "test.h"
++
++using namespace wmgl;
++using Event = SceneTracker::Event;
++
++namespace {
++
++const char kClear[] = "glClear", kDraw[] = "glDrawArrays", kMatrix[] = "glMultMatrixf", kUniform[] = "glUniform4fv",
++           kUpload[] = "glNamedBufferSubData", kCopy[] = "glCopyTexSubImage2D";
++
++struct Frames {
++    SceneTracker tracker;
++    SceneStart start;
++    SceneStart::Parts ignore;
++    std::unordered_set<uint64_t> reads;
++    bool readsKnown = false;
++    size_t left = 0, ended = 0;  // events
++
++    uint32_t begin() { return tracker.startFrame(start, ignore, readsKnown ? &reads : nullptr); }
++    void call(const char* command, uint64_t value, uint32_t framebuffer) {
++        FrameCall c;
++        c.command = command;
++        c.framebuffer = framebuffer;
++        c.value(value);
++        const Event event = tracker.call(c, sceneCommand(command).effect, value);
++        left += event == Event::Differs;
++        ended += event == Event::SceneEnd;
++    }
++    // The layers, with the camera `view`; then what is drawn over them, which lights up part `lit`.
++    uint32_t scene(uint64_t view, uint64_t lit = 0) {
++        const uint32_t why = begin();
++        call(kClear, 1, 0);
++        call(kMatrix, view, 5);
++        call(kDraw, 1, 5);
++        call(kMatrix, 100 + lit, 0);
++        for (uint64_t i = 0; i <= lit; ++i) call(kDraw, i, 0);
++        return why;
++    }
++    bool end() { return tracker.endFrame(); }
++    uint32_t light(uint64_t lit) {
++        const uint32_t why = begin();
++        call(kClear, 2, 0);
++        call(kDraw, lit, 0);
++        end();
++        return why;
++    }
++};
++
++}  // namespace
++
++TEST(scene_reuse_highlight_steps) {
++    Frames f;
++    CHECK_EQ(f.scene(1), uint32_t{kSceneNew});
++    CHECK(f.end());
++    CHECK_EQ(f.tracker.sceneCalls(), size_t{3});
++    CHECK_EQ(f.scene(1, 3), uint32_t{kSceneNew});  // what followed the first scene is not known to repeat
++    CHECK(!f.end());
++    CHECK_EQ(f.ended, size_t{1});
++    // Whatever is lit, and frames that only light something, change nothing for the scene.
++    for (uint64_t lit = 0; lit < 5; ++lit) {
++        CHECK_EQ(f.light(lit), 0u);
++        CHECK_EQ(f.scene(1, lit), 0u);
++        CHECK(!f.end());
++    }
++    CHECK_EQ(f.ended, size_t{6});
++    CHECK_EQ(f.left, size_t{5});  // the frames that only light something, at once
++}
++
++TEST(scene_reuse_another_view) {
++    Frames f;
++    for (int i = 0; i < 3; ++i) f.scene(1), f.end();
++    CHECK_EQ(f.scene(2), 0u);  // it may start here: only the calls tell
++    CHECK_EQ(f.left, size_t{1});
++    CHECK(f.end());
++    CHECK_EQ(f.scene(2), uint32_t{kSceneNew});
++    CHECK(!f.end());
++    CHECK_EQ(f.scene(2), 0u);
++    CHECK_EQ(f.ended, size_t{4});
++    // A frame that stops within the scene is another scene when it drew to the layers.
++    f.end();
++    f.begin();
++    f.call(kClear, 1, 0);
++    f.call(kMatrix, 2, 5);
++    CHECK(f.end());
++    CHECK_EQ(f.tracker.sceneCalls(), size_t{2});
++}
++
++TEST(scene_reuse_state_and_objects) {
++    Frames f;
++    for (int i = 0; i < 3; ++i) f.scene(1), f.end();
++    // Another state at the start, unless the scene does not depend on that part.
++    f.start.parts[7] = 1;
++    CHECK_EQ(f.scene(1), uint32_t{kSceneState});
++    CHECK(f.tracker.differentParts()[7]);
++    f.end();
++    CHECK_EQ(f.scene(1), 0u);
++    f.end();
++    f.start.parts[7] = 2;
++    f.ignore.set(7);
++    CHECK_EQ(f.scene(1), 0u);
++    f.end();
++    // Another uniform after the scene; the same one again is a repeated cycle.
++    f.scene(1);
++    f.call(kUniform, 1, 0);
++    f.end();
++    CHECK_EQ(f.scene(1), uint32_t{kSceneBetween});
++    CHECK(f.tracker.changed() == kUniform);
++    f.call(kUniform, 1, 0);
++    f.end();
++    CHECK_EQ(f.scene(1), 0u);
++    f.call(kUniform, 2, 0);
++    f.end();
++    CHECK_EQ(f.scene(1), uint32_t{kSceneBetween});
++    f.end();
++    CHECK_EQ(f.scene(1), uint32_t{kSceneBetween});  // the uniform was not set this time
++    f.end();
++    CHECK_EQ(f.scene(1), 0u);
++    f.end();
++    // Another context, and a still sample drawn shifted: this scene and the next one.
++    ++f.start.switches;
++    CHECK_EQ(f.scene(1), uint32_t{kSceneContext});
++    f.end();
++    f.start.shifted = true;
++    CHECK_EQ(f.scene(1), uint32_t{kSceneShifted});
++    f.end();
++    f.start.shifted = false;
++    CHECK_EQ(f.scene(1), uint32_t{kSceneShifted});
++    f.end();
++    CHECK_EQ(f.scene(1), 0u);
++    f.end();
++    // Contents that depend on the picture.
++    f.scene(1);
++    f.call(kCopy, 1, 0);
++    f.end();
++    CHECK(f.tracker.poison() == kCopy);
++    CHECK_EQ(f.scene(1), uint32_t{kScenePoison});
++    f.end();
++    CHECK_EQ(f.scene(1), uint32_t{kSceneNew});
++    f.end();
++    CHECK_EQ(f.scene(1), 0u);
++}
++
++TEST(scene_reuse_uploads) {
++    Frames f;
++    for (int i = 0; i < 3; ++i) f.scene(1), f.end();
++    f.reads = {4};
++    f.readsKnown = true;
++    // Buffer 3 is only read by what is drawn over the scene, buffer 4 by the scene.
++    f.scene(1);
++    f.call(kUpload, 3, 0);
++    f.end();
++    CHECK_EQ(f.scene(1), 0u);
++    f.call(kUpload, 4, 0);
++    f.end();
++    CHECK_EQ(f.scene(1), uint32_t{kSceneBetween});
++    f.call(kUpload, 3, 0);
++    f.call(kUpload, 4, 0);
++    f.call(kUpload, 3, 0);
++    f.end();
++    CHECK_EQ(f.scene(1), 0u);
++    f.end();
++    f.readsKnown = false;
++    CHECK_EQ(f.light(1), uint32_t{kSceneBetween});  // any buffer could be read
++}
++
++TEST(scene_reuse_commands) {
++    const auto effect = [](const char* command) { return sceneCommand(command).effect; };
++    for (const char* c : {"glMultMatrixf", "glPushMatrix", "glRasterPos2i", "glCopyPixels", "glEnable", "glBindTextureUnit",
++                          "glDrawArrays", "glEnd", "glBindBufferRange", "glClear", "glFlush", "glVertex3fv", "glGetError"})
++        CHECK(effect(c) == SceneEffect::None);
++    for (const char* c : {"glUniform4fv", "glTexSubImage2D", "glTexParameteri", "glVertexPointer", "glEdgeFlagPointer", "glCallList",
++                          "glEnableClientState", "glBindVertexBuffer", "glDeleteTextures", "glFramebufferTexture2D",
++                          "glSomethingNew"})
++        CHECK(effect(c) == SceneEffect::Object);
++    for (const char* c : {"glCopyTexImage2D", "glDispatchCompute", "glBlitFramebufferEXT", "glBeginQueryARB", "glReadPixels",
++                          "glClearTexImage", "glEndTransformFeedback"})
++        CHECK(effect(c) == SceneEffect::Poison);
++    CHECK(effect("glBufferSubDataARB") == SceneEffect::Upload);
++    CHECK(sceneCommand("glDrawElements").elements);
++    CHECK(!sceneCommand("glDrawArrays").elements);
++    CHECK(sceneCommand("glBitmap").pixels);
++    CHECK(sceneCommand("glBegin").draws);
++}
