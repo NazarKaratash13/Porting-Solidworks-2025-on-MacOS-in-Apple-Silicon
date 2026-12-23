@@ -632,7 +632,19 @@ fn panels_under_view(run: &Run, view: &ViewRecord, reference: &RgbImage, scaled:
 /// it: along every row (or column) the band of `r` next to a free strip of the view has the strip's
 /// mean colour. The strip must lie in the view and outside every panel. A shown panel has a fill
 /// and a border of its own at that edge; a view gradient keeps its colour across the edge.
+/// A panel inside another panel (the tab column inside the Task Pane band) has no free view
+/// beside it: it is held against the view beside the smallest panel around it that has some.
+/// None of them has: not judged.
 fn view_runs_on(image: &RgbImage, r: [u32; 4], panels: &[[u32; 4]]) -> bool {
+    let area = |p: &[u32; 4]| u64::from(p[2] - p[0]) * u64::from(p[3] - p[1]);
+    let mut around: Vec<[u32; 4]> = panels.iter().copied().filter(|p| *p != r && p[0] <= r[0] && p[1] <= r[1] && p[2] >= r[2] && p[3] >= r[3]).collect();
+    around.sort_by_key(area);
+    std::iter::once(r).chain(around).find_map(|outer| runs_on_beside(image, r, outer, panels)).unwrap_or(false)
+}
+
+/// `view_runs_on` against the free view beside `outer` (which holds `r`, or is `r`): None when no
+/// side of `outer` has a free strip of view.
+fn runs_on_beside(image: &RgbImage, r: [u32; 4], outer: [u32; 4], panels: &[[u32; 4]]) -> Option<bool> {
     const BAND: u32 = 8;
     const TOLERANCE: f64 = 6.0;
     let (w, h) = image.dimensions();
@@ -651,19 +663,20 @@ fn view_runs_on(image: &RgbImage, r: [u32; 4], panels: &[[u32; 4]]) -> bool {
     };
     let free = |s: [u32; 4]| panels.iter().all(|p| s[2] <= p[0] || s[0] >= p[2] || s[3] <= p[1] || s[1] >= p[3]);
     let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|c| (a[c] - b[c]).abs() <= TOLERANCE);
-    // (strip, band of the panel next to it, rows: true = compare row by row)
+    let (bw, bh) = (BAND.min(r[2] - r[0]), BAND.min(r[3] - r[1]));
+    // (strip beside `outer` over the rows or columns of `r`, band of `r` on that side, row by row)
     let mut sides = Vec::new();
-    if r[2] + BAND <= w {
-        sides.push(([r[2], r[1], r[2] + BAND, r[3]], [r[2] - BAND, r[1], r[2], r[3]], true));
+    if outer[2] + BAND <= w {
+        sides.push(([outer[2], r[1], outer[2] + BAND, r[3]], [r[2] - bw, r[1], r[2], r[3]], true));
     }
-    if r[0] >= BAND {
-        sides.push(([r[0] - BAND, r[1], r[0], r[3]], [r[0], r[1], r[0] + BAND, r[3]], true));
+    if outer[0] >= BAND {
+        sides.push(([outer[0] - BAND, r[1], outer[0], r[3]], [r[0], r[1], r[0] + bw, r[3]], true));
     }
-    if r[3] + BAND <= h {
-        sides.push(([r[0], r[3], r[2], r[3] + BAND], [r[0], r[3] - BAND, r[2], r[3]], false));
+    if outer[3] + BAND <= h {
+        sides.push(([r[0], outer[3], r[2], outer[3] + BAND], [r[0], r[3] - bh, r[2], r[3]], false));
     }
-    if r[1] >= BAND {
-        sides.push(([r[0], r[1] - BAND, r[2], r[1]], [r[0], r[1], r[2], r[1] + BAND], false));
+    if outer[1] >= BAND {
+        sides.push(([r[0], outer[1] - BAND, r[2], outer[1]], [r[0], r[1], r[2], r[1] + bh], false));
     }
     let mut checked = false;
     for (strip, band, rows) in sides.into_iter().filter(|(s, _, _)| free(*s)) {
@@ -674,10 +687,10 @@ fn view_runs_on(image: &RgbImage, r: [u32; 4], panels: &[[u32; 4]]) -> bool {
             (strip[0]..strip[2]).all(|x| close(mean(x, strip[1], x + 1, strip[3]), mean(x, band[1], x + 1, band[3])))
         };
         if !same {
-            return false;
+            return Some(false);
         }
     }
-    checked
+    checked.then_some(true)
 }
 
 fn severity(word: &str) -> Severity {
@@ -1056,6 +1069,76 @@ mod tests {
             }
         }
         assert!(panel_findings(&reference, &bordered, "panel-bordered").is_empty());
+    }
+
+    /// The Task Pane as SOLIDWORKS lays it out at the right of a 1620x964 view: the pane band
+    /// [1498, 121, 1798, 1085] and, inside it at the right edge, its column of tabs
+    /// [1768, 121, 1798, 1085]. The view background is a vertical gradient; the model lies left.
+    fn task_pane_findings(pane: Option<[u8; 3]>, column: Option<([u8; 3], bool)>, tag: &str) -> Vec<Finding> {
+        let (w, h) = (1620u32, 964u32);
+        let mut reference = RgbImage::from_pixel(w, h, Rgb([255, 255, 255]));
+        let mut screen = RgbImage::from_fn(w, h, |_, y| {
+            let t = y as f32 / h as f32;
+            Rgb([(180.0 + 70.0 * t) as u8, (200.0 + 50.0 * t) as u8, (230.0 + 22.0 * t) as u8])
+        });
+        for img in [&mut reference, &mut screen] {
+            for x in 200..1000u32 {
+                for y in [300u32, 600] {
+                    img.put_pixel(x, y, Rgb([0, 0, 0]));
+                }
+            }
+        }
+        // A shown panel: its fill and rows of marks (text in the pane, icons in the tab column).
+        let mut paint = |x0: u32, x1: u32, fill: [u8; 3], step: u32| {
+            for x in x0..x1 {
+                for y in 0..h {
+                    let mark = step > 0 && (y % step.max(1)) < 6 && x > x0 + 4 && x + 4 < x1 && (x + y) % 3 != 0;
+                    screen.put_pixel(x, y, if mark { Rgb([30, 30, 30]) } else { Rgb(fill) });
+                }
+            }
+        };
+        if let Some(fill) = pane {
+            paint(1320, 1590, fill, 18);
+        }
+        if let Some((fill, icons)) = column {
+            paint(1590, 1620, fill, if icons { 40 } else { 0 });
+        }
+        let dir = temp(tag);
+        write_run(&dir, &[]);
+        let view = ViewRecord {
+            seq: 5,
+            scenario: "part-iso".into(),
+            bmp: "C:\\DisplaySweep\\x\\view-03-part-iso.bmp".into(),
+            view: [178, 121, 1798, 1085],
+            frame: [0, 0, 1800, 1120],
+            saved: true,
+            note: String::new(),
+            scale: 1,
+            covered: vec![[1498, 121, 1798, 1085], [1768, 121, 1798, 1085]],
+            covered_on_top: true,
+        };
+        let run = Run { dir: dir.clone(), events: vec![] };
+        let mut out = Vec::new();
+        panels_under_view(&run, &view, &reference, &screen, "view-03-part-iso.bmp", &mut out);
+        fs::remove_dir_all(&dir).unwrap();
+        out
+    }
+
+    #[test]
+    fn the_tab_column_inside_the_task_pane_band_is_judged_too() {
+        let subjects = |out: &[Finding]| out.iter().map(|f| (f.kind.clone(), f.subject.clone(), f.severity)).collect::<Vec<_>>();
+        let low = |what: &str| ("PANEL_UNDER_VIEW".to_string(), format!("part-iso → панель {what}"), Severity::Low);
+        // The pane is shown, its tab column is not: the column has no free view beside it, and is
+        // held against the view left of the pane (review of PR #32: it was missed after 296e785).
+        let column_hidden = task_pane_findings(Some([245, 245, 245]), None, "taskpane-column");
+        assert_eq!(subjects(&column_hidden), [low("30×964")], "{column_hidden:?}");
+        // Neither shows: both are told.
+        let both = task_pane_findings(None, None, "taskpane-both");
+        assert_eq!(subjects(&both), [low("300×964"), low("30×964")], "{both:?}");
+        // Both shown, with icons or blank in its own fill: nothing.
+        assert!(task_pane_findings(Some([245, 245, 245]), Some(([225, 228, 232], true)), "taskpane-shown").is_empty());
+        let blank = task_pane_findings(Some([245, 245, 245]), Some(([225, 228, 232], false)), "taskpane-blank");
+        assert!(blank.is_empty(), "{blank:?}");
     }
 
     #[test]
