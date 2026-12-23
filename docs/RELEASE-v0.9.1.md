@@ -16,10 +16,11 @@ A smoother 3D view, highlighting under the pointer, and the tabs of the right-ha
 - The assembly turned at about 20 frames a second and the part at about 83, in a 3257×1887 window. There is no measurement of v0.9.0 to compare with.
 - After a stop the picture sharpened within 1.5 seconds, 15 times. Another 8 times it stayed as it was, because the first extra frame took too long.
 - Faces lit up with a barely visible delay, and the tabs of the right-hand panel were there. SOLIDWORKS quit normally.
-@@PACKAGE_EN@@
+
+On the finished package: the signature holds and is the same project certificate as in v0.9.0, `update.json` verifies with the key that v0.9.0 trusts, the 3D view files are byte for byte the ones used in that SOLIDWORKS session, the DMG checksum is right, and the launcher's tests pass.
 
 **Not checked.**
-- SOLIDWORKS started from this exact package.
+- SOLIDWORKS started from this exact package, and the update from v0.9.0 through the launcher.
 - The new view together with *Smooth edges*, and on other M chips.
 - Unpinning and pinning the Task Pane.
 
@@ -47,10 +48,11 @@ Close SOLIDWORKS, then choose **Check for Updates** in the launcher, or download
 - Сборка вращалась примерно при 20 кадрах в секунду, деталь примерно при 83, в окне 3257×1887. Замера v0.9.0 для сравнения нет.
 - После остановки картинка становилась чётче за время до 1,5 секунды, 15 раз. Ещё 8 раз она оставалась прежней: первый дополнительный кадр рисовался слишком долго.
 - Грани подсвечивались с едва заметной задержкой, вкладки правой панели были на месте. SOLIDWORKS закрылся обычным образом.
-@@PACKAGE_RU@@
+
+В готовом пакете: подпись цела и сделана тем же сертификатом проекта, что у v0.9.0; `update.json` проходит проверку ключом, которому доверяет v0.9.0; файлы 3D-вида побайтно те же, что в том запуске SOLIDWORKS; контрольная сумма DMG верна; тесты лаунчера проходят.
 
 **Не проверено.**
-- Запуск SOLIDWORKS именно из этого пакета.
+- Запуск SOLIDWORKS именно из этого пакета и обновление с v0.9.0 через лаунчер.
 - Новый вид вместе с включённым «Сглаживанием» и на других чипах M.
 - Открепление и закрепление правой панели.
 
