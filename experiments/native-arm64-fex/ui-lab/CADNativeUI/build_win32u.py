@@ -19,9 +19,9 @@ loaders and bundle metadata copied and only win32u.so rebuilt
   windows only change their order or WM_SETREDRAW shows one again, so CADMetalGL
   (cadmetalgl-reorder-holes.patch) uncovers a panel raised over a model at rest.
   CADNATIVEUI_REORDER_EVENT=0 turns it off.
-- win32u-solidworks-topmost-child.patch (also CADNATIVEUI_SW_COMPAT=1): a child window keeps
+- win32u-solidworks-topmost-child.patch (off; also CADNATIVEUI_TOPMOST_CHILD=1): a child window keeps
   its place when SetWindowPos gets HWND_TOPMOST or HWND_NOTOPMOST and no flags, as on Windows;
-  the compat patch did so for PropertyManager headers only. CADNATIVEUI_TOPMOST_CHILD=0 turns it off.
+  the compat patch did so for PropertyManager headers only. Not tried in SOLIDWORKS yet.
 - win32u-glyph-matrix-sign.patch always applies: GetGlyphOutline turned a
   negative MAT2 entry into +65535 on 64-bit hosts, so rotated glyphs came back
   65535 times too large (SOLIDWORKS drawing dimension values disappeared).

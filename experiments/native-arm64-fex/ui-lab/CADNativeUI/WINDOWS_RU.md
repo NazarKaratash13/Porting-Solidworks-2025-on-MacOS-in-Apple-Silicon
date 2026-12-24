@@ -281,7 +281,8 @@ winex11 (Linux) обрезает картинку дочернего GL-окна
 проверяет тест самого Wine (`dlls/user32/tests/win.c`, `test_SetWindowPos`), где Wine помечен как ошибающийся
 (`todo_wine`). `sw_compat_keep_header` повторял это только для кнопок-заголовков в `dvePage ScrollView`.
 `win32u-solidworks-topmost-child.patch` делает так для любого дочернего окна, из любого потока; порядок окон при этом
-меняется, как и раньше. `CADNATIVEUI_TOPMOST_CHILD=0` отключает. Встречается ли такой вызов в SOLIDWORKS у других
+меняется, как и раньше. Пока выключено, включает `CADNATIVEUI_TOPMOST_CHILD=1`: в
+SOLIDWORKS не проверено. Встречается ли такой вызов в SOLIDWORKS у других
 элементов, неизвестно.
 
 Оба патча проверяет `.github/workflows/engine-windows.yml` на закреплённом движке, собранном под Linux x86-64.

@@ -87,6 +87,6 @@ jobs:
           echo "The same with the events off, which must fail:"
           ! CADNATIVEUI_REORDER_EVENT=0 python3 "$tests/visible-region/run.py" "$RUNNER_TEMP/bridge" --wine "$wine" --events engine
           echo "Topmost children:"
-          "$wine" "$RUNNER_TEMP/topmost_child.exe"
+          CADNATIVEUI_TOPMOST_CHILD=1 "$wine" "$RUNNER_TEMP/topmost_child.exe"
           echo "The same with the patch off, which must fail:"
-          ! CADNATIVEUI_TOPMOST_CHILD=0 "$wine" "$RUNNER_TEMP/topmost_child.exe"
+          ! "$wine" "$RUNNER_TEMP/topmost_child.exe"

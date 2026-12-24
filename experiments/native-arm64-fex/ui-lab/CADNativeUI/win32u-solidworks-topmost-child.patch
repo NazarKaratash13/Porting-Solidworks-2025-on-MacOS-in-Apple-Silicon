@@ -1,18 +1,17 @@
 diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
-index b8dfe9f..425f9cc 100644
+index b8dfe9f..d0a659f 100644
 --- a/dlls/win32u/window.c
 +++ b/dlls/win32u/window.c
-@@ -4307,6 +4307,29 @@ void sw_compat_children_changed( HWND hwnd )
+@@ -4307,6 +4307,28 @@ void sw_compat_children_changed( HWND hwnd )
          NtUserNotifyWinEvent( EVENT_OBJECT_REORDER, parent, OBJID_WINDOW, 0 );
  }
  
-+/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_SW_COMPAT=1.
-+ * SetWindowPos( child, HWND_TOPMOST or HWND_NOTOPMOST, x, y, cx, cy, 0 ) leaves the
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_SW_COMPAT=1 with
++ * CADNATIVEUI_TOPMOST_CHILD=1.  SetWindowPos( child, HWND_TOPMOST or HWND_NOTOPMOST, x, y, cx, cy, 0 ) leaves the
 + * child where it is on Windows (user32/tests/win.c, test_SetWindowPos, todo_wine).
 + * MFC layouts in SOLIDWORKS repeat that call with ever smaller sizes, which made
 + * PropertyManager headers vanish (Wine bug 27403, sw_compat_keep_header) and would do
-+ * the same to any other control.  The order still changes, as before.
-+ * CADNATIVEUI_TOPMOST_CHILD=0 moves the child again. */
++ * the same to any other control.  The order still changes, as before. */
 +static BOOL sw_compat_keep_child_place( const WINDOWPOS *winpos )
 +{
 +    static int enabled = -1;
@@ -23,7 +22,7 @@ index b8dfe9f..425f9cc 100644
 +    {
 +        const char *value = getenv( "CADNATIVEUI_SW_COMPAT" );
 +        enabled = value && !strcmp( value, "1" ) &&
-+                  (!(value = getenv( "CADNATIVEUI_TOPMOST_CHILD" )) || strcmp( value, "0" ));
++                  (value = getenv( "CADNATIVEUI_TOPMOST_CHILD" )) && !strcmp( value, "1" );
 +    }
 +    if (!enabled) return FALSE;
 +    return (get_window_long( winpos->hwnd, GWL_STYLE ) & (WS_CHILD | WS_POPUP)) == WS_CHILD;
@@ -32,7 +31,7 @@ index b8dfe9f..425f9cc 100644
  /* NtUserSetWindowPos implementation */
  BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
  {
-@@ -4329,6 +4352,7 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+@@ -4329,6 +4351,7 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
          {
              HWND parent = NtUserGetAncestor( NtUserGetAncestor( winpos->hwnd, GA_ROOT ), GA_PARENT );
              if (parent == get_hwnd_message_parent()) return TRUE;

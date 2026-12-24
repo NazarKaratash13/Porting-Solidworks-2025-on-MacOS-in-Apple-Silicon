@@ -1,6 +1,6 @@
 /* win32u-solidworks-topmost-child.patch: SetWindowPos( child, HWND_TOPMOST or HWND_NOTOPMOST, ..., 0 ) leaves
  * the child where it is, as on Windows; every other call moves it. Needs the patched engine with
- * CADNATIVEUI_SW_COMPAT=1. Exit code: failed checks. */
+ * CADNATIVEUI_SW_COMPAT=1 and CADNATIVEUI_TOPMOST_CHILD=1. Exit code: failed checks. */
 #include <windows.h>
 #include <stdio.h>
 
