@@ -1,8 +1,8 @@
 #!/bin/sh
 # Try an instant highlight under the pointer in SOLIDWORKS without changing the installed app: SOLIDWORKS draws the
 # whole model again at every step of the highlight. Builds CADMetalGL as released with
-#   ui-lab/patches/cadmetalgl-frame-compare.patch  says which GL calls differ from one frame to the next
-#   ui-lab/patches/cadmetalgl-scene-reuse.patch    keeps a scene drawn twice alike instead of drawing it again
+#   patches/cadmetalgl-frame-compare.patch  says which GL calls differ from one frame to the next
+#   patches/cadmetalgl-scene-reuse.patch    keeps a scene drawn twice alike instead of drawing it again
 # runs the core's tests and starts SOLIDWORKS once from a copy of the app's overlay. Same options as
 # try-line-stipple.sh, which does the work.
 #

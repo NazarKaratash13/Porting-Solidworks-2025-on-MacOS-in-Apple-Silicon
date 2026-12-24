@@ -7,7 +7,7 @@ on:
       - .github/workflows/engine-windows.yml
       - experiments/native-arm64-fex/ui-lab/CADNativeUI/win32u-*.patch
       - experiments/native-arm64-fex/ui-lab/CADNativeUI/wineserver-*.patch
-      - experiments/native-arm64-fex/ui-lab/patches/cadmetalgl-reorder-holes.patch
+      - experiments/native-arm64-fex/patches/cadmetalgl-reorder-holes.patch
       - experiments/native-arm64-fex/ui-lab/tests/visible-region/**
       - experiments/native-arm64-fex/ui-lab/tests/topmost-child/**
   workflow_dispatch:
@@ -50,6 +50,8 @@ jobs:
             echo "$patch"
             git apply --whitespace=nowarn "$patches/$patch"
           done
+          # Not in the released module: SOLIDWORKS has not been tried with it. Only its test runs here.
+          git apply --whitespace=nowarn "$patches/win32u-solidworks-topmost-child.patch"
           # The pinned source is only built for macOS. For this Linux build alone: GCC's linker does not import
           # __wine_user_shared_data, whose address is fixed.
           for file in dlls/kernelbase/memory.c dlls/kernelbase/sync.c dlls/kernel32/sync.c dlls/kernel32/process.c; do
@@ -87,7 +89,7 @@ jobs:
                        patches/cadmetalgl-choose-swap-copy patches/cadmetalgl-moving-holes \
                        patches/cadmetalgl-four-samples patches/cadmetalgl-sharp-reflections \
                        patches/cadmetalgl-window-size patches/cadmetalgl-ancestor-regions \
-                       patches/cadmetalgl-still-frames ui-lab/patches/cadmetalgl-reorder-holes; do
+                       patches/cadmetalgl-still-frames patches/cadmetalgl-reorder-holes; do
             git apply --whitespace=nowarn --exclude=include/winemetalgl/driver.h "$fex/$patch.patch"
           done
       - name: Test on the engine itself

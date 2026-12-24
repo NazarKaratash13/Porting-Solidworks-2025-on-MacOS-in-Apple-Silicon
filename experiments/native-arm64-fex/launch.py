@@ -51,7 +51,7 @@ FLAGS = dict.fromkeys((
            # more samples than any Apple GPU has, and none of their cost while it moves.
            "WINEMETALGL_STILL_SAMPLES": "16",
            # The shadow of the whole model is one 1024x1024 map, and its edges are staircases. This draws
-           # it twice as fine (ui-lab/patches/cadmetalgl-finer-shadows.patch; an older core ignores it).
+           # it twice as fine (patches/cadmetalgl-finer-shadows.patch; an older core ignores it).
            # Up to 4; --gl-env WINEMETALGL_SHADOW_MAP_SCALE=1 leaves it as SOLIDWORKS asked.
            "WINEMETALGL_SHADOW_MAP_SCALE": "2"}
 

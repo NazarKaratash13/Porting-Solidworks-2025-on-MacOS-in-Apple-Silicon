@@ -3,7 +3,7 @@
 
     run.py <patched WineMetalGL source> [--cc cc]
 
-Fails for a source without ui-lab/patches/cadmetalgl-moving-view.patch.
+Fails for a source without patches/cadmetalgl-moving-view.patch.
 """
 import argparse
 from pathlib import Path

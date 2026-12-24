@@ -1,8 +1,8 @@
 #!/bin/sh
 # Try the smoother, quicker 3D view in SOLIDWORKS without changing the installed app: builds CADMetalGL with
-#   ui-lab/patches/cadmetalgl-finer-shadows.patch      the shadow of the model in a map twice as fine or finer
-#   ui-lab/patches/cadmetalgl-still-samples-over.patch no more still samples once a highlight has drawn over them
-#   ui-lab/patches/cadmetalgl-still-frames-count.patch the Wine side: that, and all 16 in large assemblies too
+#   patches/cadmetalgl-finer-shadows.patch      the shadow of the model in a map twice as fine or finer
+#   patches/cadmetalgl-still-samples-over.patch no more still samples once a highlight has drawn over them
+#   patches/cadmetalgl-still-frames-count.patch the Wine side: that, and all 16 in large assemblies too
 # on top of the released patches, among them those of v0.9.1 that made the view smooth:
 #   patches/cadmetalgl-smooth-present.patch   smooth edges, no queue of frames, sRGB, cheaper 4x
 #   patches/cadmetalgl-still-samples.patch    16 samples per pixel once the view stands still (the core)

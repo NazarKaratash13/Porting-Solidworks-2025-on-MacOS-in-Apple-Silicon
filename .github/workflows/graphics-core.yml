@@ -73,7 +73,7 @@ jobs:
                        patches/cadmetalgl-choose-swap-copy patches/cadmetalgl-moving-holes \
                        patches/cadmetalgl-four-samples patches/cadmetalgl-sharp-reflections \
                        patches/cadmetalgl-window-size patches/cadmetalgl-ancestor-regions \
-                       patches/cadmetalgl-still-frames ui-lab/patches/cadmetalgl-still-frames-count; do
+                       patches/cadmetalgl-still-frames patches/cadmetalgl-still-frames-count; do
             git apply --whitespace=nowarn --exclude=include/winemetalgl/driver.h "$patches/$patch.patch"
           done
       - name: Still frames
@@ -106,12 +106,12 @@ jobs:
             git apply --whitespace=nowarn --exclude=include/winemetalgl/driver.h "$patches/patches/$patch.patch"
           done
           cp -r "$RUNNER_TEMP/released" "$RUNNER_TEMP/fixed" && cd "$RUNNER_TEMP/fixed"
-          git apply "$patches/ui-lab/patches/cadmetalgl-reorder-holes.patch"
+          git apply "$patches/patches/cadmetalgl-reorder-holes.patch"
       - name: Holes that stay until the next frame move with a document window
         run: |
           test="$FEX/ui-lab/tests/moving-view/run.py"
           if python3 "$test" "$RUNNER_TEMP/fixed"; then exit 1; fi
-          git -C "$RUNNER_TEMP/fixed" apply "$GITHUB_WORKSPACE/$FEX/ui-lab/patches/cadmetalgl-moving-view.patch"
+          git -C "$RUNNER_TEMP/fixed" apply "$GITHUB_WORKSPACE/$FEX/patches/cadmetalgl-moving-view.patch"
           python3 "$test" "$RUNNER_TEMP/fixed"
       - name: The mask is Wine's visible region, and window events keep it so
         env:
@@ -140,7 +140,7 @@ jobs:
           git checkout -q FETCH_HEAD
           for patch in patches/winemetalgl-4.1.0-cadmetalgl patches/cadmetalgl-window-shape-holes \
                        patches/cadmetalgl-swap-copy patches/cadmetalgl-choose-swap-copy \
-                       patches/cadmetalgl-moving-holes ui-lab/patches/cadmetalgl-moving-view; do
+                       patches/cadmetalgl-moving-holes patches/cadmetalgl-moving-view; do
             git apply --whitespace=nowarn --include=src/wine/unix/unix_window.m --include=src/wine/unix/wmgl_window.h \
               "$GITHUB_WORKSPACE/$FEX/$patch.patch"
           done
