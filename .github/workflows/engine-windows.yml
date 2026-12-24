@@ -110,8 +110,8 @@ jobs:
           echo "Order of windows, the engine's own events:"
           python3 "$tests/visible-region/run.py" "$RUNNER_TEMP/bridge" --wine "$wine" --events engine
           echo "The same with the events off, which must fail:"
-          ! CADNATIVEUI_REORDER_EVENT=0 python3 "$tests/visible-region/run.py" "$RUNNER_TEMP/bridge" --wine "$wine" --events engine
+          if CADNATIVEUI_REORDER_EVENT=0 python3 "$tests/visible-region/run.py" "$RUNNER_TEMP/bridge" --wine "$wine" --events engine; then exit 1; fi
           echo "Topmost children:"
           CADNATIVEUI_TOPMOST_CHILD=1 "$wine" "$RUNNER_TEMP/topmost_child.exe"
           echo "The same with the patch off, which must fail:"
-          ! "$wine" "$RUNNER_TEMP/topmost_child.exe"
+          if "$wine" "$RUNNER_TEMP/topmost_child.exe"; then exit 1; fi
