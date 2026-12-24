@@ -859,10 +859,10 @@ index d1706f6..bb95baf 100644
      // The byte ranges the last changes wrote, by the version each made,
 diff --git a/src/core/scene.h b/src/core/scene.h
 new file mode 100644
-index 0000000..4c86863
+index 0000000..a36f039
 --- /dev/null
 +++ b/src/core/scene.h
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,194 @@
 +// Scenes that are not drawn again. When a program redraws the picture with the calls of the last time (SOLIDWORKS
 +// does for every face, edge and point the pointer lights up, util/scene_reuse.h), the layers of the picture still
 +// hold what those calls would draw. The calls run as ever, for the state they leave, but the passes they record are
@@ -883,6 +883,7 @@ index 0000000..4c86863
 +#include <deque>
 +#include <map>
 +#include <memory>
++#include <set>
 +#include <string>
 +#include <unordered_map>
 +#include <unordered_set>
@@ -894,6 +895,7 @@ index 0000000..4c86863
 +namespace wmgl {
 +
 +class Context;
++class Buffer;
 +
 +enum class SceneMode : int { Off, Reuse, Verify };
 +
@@ -943,6 +945,12 @@ index 0000000..4c86863
 +    void readMeasure();
 +    bool proven() const { return provenChain_ == chain_; }
 +    bool sameWindowCopies() const;
++    // Sums up the buffers the scene reads that the GPU wrote since it was drawn (SOLIDWORKS works out there which parts
++    // the next picture shows): their contents have to be those the scene was drawn with.
++    void sumBuffers();
++    bool sameBuffers(bool wait);
++    bool written(const Buffer& buffer) const;  // by the scene's shaders
++    void noteIndirect(const FrameCall& call);
 +    // `other`: the scene's work that is not followed (RecordedWork::other), before measure() added its own.
 +    void report(uint32_t why, bool reused, const std::vector<std::pair<const char*, const char*>>& other);
 +    void forget();
@@ -1010,6 +1018,22 @@ index 0000000..4c86863
 +    };
 +    std::vector<uint32_t> sums_;
 +    std::deque<Pending> pending_;
++    struct BufferSums {
++        std::vector<uint64_t> names;
++        std::vector<uint32_t> records;  // words of a draw command where their order does not matter, or 0
++        id<MTLBuffer> sums = nil;       // nil: not known
++        uint64_t serial = 0;
++    };
++    std::set<uint64_t> summed_;             // the buffers, by name
++    std::unordered_set<uint64_t> gpuWrites_;  // buffers GL commands had the GPU write in this frame, after the scene
++    // Buffers the scene's calls took draw commands from, and the words from one to the next. Shaders that pick the
++    // parts to draw append them in whatever order they run, so the same commands in another order are the same scene.
++    // 0: used in a way the order may matter to.
++    std::unordered_map<uint64_t, uint32_t> indirect_, sceneIndirect_;
++    std::unordered_set<uint64_t> otherReads_;  // buffers read otherwise too
++    bool sumsStale_ = false;                // something wrote them
++    BufferSums buffersNow_, buffersDrawn_;  // as this scene starts, and as the last scene drawn did
++    uint64_t sceneSerial_ = 0;              // the scene's work comes after it
 +    std::vector<std::string> measured_;  // what each sum is of, for the log
 +
 +    struct Tally {
@@ -1035,10 +1059,10 @@ index 0000000..4c86863
 +extern "C" __attribute__((visibility("default"))) unsigned long long wmgl_scene_reuse(int mode);
 diff --git a/src/core/scene.mm b/src/core/scene.mm
 new file mode 100644
-index 0000000..129fae2
+index 0000000..e0b3816
 --- /dev/null
 +++ b/src/core/scene.mm
-@@ -0,0 +1,975 @@
+@@ -0,0 +1,1128 @@
 +#include "core/scene.h"
 +
 +#include <algorithm>
@@ -1065,6 +1089,7 @@ index 0000000..129fae2
 +constexpr size_t kMostCalls = 60000;
 +constexpr int kPauseFrames = 300;
 +constexpr size_t kMostPending = 8;
++constexpr size_t kMostSummed = size_t{4} << 20;  // bytes of one buffer
 +// They say nothing of what the scene drew.
 +constexpr uint32_t kHarmless = kSceneContents | kSceneCommitted;
 +
@@ -1195,6 +1220,26 @@ index 0000000..129fae2
 +SUM(uint_ms, uint_texture_ms, t.get_num_samples(), t.read(p, s))
 +SUM(int_ms, int_texture_ms, t.get_num_samples(), as_type<uint4>(t.read(p, s)))
 +SUM(depth_ms, depth_texture_ms, t.get_num_samples(), uint4(as_type<uint>(t.read(p, s))))
++
++kernel void wmgl_sum_buffer(device const uint* in [[buffer(0)]], device atomic_uint* out [[buffer(1)]],
++                            constant uint2& sizes [[buffer(2)]], uint part [[thread_position_in_grid]]) {
++    const uint words = sizes.x, record = sizes.y;
++    uint4 total = uint4(0);
++    if (record) {  // wherever it is
++        uint4 h = uint4(0x9e3779b1u, 0x85ebca6bu, 0xc2b2ae35u, 0x27d4eb2fu);
++        for (uint i = part * record; i < min((part + 1) * record, words); ++i) h = mixed(h, uint4(in[i]));
++        h = mixed(h, h.wzyx);
++        total = h ^ (h >> 15);
++        for (uint i = 0; i < 4; ++i) atomic_fetch_add_explicit(out + i, total[i], memory_order_relaxed);
++        return;
++    }
++    for (uint i = part * 64; i < min(part * 64 + 64, words); ++i) {
++        uint4 h = mixed(uint4(i, ~i, i << 16, i * 31) * 0x9e3779b1u + 1u, uint4(in[i]));
++        h = mixed(h, h.wzyx);
++        total += h ^ (h >> 15);
++    }
++    for (uint i = 0; i < 4; ++i) atomic_fetch_add_explicit(out + i, total[i], memory_order_relaxed);
++}
 +)";
 +
 +enum SumKind : int { kSumFloat, kSumUint, kSumInt, kSumDepth, kSumKinds };
@@ -1215,8 +1260,10 @@ index 0000000..129fae2
 +    }
 +}
 +
-+id<MTLComputePipelineState> sumPipeline(SumKind kind, bool multisample) {
-+    static id<MTLComputePipelineState> pipelines[2 * kSumKinds];
++constexpr int kSumBuffer = 2 * kSumKinds;
++
++id<MTLComputePipelineState> sumPipeline(int index) {
++    static id<MTLComputePipelineState> pipelines[kSumBuffer + 1];
 +    static std::once_flag once;
 +    std::call_once(once, [] {
 +        NSError* error = nil;
@@ -1226,13 +1273,19 @@ index 0000000..129fae2
 +        id<MTLLibrary> library = [device newLibraryWithSource:[NSString stringWithUTF8String:kSumSource] options:options error:&error];
 +        if (!library) WMGL_ERR(Pipeline, "scene sum shaders: %s", error.localizedDescription.UTF8String);
 +        static const char* const kNames[] = {"float", "uint", "int", "depth"};
-+        for (int i = 0; library && i < 2 * kSumKinds; ++i) {
-+            NSString* name = [NSString stringWithFormat:@"wmgl_sum_%s%s", kNames[i % kSumKinds], i < kSumKinds ? "" : "_ms"];
++        for (int i = 0; library && i <= kSumBuffer; ++i) {
++            NSString* name = i == kSumBuffer ? @"wmgl_sum_buffer"
++                                             : [NSString stringWithFormat:@"wmgl_sum_%s%s", kNames[i % kSumKinds],
++                                                                          i < kSumKinds ? "" : "_ms"];
 +            pipelines[i] = [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&error];
 +            if (!pipelines[i]) WMGL_ERR(Pipeline, "%s: %s", name.UTF8String, error.localizedDescription.UTF8String);
 +        }
 +    });
-+    return pipelines[kind + (multisample ? kSumKinds : 0)];
++    return pipelines[index];
++}
++
++id<MTLComputePipelineState> sumPipeline(SumKind kind, bool multisample) {
++    return sumPipeline(kind + (multisample ? kSumKinds : 0));
 +}
 +
 +// Writes one depth image into another without its stencil values, which blits cannot leave out.
@@ -1310,6 +1363,10 @@ index 0000000..129fae2
 +    ignore_.reset();
 +    sceneStates_.clear();
 +    sceneUploads_.clear();
++    summed_.clear();
++    gpuWrites_.clear();
++    sumsStale_ = false;
++    buffersNow_ = buffersDrawn_ = BufferSums();
 +}
 +
 +void SceneReuse::startState(SceneStart& start) const {
@@ -1527,11 +1584,112 @@ index 0000000..129fae2
 +    touchedBy_ = std::string(call.command) + " reads buffer " + std::to_string(buffer->name);
 +}
 +
++bool SceneReuse::written(const Buffer& buffer) const {
++    return std::find(shaderWritten_.begin(), shaderWritten_.end(), buffer.mtl) != shaderWritten_.end();
++}
++
++void SceneReuse::noteIndirect(const FrameCall& call) {
++    if (!std::strstr(call.command, "Indirect")) return;
++    const Buffer* buffer = ctx_.state.drawIndirectBuffer.get();
++    if (!buffer) return;
++    uint32_t words = 0;
++    const bool elements = starts(call.command, "glMultiDrawElementsIndirectCount");
++    if (elements || starts(call.command, "glMultiDrawArraysIndirectCount")) {
++        const uint64_t* rest = call.shown + (elements ? 2 : 1);  // offset, offset of the count, most draws, stride
++        const uint64_t stride = rest[3] ? rest[3] : elements ? 20 : 16;
++        // All of the commands, so that none is left out for its place.
++        const bool all = rest[0] % stride == 0 && rest[0] + rest[2] * stride >= static_cast<uint64_t>(buffer->size);
++        if (all && stride % 4 == 0 && stride <= 256) words = static_cast<uint32_t>(stride / 4);
++    }
++    const auto [known, first] = indirect_.emplace(buffer->name, words);
++    if (!first) known->second = 0;  // two draws may take different parts of it
++}
++
++void SceneReuse::sumBuffers() {
++    CommandStream& stream = ctx_.stream();
++    if (!readsKnown_ || !stream.working()) return;
++    stream.completeWork();
++    const std::vector<id<MTLResource>>& byShaders = stream.work().shaderWritten;
++    if (gpuWrites_.empty() && byShaders.empty() && !sumsStale_) return;
++    std::vector<const Buffer*> buffers;
++    ctx_.share().buffers.forEach([&](GLuint name, const Buffer* buffer) {
++        const bool wrote =
++            gpuWrites_.count(name) || std::find(byShaders.begin(), byShaders.end(), buffer->mtl) != byShaders.end();
++        const bool can = buffer->mtl && buffer->size > 0 && buffer->size % 4 == 0 &&
++                         static_cast<size_t>(buffer->size) <= kMostSummed;
++        if (wrote && can && reads_.count(name)) {
++            summed_.insert(name);
++            sumsStale_ = true;
++        }
++        if (!can) summed_.erase(name);
++        if (summed_.count(name)) buffers.push_back(buffer);
++    });
++    gpuWrites_.clear();
++    if (!sumsStale_) return;
++    sumsStale_ = false;
++    buffersNow_ = BufferSums();
++    id<MTLComputePipelineState> pipeline = sumPipeline(kSumBuffer);
++    if (buffers.empty() || !pipeline) return;
++    BufferSums now;
++    now.sums = [Device::get().mtl() newBufferWithLength:buffers.size() * 16 options:MTLResourceStorageModeShared];
++    if (!now.sums) return;
++    std::memset(now.sums.contents, 0, buffers.size() * 16);
++    id<MTLComputeCommandEncoder> encoder = stream.compute();
++    [encoder setComputePipelineState:pipeline];
++    for (size_t i = 0; i < buffers.size(); ++i) {
++        now.names.push_back(buffers[i]->name);
++        const auto indirect = sceneIndirect_.find(buffers[i]->name);
++        const uint32_t words = static_cast<uint32_t>(buffers[i]->size / 4);
++        const uint32_t record = indirect == sceneIndirect_.end() || otherReads_.count(buffers[i]->name) ? 0 : indirect->second;
++        const uint32_t sizes[2] = {words, record}, part = record ? record : 64;
++        now.records.push_back(record);
++        [encoder setBuffer:buffers[i]->mtl offset:0 atIndex:0];
++        [encoder setBuffer:now.sums offset:i * 16 atIndex:1];
++        [encoder setBytes:sizes length:sizeof(sizes) atIndex:2];
++        [encoder dispatchThreads:MTLSizeMake((words + part - 1) / part, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
++    }
++    stream.endEncoder();
++    now.serial = stream.serial();
++    stream.flush();  // the next scene asks for them
++    buffersNow_ = now;
++}
++
++bool SceneReuse::sameBuffers(bool wait) {
++    const auto differ = [&](const std::string& what) {
++        touched_ = true;
++        touchedBy_ = what;
++        return false;
++    };
++    const bool any = std::any_of(summed_.begin(), summed_.end(), [&](uint64_t name) { return reads_.count(name) != 0; });
++    if (!any) return true;
++    if (!buffersNow_.sums || !buffersDrawn_.sums || buffersNow_.names != buffersDrawn_.names ||
++        buffersNow_.records != buffersDrawn_.records)
++        return differ("buffers the GPU wrote, not known before");
++    if (buffersNow_.sums == buffersDrawn_.sums) return true;
++    Queue& queue = ctx_.stream().queue();
++    for (const BufferSums* b : {&buffersNow_, &buffersDrawn_}) {
++        if (wait) queue.wait(b->serial);
++        if (!queue.isComplete(b->serial)) return differ("buffers the GPU has not written yet");
++    }
++    const auto* now = static_cast<const uint32_t*>(buffersNow_.sums.contents);
++    const auto* drawn = static_cast<const uint32_t*>(buffersDrawn_.sums.contents);
++    for (size_t i = 0; i < buffersNow_.names.size(); ++i)
++        if (reads_.count(buffersNow_.names[i]) && std::memcmp(now + 4 * i, drawn + 4 * i, 16))
++            return differ("buffer " + std::to_string(buffersNow_.names[i]) + " has other contents");
++    return true;
++}
++
 +void SceneReuse::startFrame() {
 +    CommandStream& stream = ctx_.stream();
 +    readMeasure();
 +    // What is still to be drawn belongs to what came before.
 +    stream.completeWork();
++    // What the GPU wrote to these is compared by its sum.
++    std::unordered_set<uint64_t> reads = reads_;
++    for (const uint64_t name : summed_) {
++        const Buffer* buffer = ctx_.buffer(static_cast<GLuint>(name));
++        if (buffer && !written(*buffer)) reads.erase(name);
++    }
 +    if (stream.working()) {
 +        // What was drawn since the scene.
 +        const RecordedWork& work = stream.work();
@@ -1559,7 +1717,7 @@ index 0000000..129fae2
 +        if (buffers) {
 +            ctx_.share().buffers.forEach([&](GLuint name, const Buffer* buffer) {
 +                if (wrote(work.shaderWritten, buffer->mtl) &&
-+                    (!readsKnown_ || reads_.count(name) || wrote(shaderWritten_, buffer->mtl)))
++                    (!readsKnown_ || reads.count(name) || wrote(shaderWritten_, buffer->mtl)))
 +                    touch("shaders wrote buffer " + std::to_string(name));
 +                // See noteReads.
 +                if (buffer->workUse == stream.workId() && sceneUploads_.count(name) && wrote(shaderWritten_, buffer->mtl))
@@ -1570,7 +1728,7 @@ index 0000000..129fae2
 +    SceneStart start;
 +    startState(start);
 +    poisoned_ = tracker_.poison();
-+    why_ = tracker_.startFrame(start, ignore_, readsKnown_ ? &reads_ : nullptr);
++    why_ = tracker_.startFrame(start, ignore_, readsKnown_ ? &reads : nullptr);
 +    if (touched_) why_ |= kSceneTouched;
 +    usesPixels_ = usesModelview_ = usesColor_ = usesCurrent_ = false;
 +    windowUncleared_ = windowStencilUsed_ = windowStencilCleared_ = copiesBuffers_ = false;
@@ -1578,11 +1736,13 @@ index 0000000..129fae2
 +    states_.clear();
 +    differs_.reset();
 +    uploads_.clear();
++    indirect_.clear();
 +    windowClearedBuffer_ = -1;
 +    memory_ = nullptr;
 +    stream.startWork();
 +    // Sums still to come may be there when the scene ends.
 +    if (!why_ && (proven() || !pending_.empty()) && g_mode == SceneMode::Reuse) stream.hold();
++    sceneSerial_ = stream.lastCommitted();
 +}
 +
 +void SceneReuse::call(const FrameCall& call) {
@@ -1627,8 +1787,13 @@ index 0000000..129fae2
 +        if (effect == SceneEffect::Upload || effect == SceneEffect::Write) uploads_.insert(buffer);
 +        if (known->second.use != SceneUse::None) compareState(known->second.use, command, call);
 +        noteCall(command, call);
++        if (command.draws) noteIndirect(call);
 +    }
-+    if (!tracker_.following()) noteReads(call, effect);
++    if (!tracker_.following()) {
++        noteReads(call, effect);
++        if (effect == SceneEffect::Write) gpuWrites_.insert(buffer);
++        if (effect == SceneEffect::Upload && summed_.count(buffer)) sumsStale_ = true;
++    }
 +    if (tracker_.frameCalls() > kMostCalls) {
 +        WMGL_INFO(Perf, "scene reuse: more than %zu calls in a frame, off for %d frames", kMostCalls, kPauseFrames);
 +        ctx_.stream().stopWork();
@@ -1639,27 +1804,34 @@ index 0000000..129fae2
 +
 +void SceneReuse::findReads(const RecordedWork& work) {
 +    reads_.clear();
++    otherReads_.clear();
 +    readsKnown_ = !copiesBuffers_;
 +    if (!readsKnown_) return;
 +    const uint64_t id = ctx_.stream().workId();
 +    const auto add = [&](const Buffer* buffer) {
 +        if (buffer) reads_.insert(buffer->name);
 +    };
++    const auto addOther = [&](const Buffer* buffer) {
++        add(buffer);
++        if (buffer) otherReads_.insert(buffer->name);
++    };
 +    ctx_.share().buffers.forEach([&](GLuint, const Buffer* buffer) {
 +        if (buffer->workUse == id ||
 +            std::find(work.shaderWritten.begin(), work.shaderWritten.end(), buffer->mtl) != work.shaderWritten.end())
++            addOther(buffer);
++        else if (buffer->lastUseSerial > sceneSerial_)
 +            add(buffer);
 +    });
 +    // Those a draw could have read otherwise, whether one did or not.
 +    const auto addArray = [&](const VertexArray* array) {
 +        if (!array) return;
-+        add(array->elementBuffer.get());
-+        for (const VertexAttrib& a : array->attribs) add(a.buffer.get());
-+        for (const auto& b : array->bindings) add(b.buffer.get());
++        addOther(array->elementBuffer.get());
++        for (const VertexAttrib& a : array->attribs) addOther(a.buffer.get());
++        for (const auto& b : array->bindings) addOther(b.buffer.get());
 +    };
 +    ctx_.vertexArrays.forEach([&](GLuint, const VertexArray* array) { addArray(array); });
 +    addArray(ctx_.defaultVertexArray.get());
-+    ctx_.share().textures.forEach([&](GLuint, const Texture* texture) { add(texture->buffer.get()); });
++    ctx_.share().textures.forEach([&](GLuint, const Texture* texture) { addOther(texture->buffer.get()); });
 +    const ContextState& s = ctx_.state;
 +    for (const auto* b : {&s.arrayBuffer, &s.copyReadBuffer, &s.pixelUnpackBuffer, &s.textureBuffer, &s.drawIndirectBuffer,
 +                          &s.dispatchIndirectBuffer, &s.parameterBuffer})
@@ -1741,6 +1913,7 @@ index 0000000..129fae2
 +    const std::vector<Image> images = imagesOf(work);
 +    const bool sameTargets = images == images_ && work.shaderWritten == shaderWritten_;
 +    if (!images_.empty() && !sameTargets) why |= kSceneTargets;
++    if (!sameBuffers(!(why & ~kHarmless))) why |= kSceneTouched;
 +    bool reused = false;
 +    if (!why && stream.held() && stream.dropHeld()) {
 +        reused = true;
@@ -1749,9 +1922,11 @@ index 0000000..129fae2
 +    } else {
 +        stream.releaseHeld();
 +        findReads(work);
++        buffersDrawn_ = buffersNow_;
 +        ignore_.reset();
 +        std::swap(sceneStates_, states_);
 +        std::swap(sceneUploads_, uploads_);
++        std::swap(sceneIndirect_, indirect_);
 +        for (int i = 0; i < ContextState::kMaxShaderStorageBufferBindings; ++i)
 +            if (!work.storageBindings[static_cast<size_t>(i)]) ignore_.set(static_cast<size_t>(kPartStorage + i));
 +        for (int i = 0; i < ContextState::kMaxUniformBufferBindings; ++i)
@@ -1935,7 +2110,7 @@ index 0000000..129fae2
 +    if (epoch_ != g_epoch || !tracker_.frameStarted()) return;
 +    ctx_.stream().releaseHeld();
 +    const char* const poison = tracker_.poison();
-+    if (!tracker_.endFrame()) return;
++    if (!tracker_.endFrame()) return sumBuffers();
 +    if (poison) WMGL_TRACE(Perf, "scene reuse: %s after the last scene", poison);
 +    // Another scene: nothing is known of it yet.
 +    images_.clear();
@@ -1948,6 +2123,8 @@ index 0000000..129fae2
 +    while (!states_.empty() && states_.back().call > tracker_.sceneCalls()) states_.pop_back();
 +    std::swap(sceneStates_, states_);
 +    sceneUploads_.clear();
++    gpuWrites_.clear();
++    buffersNow_ = buffersDrawn_ = BufferSums();
 +}
 +
 +namespace {
@@ -2456,15 +2633,16 @@ index 0000000..eed0741
 +}  // namespace wmgl
 diff --git a/tests/gpu/scene_reuse_tests.mm b/tests/gpu/scene_reuse_tests.mm
 new file mode 100644
-index 0000000..994f40c
+index 0000000..5ddaf59
 --- /dev/null
 +++ b/tests/gpu/scene_reuse_tests.mm
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,511 @@
 +// Scenes that are not drawn again (core/scene.h): a layer drawn to a framebuffer object, put on the window with
 +// something lit over it, as SOLIDWORKS draws a model under the pointer.
 +#import <Metal/Metal.h>
 +#import <QuartzCore/CAMetalLayer.h>
 +
++#include <functional>
 +#include <vector>
 +
 +#include "core/scene.h"
@@ -2490,6 +2668,7 @@ index 0000000..994f40c
 +    GLuint flat = 0, textured = 0, uniforms = 0, layerTexture = 0, depth = 0, framebuffer = 0;
 +    GLuint layered = 0, layers = 0;
 +    GLint tint = -1;
++    std::function<void()> more;  // of the model
 +    bool ok = false;
 +
 +    explicit Window(int samples) {
@@ -2582,6 +2761,7 @@ index 0000000..994f40c
 +        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 +        draw(red, 0, 0, 1, 0, 0);
 +        draw(0, 1, 0, 0.5f, -0.5f, -0.5f);
++        if (more) more();
 +        glBindFramebuffer(GL_FRAMEBUFFER, 0);
 +        glUseProgram(textured);
 +        glEnable(GL_DEPTH_TEST);
@@ -2656,35 +2836,59 @@ index 0000000..994f40c
 +    GLboolean (*unmapBuffer)(GLuint) = entry<GLboolean (*)(GLuint)>("glUnmapNamedBuffer");
 +    void (*bufferData)(GLenum, GLsizeiptr, const void*, GLenum) =
 +        entry<void (*)(GLenum, GLsizeiptr, const void*, GLenum)>("glBufferData");
-+    GLuint culling = 0, results = 0, readBack = 0;
++    void (*bufferSubData)(GLuint, GLintptr, GLsizeiptr, const void*) =
++        entry<void (*)(GLuint, GLintptr, GLsizeiptr, const void*)>("glNamedBufferSubData");
++    void (*drawCulled)(GLenum, const void*, GLintptr, GLsizei, GLsizei) =
++        entry<void (*)(GLenum, const void*, GLintptr, GLsizei, GLsizei)>("glMultiDrawArraysIndirectCountARB");
++    GLuint culling = 0, results = 0, count = 0, readBack = 0, options = 0;
++    GLint visible = 1, steps = 0;
 +    bool ok = drawBuffer && matrixMode && loadIdentity && pushMatrix && popMatrix && ortho && rasterPos && copyPixels &&
 +              bitmap && color && lineWidth && pushAttrib && popAttrib && stencilMask && clearBuffer && copyBuffer && mapBuffer &&
-+              unmapBuffer && bufferData;
++              unmapBuffer && bufferData && bufferSubData && drawCulled;
 +
-+    // Counts vertices in a storage buffer without drawing any, and reads the count, as SOLIDWORKS does to cull parts.
-+    void prepareCulling() {
-+        culling = gpu::program("#version 430\nlayout(std430, binding=3) buffer Results { uint seen[4]; };"
-+                               "void main(){ atomicAdd(seen[gl_VertexID & 3], 1u); gl_Position=vec4(0); }",
++    // Works out in a shader what the next scene draws of a part, as SOLIDWORKS does: two draw commands, in another
++    // order each time, and their number.
++    void prepareCulling(Window& w) {
++        culling = gpu::program("#version 430\nlayout(std430, binding=3) buffer Commands { uint command[8]; };"
++                               "layout(std430, binding=5) buffer Count { uint count[4]; };"
++                               "layout(std140, binding=4) uniform Options { ivec4 options; };"
++                               "void main(){ if (gl_VertexID == 0) { int at = (options.y & 1) * 4; int other = 4 - at;"
++                               "command[at] = 4u; command[at + 1] = uint(options.x); command[other] = 3u;"
++                               "command[other + 1] = uint(options.x); count[0] = 2u; } gl_Position=vec4(0); }",
 +                               "#version 430\nout vec4 color; void main(){ color=vec4(1); }");
-+        glGenBuffers(1, &results);
-+        glGenBuffers(1, &readBack);
-+        for (const GLuint buffer : {results, readBack}) {
-+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
-+            bufferData(GL_SHADER_STORAGE_BUFFER, 16, nullptr, GL_DYNAMIC_READ);
++        const GLuint none[8] = {};
++        for (GLuint* buffer : {&results, &count, &readBack, &options}) {
++            glGenBuffers(1, buffer);
++            glBindBuffer(GL_SHADER_STORAGE_BUFFER, *buffer);
++            bufferData(GL_SHADER_STORAGE_BUFFER, buffer == &count || buffer == &options ? 16 : 32, none, GL_DYNAMIC_READ);
 +        }
++        // The part is blue, in the lower right.
++        w.more = [this, &w] {
++            glUseProgram(w.flat);
++            glUniform4f(glGetUniformLocation(w.flat, "place"), 0.5f, 0.5f, 0.5f, -0.5f);
++            glUniform4f(w.tint, 0, 0, 1, 1);
++            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, results);
++            glBindBuffer(GL_PARAMETER_BUFFER_ARB, count);
++            drawCulled(GL_TRIANGLE_STRIP, nullptr, 0, 2, 0);
++        };
 +        CHECK_GL();
 +    }
 +    void cull() {
 +        glUseProgram(culling);
 +        const GLuint zero = 0;
-+        clearBuffer(results, GL_R32UI, 0, 16, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
++        const GLint values[4] = {visible, steps++, 0, 0};
++        bufferSubData(options, 0, 16, values);
++        clearBuffer(results, GL_R32UI, 0, 32, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
++        clearBuffer(count, GL_R32UI, 0, 16, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
 +        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, results);
++        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, count);
++        glBindBufferBase(GL_UNIFORM_BUFFER, 4, options);
 +        glEnable(GL_RASTERIZER_DISCARD);
-+        glDrawArrays(GL_POINTS, 0, 8);
++        glDrawArrays(GL_POINTS, 0, 4);
 +        glDisable(GL_RASTERIZER_DISCARD);
-+        copyBuffer(results, readBack, 0, 0, 16);
-+        const auto* seen = static_cast<const GLuint*>(mapBuffer(readBack, GL_READ_ONLY));
-+        CHECK(seen && seen[0] == 2 && seen[3] == 2);
++        copyBuffer(results, readBack, 0, 0, 32);
++        const auto* commands = static_cast<const GLuint*>(mapBuffer(readBack, GL_READ_ONLY));
++        CHECK(commands && commands[0] + commands[4] == 7 && commands[1] == static_cast<GLuint>(visible));
 +        unmapBuffer(readBack);
 +    }
 +    void pixels() {
@@ -2820,7 +3024,7 @@ index 0000000..994f40c
 +            FrontBuffer front;
 +            CHECK(front.ok);
 +            if (!front.ok) return;
-+            front.prepareCulling();
++            front.prepareCulling(w);
 +            glBindFramebuffer(GL_FRAMEBUFFER, 0);
 +            const unsigned long long before = wmgl_scene_reuse(static_cast<int>(wmgl::SceneMode::Reuse));
 +            // Little waits for the GPU here, so its sums may come some scenes late.
@@ -2859,6 +3063,25 @@ index 0000000..994f40c
 +            expect(2 * eighth + 1, kSize / 2 + 1, 255, 255, 255);
 +            for (const int place : {1, 3, 6}) expect(place * eighth + 1, kSize / 2 + 1, 255, 0, 0);
 +            expect(kSize / 4, kSize / 4, 0, 255, 0);
++            expect(kSize * 3 / 4, kSize / 4, 0, 0, 255);
++            CHECK_GL();
++            // The shader finds that the part is hidden: the scene after that has to be drawn, with the same calls.
++            const auto settle = [&] {
++                const unsigned long long last = reused();
++                for (int i = 0; i < 500 && reused() == last; ++i) front.step(w, i % 8, 1);
++                CHECK(reused() > last);
++            };
++            settle();
++            const unsigned long long shown = reused();
++            front.visible = 0;
++            front.step(w, 2, 1);
++            CHECK_EQ(reused(), shown + 1);  // it was not hidden yet
++            front.step(w, 2, 1);
++            CHECK_EQ(reused(), shown + 1);
++            glReadBuffer(GL_FRONT);
++            expect(kSize * 3 / 4, kSize / 4, 255, 0, 0);
++            settle();
++            glReadBuffer(GL_FRONT);
 +            expect(kSize * 3 / 4, kSize / 4, 255, 0, 0);
 +            CHECK_GL();
 +        }
