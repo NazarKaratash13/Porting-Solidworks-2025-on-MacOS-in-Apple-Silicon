@@ -859,10 +859,10 @@ index d1706f6..bb95baf 100644
      // The byte ranges the last changes wrote, by the version each made,
 diff --git a/src/core/scene.h b/src/core/scene.h
 new file mode 100644
-index 0000000..a36f039
+index 0000000..da22993
 --- /dev/null
 +++ b/src/core/scene.h
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,204 @@
 +// Scenes that are not drawn again. When a program redraws the picture with the calls of the last time (SOLIDWORKS
 +// does for every face, edge and point the pointer lights up, util/scene_reuse.h), the layers of the picture still
 +// hold what those calls would draw. The calls run as ever, for the state they leave, but the passes they record are
@@ -879,6 +879,7 @@ index 0000000..a36f039
 +
 +#include <array>
 +#include <bitset>
++#include <compare>
 +#include <cstdint>
 +#include <deque>
 +#include <map>
@@ -1018,18 +1019,27 @@ index 0000000..a36f039
 +    };
 +    std::vector<uint32_t> sums_;
 +    std::deque<Pending> pending_;
++    // Buffers the scene's calls took draw commands from, and the piece each draw took. Shaders that pick the parts to
++    // draw append them in whatever order they run, so the same commands in another order are the same scene, as long as
++    // each stays in the piece of its draw.
++    struct Piece {
++        uint32_t start = 0, command = 0, words = 0;  // where, the words of a command, and of all
++        auto operator<=>(const Piece&) const = default;
++    };
++    struct Indirect {
++        std::vector<Piece> pieces;
++        bool ordered = false;  // used in a way the order may matter to
++    };
++    static bool covers(std::vector<Piece>& pieces, uint32_t words);  // sorts them; all of the buffer, each word once
++    std::unordered_map<uint64_t, Indirect> indirect_, sceneIndirect_;
 +    struct BufferSums {
 +        std::vector<uint64_t> names;
-+        std::vector<uint32_t> records;  // words of a draw command where their order does not matter, or 0
++        std::vector<std::vector<Piece>> pieces;
 +        id<MTLBuffer> sums = nil;       // nil: not known
 +        uint64_t serial = 0;
 +    };
 +    std::set<uint64_t> summed_;             // the buffers, by name
 +    std::unordered_set<uint64_t> gpuWrites_;  // buffers GL commands had the GPU write in this frame, after the scene
-+    // Buffers the scene's calls took draw commands from, and the words from one to the next. Shaders that pick the
-+    // parts to draw append them in whatever order they run, so the same commands in another order are the same scene.
-+    // 0: used in a way the order may matter to.
-+    std::unordered_map<uint64_t, uint32_t> indirect_, sceneIndirect_;
 +    std::unordered_set<uint64_t> otherReads_;  // buffers read otherwise too
 +    bool sumsStale_ = false;                // something wrote them
 +    BufferSums buffersNow_, buffersDrawn_;  // as this scene starts, and as the last scene drawn did
@@ -1059,10 +1069,10 @@ index 0000000..a36f039
 +extern "C" __attribute__((visibility("default"))) unsigned long long wmgl_scene_reuse(int mode);
 diff --git a/src/core/scene.mm b/src/core/scene.mm
 new file mode 100644
-index 0000000..e0b3816
+index 0000000..3bc590a
 --- /dev/null
 +++ b/src/core/scene.mm
-@@ -0,0 +1,1128 @@
+@@ -0,0 +1,1150 @@
 +#include "core/scene.h"
 +
 +#include <algorithm>
@@ -1222,12 +1232,12 @@ index 0000000..e0b3816
 +SUM(depth_ms, depth_texture_ms, t.get_num_samples(), uint4(as_type<uint>(t.read(p, s))))
 +
 +kernel void wmgl_sum_buffer(device const uint* in [[buffer(0)]], device atomic_uint* out [[buffer(1)]],
-+                            constant uint2& sizes [[buffer(2)]], uint part [[thread_position_in_grid]]) {
-+    const uint words = sizes.x, record = sizes.y;
++                            constant uint3& piece [[buffer(2)]], uint part [[thread_position_in_grid]]) {
++    const uint start = piece.x, command = piece.y, words = start + piece.z;
 +    uint4 total = uint4(0);
-+    if (record) {  // wherever it is
-+        uint4 h = uint4(0x9e3779b1u, 0x85ebca6bu, 0xc2b2ae35u, 0x27d4eb2fu);
-+        for (uint i = part * record; i < min((part + 1) * record, words); ++i) h = mixed(h, uint4(in[i]));
++    if (command) {  // wherever it is in the piece
++        uint4 h = mixed(uint4(0x9e3779b1u, 0x85ebca6bu, 0xc2b2ae35u, 0x27d4eb2fu), uint4(start));
++        for (uint i = start + part * command; i < min(start + (part + 1) * command, words); ++i) h = mixed(h, uint4(in[i]));
 +        h = mixed(h, h.wzyx);
 +        total = h ^ (h >> 15);
 +        for (uint i = 0; i < 4; ++i) atomic_fetch_add_explicit(out + i, total[i], memory_order_relaxed);
@@ -1592,17 +1602,32 @@ index 0000000..e0b3816
 +    if (!std::strstr(call.command, "Indirect")) return;
 +    const Buffer* buffer = ctx_.state.drawIndirectBuffer.get();
 +    if (!buffer) return;
-+    uint32_t words = 0;
++    Indirect& indirect = indirect_[buffer->name];
 +    const bool elements = starts(call.command, "glMultiDrawElementsIndirectCount");
-+    if (elements || starts(call.command, "glMultiDrawArraysIndirectCount")) {
-+        const uint64_t* rest = call.shown + (elements ? 2 : 1);  // offset, offset of the count, most draws, stride
-+        const uint64_t stride = rest[3] ? rest[3] : elements ? 20 : 16;
-+        // All of the commands, so that none is left out for its place.
-+        const bool all = rest[0] % stride == 0 && rest[0] + rest[2] * stride >= static_cast<uint64_t>(buffer->size);
-+        if (all && stride % 4 == 0 && stride <= 256) words = static_cast<uint32_t>(stride / 4);
++    if (!elements && !starts(call.command, "glMultiDrawArraysIndirectCount")) {
++        indirect.ordered = true;
++        return;
 +    }
-+    const auto [known, first] = indirect_.emplace(buffer->name, words);
-+    if (!first) known->second = 0;  // two draws may take different parts of it
++    const uint64_t* rest = call.shown + (elements ? 2 : 1);  // offset, offset of the count, most draws, stride
++    const uint64_t stride = rest[3] ? rest[3] : elements ? 20 : 16, size = static_cast<uint64_t>(buffer->size);
++    if (stride % 4 || stride > 256 || rest[0] % 4 || rest[0] > size || rest[2] > (size - rest[0]) / stride) {
++        indirect.ordered = true;
++        return;
++    }
++    const Piece piece{static_cast<uint32_t>(rest[0] / 4), static_cast<uint32_t>(stride / 4),
++                      static_cast<uint32_t>(rest[2] * stride / 4)};
++    if (piece.words) indirect.pieces.push_back(piece);
++}
++
++bool SceneReuse::covers(std::vector<Piece>& pieces, uint32_t words) {
++    std::sort(pieces.begin(), pieces.end());
++    pieces.erase(std::unique(pieces.begin(), pieces.end()), pieces.end());
++    uint32_t at = 0;
++    for (const Piece& piece : pieces) {
++        if (piece.start != at) return false;
++        at += piece.words;
++    }
++    return at == words;
 +}
 +
 +void SceneReuse::sumBuffers() {
@@ -1638,15 +1663,22 @@ index 0000000..e0b3816
 +    [encoder setComputePipelineState:pipeline];
 +    for (size_t i = 0; i < buffers.size(); ++i) {
 +        now.names.push_back(buffers[i]->name);
-+        const auto indirect = sceneIndirect_.find(buffers[i]->name);
 +        const uint32_t words = static_cast<uint32_t>(buffers[i]->size / 4);
-+        const uint32_t record = indirect == sceneIndirect_.end() || otherReads_.count(buffers[i]->name) ? 0 : indirect->second;
-+        const uint32_t sizes[2] = {words, record}, part = record ? record : 64;
-+        now.records.push_back(record);
++        std::vector<Piece> pieces;
++        const auto indirect = sceneIndirect_.find(buffers[i]->name);
++        if (indirect != sceneIndirect_.end() && !indirect->second.ordered && !otherReads_.count(buffers[i]->name))
++            pieces = indirect->second.pieces;
++        if (!covers(pieces, words)) pieces.assign(1, Piece{0, 0, words});
 +        [encoder setBuffer:buffers[i]->mtl offset:0 atIndex:0];
 +        [encoder setBuffer:now.sums offset:i * 16 atIndex:1];
-+        [encoder setBytes:sizes length:sizeof(sizes) atIndex:2];
-+        [encoder dispatchThreads:MTLSizeMake((words + part - 1) / part, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
++        for (const Piece& piece : pieces) {
++            const uint32_t values[4] = {piece.start, piece.command, piece.words, 0};  // a uint3 has the size of four
++            const uint32_t part = piece.command ? piece.command : 64;
++            [encoder setBytes:values length:sizeof(values) atIndex:2];
++            [encoder dispatchThreads:MTLSizeMake((piece.words + part - 1) / part, 1, 1)
++                threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
++        }
++        now.pieces.push_back(std::move(pieces));
 +    }
 +    stream.endEncoder();
 +    now.serial = stream.serial();
@@ -1663,7 +1695,7 @@ index 0000000..e0b3816
 +    const bool any = std::any_of(summed_.begin(), summed_.end(), [&](uint64_t name) { return reads_.count(name) != 0; });
 +    if (!any) return true;
 +    if (!buffersNow_.sums || !buffersDrawn_.sums || buffersNow_.names != buffersDrawn_.names ||
-+        buffersNow_.records != buffersDrawn_.records)
++        buffersNow_.pieces != buffersDrawn_.pieces)
 +        return differ("buffers the GPU wrote, not known before");
 +    if (buffersNow_.sums == buffersDrawn_.sums) return true;
 +    Queue& queue = ctx_.stream().queue();
@@ -2633,10 +2665,10 @@ index 0000000..eed0741
 +}  // namespace wmgl
 diff --git a/tests/gpu/scene_reuse_tests.mm b/tests/gpu/scene_reuse_tests.mm
 new file mode 100644
-index 0000000..5ddaf59
+index 0000000..c8ae2c1
 --- /dev/null
 +++ b/tests/gpu/scene_reuse_tests.mm
-@@ -0,0 +1,511 @@
+@@ -0,0 +1,514 @@
 +// Scenes that are not drawn again (core/scene.h): a layer drawn to a framebuffer object, put on the window with
 +// something lit over it, as SOLIDWORKS draws a model under the pointer.
 +#import <Metal/Metal.h>
@@ -2846,21 +2878,22 @@ index 0000000..5ddaf59
 +              bitmap && color && lineWidth && pushAttrib && popAttrib && stencilMask && clearBuffer && copyBuffer && mapBuffer &&
 +              unmapBuffer && bufferData && bufferSubData && drawCulled;
 +
-+    // Works out in a shader what the next scene draws of a part, as SOLIDWORKS does: two draw commands, in another
-+    // order each time, and their number.
++    // Works out in a shader what the next scene draws of a part, as SOLIDWORKS does: the commands of two draws,
++    // each with two in its own piece of the buffer, in another order each time, and their numbers.
 +    void prepareCulling(Window& w) {
-+        culling = gpu::program("#version 430\nlayout(std430, binding=3) buffer Commands { uint command[8]; };"
++        culling = gpu::program("#version 430\nlayout(std430, binding=3) buffer Commands { uint command[16]; };"
 +                               "layout(std430, binding=5) buffer Count { uint count[4]; };"
 +                               "layout(std140, binding=4) uniform Options { ivec4 options; };"
-+                               "void main(){ if (gl_VertexID == 0) { int at = (options.y & 1) * 4; int other = 4 - at;"
++                               "void main(){ if (gl_VertexID < 2) { int piece = gl_VertexID * 8;"
++                               "int at = piece + (options.y & 1) * 4, other = piece + 4 - (options.y & 1) * 4;"
 +                               "command[at] = 4u; command[at + 1] = uint(options.x); command[other] = 3u;"
-+                               "command[other + 1] = uint(options.x); count[0] = 2u; } gl_Position=vec4(0); }",
++                               "command[other + 1] = uint(options.x); count[gl_VertexID] = 2u; } gl_Position=vec4(0); }",
 +                               "#version 430\nout vec4 color; void main(){ color=vec4(1); }");
-+        const GLuint none[8] = {};
++        const GLuint none[16] = {};
 +        for (GLuint* buffer : {&results, &count, &readBack, &options}) {
 +            glGenBuffers(1, buffer);
 +            glBindBuffer(GL_SHADER_STORAGE_BUFFER, *buffer);
-+            bufferData(GL_SHADER_STORAGE_BUFFER, buffer == &count || buffer == &options ? 16 : 32, none, GL_DYNAMIC_READ);
++            bufferData(GL_SHADER_STORAGE_BUFFER, buffer == &count || buffer == &options ? 16 : 64, none, GL_DYNAMIC_READ);
 +        }
 +        // The part is blue, in the lower right.
 +        w.more = [this, &w] {
@@ -2870,6 +2903,7 @@ index 0000000..5ddaf59
 +            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, results);
 +            glBindBuffer(GL_PARAMETER_BUFFER_ARB, count);
 +            drawCulled(GL_TRIANGLE_STRIP, nullptr, 0, 2, 0);
++            drawCulled(GL_TRIANGLE_STRIP, reinterpret_cast<const void*>(32), 4, 2, 0);
 +        };
 +        CHECK_GL();
 +    }
@@ -2878,7 +2912,7 @@ index 0000000..5ddaf59
 +        const GLuint zero = 0;
 +        const GLint values[4] = {visible, steps++, 0, 0};
 +        bufferSubData(options, 0, 16, values);
-+        clearBuffer(results, GL_R32UI, 0, 32, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
++        clearBuffer(results, GL_R32UI, 0, 64, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
 +        clearBuffer(count, GL_R32UI, 0, 16, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
 +        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, results);
 +        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, count);
@@ -2886,9 +2920,10 @@ index 0000000..5ddaf59
 +        glEnable(GL_RASTERIZER_DISCARD);
 +        glDrawArrays(GL_POINTS, 0, 4);
 +        glDisable(GL_RASTERIZER_DISCARD);
-+        copyBuffer(results, readBack, 0, 0, 32);
++        copyBuffer(results, readBack, 0, 0, 64);
 +        const auto* commands = static_cast<const GLuint*>(mapBuffer(readBack, GL_READ_ONLY));
-+        CHECK(commands && commands[0] + commands[4] == 7 && commands[1] == static_cast<GLuint>(visible));
++        CHECK(commands && commands[0] + commands[4] == 7 && commands[8] + commands[12] == 7 &&
++              commands[1] == static_cast<GLuint>(visible));
 +        unmapBuffer(readBack);
 +    }
 +    void pixels() {
