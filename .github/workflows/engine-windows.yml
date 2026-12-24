@@ -35,7 +35,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends flex bison gettext ccache xvfb gcc-mingw-w64-x86-64 \
             libx11-dev libxext-dev libxrandr-dev libxrender-dev libxfixes-dev libxi-dev libxcursor-dev \
             libxcomposite-dev libfreetype-dev libgl-dev libegl-dev
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
           key: engine-windows-${{ github.sha }}
@@ -72,6 +72,10 @@ jobs:
                       dlls/{ntdll,kernelbase,kernel32,user32,gdi32,win32u,ucrtbase,msvcrt}/x86_64-windows/*.dll; do
             test -s "$file" || { echo "Not built: $file"; tail -30 server.log; exit 1; }
           done
+      - uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: engine-windows-${{ github.sha }}-${{ github.run_attempt }}
       - name: Patch CADMetalGL
         run: |
           git init -q "$RUNNER_TEMP/bridge" && cd "$RUNNER_TEMP/bridge"
@@ -96,9 +100,12 @@ jobs:
           wine="$RUNNER_TEMP/build/wine" tests="$FEX/ui-lab/tests"
           x86_64-w64-mingw32-gcc -Wall -Werror -o "$RUNNER_TEMP/topmost_child.exe" "$tests/topmost-child/topmost_child.c" -luser32
           Xvfb :9 -screen 0 1280x1024x24 & export DISPLAY=:9
-          # Setting up a whole prefix does not finish with this build, and windows do not need it.
+          # Setting up a whole prefix does not finish with this build. Windows need only its first part.
           export WINEPREFIX="$RUNNER_TEMP/prefix"
-          mkdir "$WINEPREFIX" && echo disable > "$WINEPREFIX/.update-timestamp"
+          timeout 90 "$wine" wineboot -i || true
+          "$RUNNER_TEMP/build/server/wineserver" -k || true
+          ls "$WINEPREFIX" && ls "$WINEPREFIX/drive_c/windows/system32" | wc -l
+          echo disable > "$WINEPREFIX/.update-timestamp"
           timeout 120 "$wine" cmd /c ver
           echo "Order of windows, the engine's own events:"
           python3 "$tests/visible-region/run.py" "$RUNNER_TEMP/bridge" --wine "$wine" --events engine
