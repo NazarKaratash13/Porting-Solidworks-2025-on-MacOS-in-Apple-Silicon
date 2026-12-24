@@ -30,7 +30,7 @@ jobs:
       - name: Build the core and run its tests
         env:
           TRY_CORE_WORK: ${{ runner.temp }}/core
-        run: sh "$FEX/try-smooth-view.sh" --build-only
+        run: sh "$FEX/try-highlight.sh" --build-only
       - name: Compare failed GPU tests with the released patches
         # The runner's GPU is a virtual one, which fails tests that Apple silicon passes. Only what the
         # unreleased patches break counts.
@@ -41,7 +41,7 @@ jobs:
           tail -1 "$tested"
           grep '^FAIL' "$tested" | sort > "$RUNNER_TEMP/new" || exit 0
           grep -E 'CHECK|^FAIL' "$tested" | sort | uniq -c | sort -rn | head -40
-          sh "$FEX/try-line-stipple.sh" --build-only
+          sh "$FEX/try-smooth-view.sh" --build-only
           grep '^FAIL' "$TRY_CORE_WORK/gpu-tests.log" | sort > "$RUNNER_TEMP/old" || true
           echo "Failing with the unreleased patches only:"
           ! comm -23 "$RUNNER_TEMP/new" "$RUNNER_TEMP/old" | grep .
