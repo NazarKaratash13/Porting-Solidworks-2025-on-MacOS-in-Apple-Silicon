@@ -18,25 +18,29 @@ final class NativeEngine: PortEngine {
     nonisolated let kind = "python"
     nonisolated let capabilities = EngineCapabilities(prepares: false)
 
-    nonisolated func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent> {
+    func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent> {
         let (stream, events) = AsyncStream.makeStream(of: LaunchEvent.self)
-        Task { @MainActor in
-            products[request.id] = request.program.product
-            switch request.program.product {
-            case "ansys-student":
+        products[request.id] = request.program.product
+        switch request.program.product {
+        case "ansys-student":
+            Task {
                 let arguments = request.arguments
                 let language = arguments.firstIndex(of: "--ansys-language").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
                 await supervise(events) { await self.backend.launchAnsys(language: language) }
-            case Program.customProduct:
+            }
+        case Program.customProduct:
+            Task {
                 guard let prefix = request.program.prefix, let executable = request.program.executable else {
                     events.yield(.failed(code: "handover_failed", detail: nil))
                     events.finish()
                     return
                 }
                 await supervise(events) { await self.backend.launchOther(prefix: prefix, executable: executable) }
-            default:
-                launchSolidworks(request, events)
             }
+        default:
+            // launch() is already on the main actor. Enter the existing supervisor queue in the
+            // order Finder delivered the files, before recents work or an unrelated actor task.
+            launchSolidworks(request, events)
         }
         events.onTermination = { [weak self] _ in
             Task { @MainActor in

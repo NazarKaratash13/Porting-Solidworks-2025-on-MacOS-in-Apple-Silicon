@@ -133,7 +133,7 @@ def main():
         "com_bridge_sha256": digest(version / "SwBridge.exe"),
         "winemac_patches": ["winemac-native-ui.patch", "winemac-foreground.patch", "winemac-partial-flush.patch",
                             "winemac-native-menu.patch", "winemac-native-menu-close.patch",
-                            "winemac-documents.patch"] + (
+                            "winemac-documents.patch", "winemac-native-menu-target.patch"] + (
                                ["winemac-flush-lock-order.patch"] if flush_trylock else []),
         "win32u_patches": sorted(win32u_manifest.get("patches") or [win32u_manifest["patch"]]),
         "wineserver_patches": sorted(server_manifest["patches"]),
