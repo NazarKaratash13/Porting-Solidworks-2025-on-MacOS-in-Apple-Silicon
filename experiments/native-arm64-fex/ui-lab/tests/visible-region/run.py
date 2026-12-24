@@ -42,7 +42,7 @@ def main():
             between(source, "static SRWLOCK windows_lock", "/* TRUE: the window is new here. */")
             + between(source, "static BOOL is_tracked( HWND hwnd )", "/* Where a DC's window is. */"))
         exe = work / "visible_region.exe"
-        sp.run([args.cc, "-O1", "-Wall", "-Werror", "-I", str(work), "-o", str(exe),
+        sp.run([args.cc, "-O1", "-Wall", "-Werror", "-D_WIN32_WINNT=0x0A00", "-I", str(work), "-o", str(exe),
                 str(Path(__file__).with_name("visible_region.c")), "-lgdi32", "-luser32"], check=True)
 
         def run(case):
