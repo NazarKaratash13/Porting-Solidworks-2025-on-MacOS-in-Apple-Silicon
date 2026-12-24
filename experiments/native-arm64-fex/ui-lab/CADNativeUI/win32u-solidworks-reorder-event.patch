@@ -70,18 +70,3 @@ index 8c9a8b2..b8dfe9f 100644
  
      ret = TRUE;
  done:
-diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
-index 5443ed5..0b9da29 100644
---- a/include/wine/server_protocol.h
-+++ b/include/wine/server_protocol.h
-@@ -1013,7 +1013,10 @@ typedef volatile struct
-     unsigned char        keystate[256];
-     unsigned __int64     monitor_serial;
-     unsigned __int64     keystate_serial;
-+    unsigned __int64     tree_magic;
-+    unsigned __int64     tree_serial;
- } desktop_shm_t;
-+#define DESKTOP_TREE_MAGIC 0x43414454524545ull
- 
- typedef volatile struct
- {
