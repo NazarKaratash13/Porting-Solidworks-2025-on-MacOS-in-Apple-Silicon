@@ -101,6 +101,28 @@ public enum CoreAPI {
         _ = try? Core.call("recents.hide", ["path": path], as: Bool.self)
     }
 
+    // MARK: Recovery after a crash (slow: reads the folders of SOLIDWORKS and copies files)
+
+    /// Copies the auto-recover files of SOLIDWORKS to the launcher's folder.
+    public static func snapshotAutorecover() throws -> AutorecoverSnapshot { try Core.call("autorecover.snapshot") }
+
+    /// The documents that have copies, the newest first.
+    public static func recoveryDocuments() throws -> [RecoveryDocument] { try Core.call("autorecover.documents") }
+
+    /// Saves a copy as a new document in `folder` and returns its path; never overwrites a file.
+    /// `name`: without extension; nil lets the core name it.
+    public static func restoreCopy(_ path: String, document: String, to folder: String, name: String?) throws -> String {
+        var args = ["path": path, "document": document, "folder": folder]
+        if let name { args["name"] = name }
+        return try Core.call("autorecover.restore", args)
+    }
+
+    /// Stops offering these files; the copies stay.
+    public static func dismissRecovery(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        _ = try? Core.call("autorecover.dismiss", ["ids": ids], as: Bool.self)
+    }
+
     // MARK: Activity
 
     public static func activity(product: String, today: String, weeks: Int = 53, firstWeekday: Int) throws -> ActivityGrid {

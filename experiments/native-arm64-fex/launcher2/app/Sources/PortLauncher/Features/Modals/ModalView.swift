@@ -19,6 +19,7 @@ struct ModalView: View {
         case .welcome(let plan): WelcomeDialog(plan: plan)
         case .unavailable(let feature): UnavailableDialog(feature: feature)
         case .removeRecent(let entry): RemoveRecentDialog(entry: entry)
+        case .recovery(let offer): RecoveryDialog(offer: offer)
         }
     }
 }

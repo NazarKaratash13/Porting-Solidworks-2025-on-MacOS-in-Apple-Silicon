@@ -44,6 +44,7 @@ struct MainWindow: View {
         .task(id: model.env.snapshotFolder) {
             if let folder = model.env.snapshotFolder { await SnapshotRunner(model: model, folder: folder).run() }
         }
+        .onChange(of: model.modal?.id) { _, id in if id == nil { model.recovery.dialogClosed() } }
         .animation(Motion.standard, value: model.largePreview)
     }
 

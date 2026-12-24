@@ -501,5 +501,22 @@
  "installer.done.prepare_hint": "你也可以稍後在啟動器設定中進行準備。",
  "installer.failed.title": "安裝未完成",
  "installer.failed.generic": "{product} 精靈因錯誤而停止。詳細資訊請查看記錄。",
- "installer.failed.unsupported": "此引擎無法安裝程式。"
+ "installer.failed.unsupported": "此引擎無法安裝程式。",
+
+ "menu.recover": "復原文件…",
+ "recovery.title": "文件復原",
+ "recovery.offer": "SOLIDWORKS 結束時沒有關閉這些文件。復原會建立新檔案，原始檔案不變。",
+ "recovery.list": "啟動器在 SOLIDWORKS 執行期間儲存的副本。復原會建立新檔案，原始檔案不變。",
+ "recovery.none": "尚無副本。如果在 SOLIDWORKS 選項中啟用了自動復原，工作時會自動產生。",
+ "recovery.restore": "復原",
+ "recovery.restore_all": "全部復原",
+ "recovery.restored": "已復原",
+ "recovery.dismiss": "不再提示",
+ "recovery.file_name": "{name} (復原 {date})",
+ "recovery.choose_folder": "選擇用於存放已復原文件的資料夾。",
+ "recovery.no_original": "找不到原始檔案",
+ "recovery.older": "已儲存的檔案比此副本新",
+ "recovery.unnamed": "未知文件",
+ "recovery.copy_failed": "啟動器無法複製 SOLIDWORKS 的自動復原檔案。請檢查磁碟可用空間。",
+ "error.forbidden_folder": "SOLIDWORKS 在此資料夾中保存自己的副本。請選擇其他資料夾。"
 }

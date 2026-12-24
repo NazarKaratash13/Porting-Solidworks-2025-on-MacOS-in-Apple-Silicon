@@ -63,6 +63,8 @@ pub struct Candidate {
     pub original_modified: Option<f64>,
     /// True when this copy is newer than the original on disk (or the original is gone): worth offering.
     pub newer_than_original: bool,
+    /// The user has said not to offer this file again; [`documents`] still lists it.
+    pub dismissed: bool,
 }
 
 /// `(source, document)` for a file name in a SOLIDWORKS backup folder, None for unrelated files.
@@ -108,6 +110,8 @@ fn doc_kind(name: &str) -> Option<String> {
 }
 
 /// Folders where SOLIDWORKS keeps auto-recover and backup files by default, for every user of the prefix.
+/// "TempSWBackupDirectory" is not a typo: in the port SOLIDWORKS was seen to record
+/// `C:\users\<user>\AppData\TempSWBackupDirectory`, the temporary folder joined without a separator.
 pub fn default_folders(prefix: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(users) = std::fs::read_dir(prefix.join("drive_c/users")) else {
@@ -116,8 +120,14 @@ pub fn default_folders(prefix: &Path) -> Vec<PathBuf> {
     let mut users: Vec<PathBuf> = users.flatten().map(|e| e.path()).collect();
     users.sort();
     for user in users {
-        for temp in ["AppData/Local/Temp", "Local Settings/Temp", "Temp"] {
-            let dir = user.join(temp).join("SWBackupDirectory");
+        for folder in [
+            "AppData/Local/Temp/SWBackupDirectory",
+            "AppData/Local/TempSWBackupDirectory",
+            "AppData/TempSWBackupDirectory",
+            "Local Settings/Temp/SWBackupDirectory",
+            "Temp/SWBackupDirectory",
+        ] {
+            let dir = user.join(folder);
             if dir.is_dir() && !dir.is_symlink() {
                 out.push(dir);
             }
@@ -126,7 +136,7 @@ pub fn default_folders(prefix: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// A value under `Software\SolidWorks\SOLIDWORKS <year>\…` that is about auto-recover, auto-save or backups.
+/// A value under `Software\SolidWorks\SOLIDWORKS <year>\…` or a `SolidWorks Rx` key that is about auto-recover, auto-save or backups.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct RegistryValue {
     pub key: String,
@@ -153,7 +163,9 @@ pub fn registry_settings(data: &[u8], year: u32) -> Vec<RegistryValue> {
     let mut key: Option<String> = None;
     for line in text.lines() {
         if line.starts_with('[') {
-            key = line.starts_with(&head).then(|| {
+            let ours = line.starts_with(&head)
+                || (line.starts_with("[Software\\\\SolidWorks") && line.contains("SolidWorks Rx"));
+            key = ours.then(|| {
                 let end = line.find(']').unwrap_or(line.len());
                 recents::unescape(&line[1..end])
             });
@@ -286,9 +298,21 @@ pub fn program_folders(program: &Program, drives: &BTreeMap<String, PathBuf>) ->
     folders
 }
 
-/// What can be recovered, newest first. `recent` is the recent-documents list (paths), newest first: it gives
-/// each copy its original. Dismissed files are left out; so are backups that are not newer than their original.
+/// [`all_copies`] without the dismissed files.
 pub fn scan(
+    roots: &Roots,
+    programs: &[Program],
+    drives: &BTreeMap<String, PathBuf>,
+    recent: &[String],
+) -> Vec<Candidate> {
+    let mut found = all_copies(roots, programs, drives, recent);
+    found.retain(|c| !c.dismissed);
+    found
+}
+
+/// Every copy of a document, newest first. `recent` is the recent-documents list (paths), newest first: it gives
+/// each copy its original. Backups that are not newer than their original are left out.
+fn all_copies(
     roots: &Roots,
     programs: &[Program],
     drives: &BTreeMap<String, PathBuf>,
@@ -299,9 +323,7 @@ pub fn scan(
     let mut add =
         |path: PathBuf, meta: &std::fs::Metadata, source: &str, document: String, program: &str| {
             let id = id_of(&path, meta);
-            if skip.contains_key(&id) {
-                return;
-            }
+            let dismissed = skip.contains_key(&id);
             let original = (!document.is_empty())
                 .then(|| {
                     recent.iter().find(|r| {
@@ -336,6 +358,7 @@ pub fn scan(
                 original,
                 original_modified,
                 newer_than_original: newer,
+                dismissed,
             });
         };
     for program in programs.iter().filter(|p| p.product == "solidworks") {
@@ -379,6 +402,66 @@ pub fn scan(
             .unwrap()
             .then(a.path.cmp(&b.path))
     });
+    out
+}
+
+/// One document with its copies: a row of the launcher's recovery dialog.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Document {
+    /// "Propeller.SLDPRT"; empty when no file name says which document it is (then `restore` needs a name).
+    pub document: String,
+    pub kind: Option<String>,
+    pub program: String,
+    pub original: Option<String>,
+    /// SOLIDWORKS left an auto-recover file newer than the original and the user has not answered yet. A normal
+    /// close deletes that file, so while SOLIDWORKS is not running this means the document was not closed.
+    pub left_open: bool,
+    /// What `autorecover.dismiss` takes to stop offering the document. Its copies stay in the list.
+    pub offer_ids: Vec<String>,
+    /// Newest first. A file SOLIDWORKS left and the launcher's copy of it are one entry, the launcher's:
+    /// SOLIDWORKS may delete its own at the next start.
+    pub copies: Vec<Candidate>,
+}
+
+/// The copies by document, the document with the newest copy first.
+pub fn documents(
+    roots: &Roots,
+    programs: &[Program],
+    drives: &BTreeMap<String, PathBuf>,
+    recent: &[String],
+) -> Vec<Document> {
+    let mut out: Vec<Document> = Vec::new();
+    for c in all_copies(roots, programs, drives, recent) {
+        let found = out.iter().position(|d| {
+            !c.document.is_empty() && d.program == c.program && same_name(&d.document, &c.document)
+        });
+        let i = found.unwrap_or_else(|| {
+            out.push(Document {
+                document: c.document.clone(),
+                kind: c.kind.clone(),
+                program: c.program.clone(),
+                original: c.original.clone(),
+                left_open: false,
+                offer_ids: Vec::new(),
+                copies: Vec::new(),
+            });
+            out.len() - 1
+        });
+        let doc = &mut out[i];
+        if c.source == "autorecover" && c.newer_than_original && !c.dismissed {
+            doc.left_open = true;
+            doc.offer_ids.push(c.id.clone());
+        }
+        let twin = doc
+            .copies
+            .iter_mut()
+            .find(|o| o.size == c.size && (o.modified - c.modified).abs() < 0.001);
+        match twin {
+            Some(t) if c.source == "vault" => *t = c,
+            Some(_) => {}
+            None => doc.copies.push(c),
+        }
+    }
     out
 }
 
@@ -678,6 +761,19 @@ pub fn snapshot(
             let dir = vault
                 .join(safe_component(&program.id))
                 .join(safe_component(&doc_folder));
+            // Called every minute: do not read a large file again only to find out that it is the same.
+            let taken = stamp(mtime(&meta));
+            let unchanged = std::fs::read_dir(&dir).is_ok_and(|l| {
+                l.flatten().any(|e| {
+                    e.file_name().to_string_lossy().starts_with(&taken)
+                        && e.metadata().is_ok_and(|m| {
+                            m.len() == meta.len() && (mtime(&m) - mtime(&meta)).abs() < 0.001
+                        })
+                })
+            });
+            if unchanged {
+                continue;
+            }
             let hash = match hash_file(&path) {
                 Ok(h) => h,
                 Err(e) => {
@@ -697,7 +793,7 @@ pub fn snapshot(
             if known {
                 continue;
             }
-            let target = dir.join(format!("{}-{hash}.swar", stamp(mtime(&meta))));
+            let target = dir.join(format!("{taken}-{hash}.swar"));
             let copied = std::fs::create_dir_all(&dir)
                 .map_err(|e| CoreError::io("vault", e))
                 .and_then(|_| copy_atomic(&path, &target));
@@ -1146,6 +1242,88 @@ mod tests {
             "{s:?}"
         );
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn documents_group_copies_and_stay_after_an_answer() {
+        let dir = temp("documents");
+        let base = now() as i64 - 7_200;
+        let prefix = dir.join("prefix");
+        // The folder as the port's SOLIDWORKS records it, without a separator after "Temp".
+        let auto = prefix.join("drive_c/users/me/AppData/TempSWBackupDirectory/swxauto");
+        std::fs::create_dir_all(&auto).unwrap();
+        let original = dir.join("Propeller.SLDPRT");
+        std::fs::write(&original, b"old").unwrap();
+        set_mtime(&original, base);
+        let swar = auto.join("AutoRecover of Propeller.SLDPRT.swar");
+        let roots = Roots {
+            data: dir.join("data"),
+            legacy: None,
+            logs: dir.join("logs"),
+            preview: false,
+            home: None,
+        };
+        let programs = vec![program(&prefix)];
+        let drives = BTreeMap::new();
+        let recent = vec![original.to_string_lossy().to_string()];
+        let list = || documents(&roots, &programs, &drives, &recent);
+        let policy = VaultPolicy::default();
+        for (content, at) in [(&b"first"[..], base + 600), (b"second", base + 1_200)] {
+            std::fs::write(&swar, content).unwrap();
+            set_mtime(&swar, at);
+            let s = snapshot(&roots, &programs, &drives, &policy).unwrap();
+            assert_eq!(s.saved.len(), 1, "{s:?}");
+        }
+        let s = snapshot(&roots, &programs, &drives, &policy).unwrap();
+        assert_eq!((s.found, s.saved.len()), (1, 0));
+
+        // SOLIDWORKS's file and the launcher's copy of it are one entry, and the launcher's path is given.
+        let found = list();
+        assert_eq!(found.len(), 1, "{found:?}");
+        let d = &found[0];
+        assert!(d.left_open);
+        assert_eq!(d.offer_ids.len(), 1);
+        assert_eq!(d.original.as_deref(), original.to_str());
+        assert_eq!(d.copies.len(), 2);
+        assert!(d.copies.iter().all(|c| c.source == "vault"));
+        assert!(d.copies[0].modified > d.copies[1].modified);
+
+        // Answered: not offered again, both copies still listed. A later auto-recover file is offered.
+        dismiss(&roots, &d.offer_ids).unwrap();
+        let d = list().remove(0);
+        assert!(!d.left_open && d.offer_ids.is_empty());
+        assert_eq!(d.copies.len(), 2);
+        std::fs::write(&swar, b"third").unwrap();
+        set_mtime(&swar, base + 1_800);
+        assert!(list()[0].left_open);
+
+        // Saved after the auto-recover file: nothing to offer.
+        set_mtime(&original, base + 2_400);
+        assert!(!list()[0].left_open);
+        set_mtime(&original, base);
+
+        // A normal close deletes the file: the launcher's copies alone are not offered.
+        std::fs::remove_file(&swar).unwrap();
+        let d = list().remove(0);
+        assert!(!d.left_open);
+        assert_eq!(d.copies.len(), 2);
+
+        // Files that do not say which document they are stay apart.
+        for n in ["~a.swar", "~b.swar"] {
+            std::fs::write(auto.join(n), n).unwrap();
+            set_mtime(&auto.join(n), base);
+        }
+        let unnamed = list().into_iter().filter(|d| d.document.is_empty()).count();
+        assert_eq!(unnamed, 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn registry_names_the_folder_of_rx() {
+        let reg = b"[Software\\\\SolidWorks\\\\SolidWorks Rx\\\\sm] 1\n\"SWX Backup Folder\"=\"C:\\\\Backups\"\n[Software\\\\Other\\\\SolidWorks Rx] 1\n\"Backup\"=\"C:\\\\x\"\n";
+        let v = registry_settings(reg, 2025);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].value, "C:\\Backups");
     }
 
     #[test]

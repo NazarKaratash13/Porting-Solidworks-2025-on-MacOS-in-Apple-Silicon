@@ -501,5 +501,22 @@
  "installer.done.prepare_hint": "Voit tehdä sen myöhemmin käynnistimen asetuksissa.",
  "installer.failed.title": "Asennus ei valmistunut",
  "installer.failed.generic": "Ohjelman {product} ohjattu asennus pysähtyi virheeseen. Tiedot ovat lokeissa.",
- "installer.failed.unsupported": "Tämä moottori ei osaa asentaa ohjelmia."
+ "installer.failed.unsupported": "Tämä moottori ei osaa asentaa ohjelmia.",
+
+ "menu.recover": "Palauta dokumentteja…",
+ "recovery.title": "Dokumenttien palautus",
+ "recovery.offer": "SOLIDWORKS päättyi sulkematta näitä dokumentteja. Palautus luo uuden tiedoston, eikä alkuperäinen muutu.",
+ "recovery.list": "Kopiot, jotka käynnistin teki SOLIDWORKSin ollessa käynnissä. Palautus luo uuden tiedoston, eikä alkuperäinen muutu.",
+ "recovery.none": "Kopioita ei vielä ole. Niitä syntyy työn aikana, jos automaattinen palautus on käytössä SOLIDWORKSin asetuksissa.",
+ "recovery.restore": "Palauta",
+ "recovery.restore_all": "Palauta kaikki",
+ "recovery.restored": "Palautettu",
+ "recovery.dismiss": "Älä tarjoa uudelleen",
+ "recovery.file_name": "{name} (palautettu {date})",
+ "recovery.choose_folder": "Valitse kansio palautetuille dokumenteille.",
+ "recovery.no_original": "Alkuperäistä ei löydy",
+ "recovery.older": "Tallennettu tiedosto on uudempi kuin tämä kopio",
+ "recovery.unnamed": "Tuntematon dokumentti",
+ "recovery.copy_failed": "Käynnistin ei voinut kopioida SOLIDWORKSin palautustiedostoja. Tarkista vapaa levytila.",
+ "error.forbidden_folder": "SOLIDWORKS säilyttää omia kopioitaan tässä kansiossa. Valitse toinen."
 }

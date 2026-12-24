@@ -501,5 +501,22 @@
  "installer.done.prepare_hint": "Das geht auch später in den Einstellungen des Launchers.",
  "installer.failed.title": "Die Installation wurde nicht abgeschlossen",
  "installer.failed.generic": "Der Assistent von {product} wurde mit einem Fehler beendet. Details stehen in den Protokollen.",
- "installer.failed.unsupported": "Diese Engine kann keine Programme installieren."
+ "installer.failed.unsupported": "Diese Engine kann keine Programme installieren.",
+
+ "menu.recover": "Dokumente wiederherstellen…",
+ "recovery.title": "Dokumente wiederherstellen",
+ "recovery.offer": "SOLIDWORKS wurde beendet, ohne diese Dokumente zu schließen. Beim Wiederherstellen entsteht eine neue Datei, das Original bleibt unverändert.",
+ "recovery.list": "Kopien, die der Launcher erstellt hat, während SOLIDWORKS lief. Beim Wiederherstellen entsteht eine neue Datei, das Original bleibt unverändert.",
+ "recovery.none": "Noch keine Kopien. Sie entstehen während der Arbeit, wenn die automatische Wiederherstellung in den SOLIDWORKS Optionen aktiviert ist.",
+ "recovery.restore": "Wiederherstellen",
+ "recovery.restore_all": "Alle wiederherstellen",
+ "recovery.restored": "Wiederhergestellt",
+ "recovery.dismiss": "Nicht mehr anbieten",
+ "recovery.file_name": "{name} (wiederhergestellt {date})",
+ "recovery.choose_folder": "Wählen Sie einen Ordner für die wiederhergestellten Dokumente.",
+ "recovery.no_original": "Original nicht gefunden",
+ "recovery.older": "Die gespeicherte Datei ist neuer als diese Kopie",
+ "recovery.unnamed": "Unbekanntes Dokument",
+ "recovery.copy_failed": "Der Launcher konnte die Wiederherstellungsdateien von SOLIDWORKS nicht kopieren. Prüfen Sie den freien Speicherplatz.",
+ "error.forbidden_folder": "In diesem Ordner speichert SOLIDWORKS eigene Kopien. Wählen Sie einen anderen."
 }

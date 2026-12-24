@@ -501,5 +501,22 @@
  "installer.done.prepare_hint": "Można to zrobić później w ustawieniach launchera.",
  "installer.failed.title": "Instalacja nie została ukończona",
  "installer.failed.generic": "Kreator {product} zatrzymał się z błędem. Szczegóły są w dziennikach.",
- "installer.failed.unsupported": "Ten silnik nie potrafi instalować programów."
+ "installer.failed.unsupported": "Ten silnik nie potrafi instalować programów.",
+
+ "menu.recover": "Odzyskaj dokumenty…",
+ "recovery.title": "Odzyskiwanie dokumentów",
+ "recovery.offer": "SOLIDWORKS zakończył działanie bez zamknięcia tych dokumentów. Przywracanie tworzy nowy plik, oryginał się nie zmienia.",
+ "recovery.list": "Kopie utworzone przez launcher podczas pracy SOLIDWORKS. Przywracanie tworzy nowy plik, oryginał się nie zmienia.",
+ "recovery.none": "Nie ma jeszcze kopii. Pojawiają się podczas pracy, jeśli w opcjach SOLIDWORKS włączone jest automatyczne odzyskiwanie.",
+ "recovery.restore": "Przywróć",
+ "recovery.restore_all": "Przywróć wszystkie",
+ "recovery.restored": "Przywrócono",
+ "recovery.dismiss": "Nie proponuj więcej",
+ "recovery.file_name": "{name} (odzyskano {date})",
+ "recovery.choose_folder": "Wybierz folder na przywrócone dokumenty.",
+ "recovery.no_original": "Nie znaleziono oryginału",
+ "recovery.older": "Zapisany plik jest nowszy niż ta kopia",
+ "recovery.unnamed": "Nieznany dokument",
+ "recovery.copy_failed": "Launcher nie mógł skopiować plików automatycznego odzyskiwania SOLIDWORKS. Sprawdź wolne miejsce na dysku.",
+ "error.forbidden_folder": "SOLIDWORKS przechowuje w tym folderze własne kopie. Wybierz inny."
 }

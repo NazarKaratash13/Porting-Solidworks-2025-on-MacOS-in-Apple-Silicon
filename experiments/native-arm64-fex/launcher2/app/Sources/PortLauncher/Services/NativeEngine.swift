@@ -15,6 +15,7 @@ final class NativeEngine: PortEngine {
     let backend = PortBackend()
     private var launches: [UUID: AnyCancellable] = [:]
     private var products: [UUID: String] = [:]
+    private var activity: AnyCancellable?
     nonisolated let kind = "python"
     nonisolated let capabilities = EngineCapabilities(prepares: false)
 
@@ -104,6 +105,15 @@ final class NativeEngine: PortEngine {
 
     func bringToFront(_ program: Program) async {
         if program.product == "solidworks" { backend.showSolidworks() }
+    }
+
+    func solidworksActivity() async -> AsyncStream<Bool> {
+        let (stream, values) = AsyncStream.makeStream(of: Bool.self)
+        activity = backend.states
+            .map { $0 == .starting || $0 == .running }
+            .removeDuplicates()
+            .sink { values.yield($0) }
+        return stream
     }
 
     nonisolated func prepare(_ program: Program) -> AsyncStream<PrepareEvent> {

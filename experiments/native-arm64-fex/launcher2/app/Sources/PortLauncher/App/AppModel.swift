@@ -22,6 +22,7 @@ final class AppModel {
     let files: FilesModel
     let launches: LaunchController
     let updates: UpdateController
+    let recovery = RecoveryController()
     let installer = InstallerModel()
 
     var products: [Product] = []
@@ -78,6 +79,7 @@ final class AppModel {
         launches.model = self
         updates.model = self
         installer.model = self
+        recovery.model = self
     }
 
     static var emptySettings: PortSettings {
@@ -101,6 +103,7 @@ final class AppModel {
             await native.backend.restore()
         }
         #endif
+        recovery.start()
         if env.arguments.contains("--launch"), let program = defaultProgram(of: "solidworks") {
             launchWithoutFile(program)
         }

@@ -34,6 +34,8 @@ enum Modal: Identifiable, Sendable {
     case welcome(MigrationPlan)
     case unavailable(feature: String)
     case removeRecent(RecentEntry)
+    /// `offer`: the documents SOLIDWORKS left unsaved; else every copy.
+    case recovery(offer: Bool)
 
     var id: String {
         switch self {
@@ -48,6 +50,7 @@ enum Modal: Identifiable, Sendable {
         case .welcome: "welcome"
         case .unavailable(let f): "unavailable-\(f)"
         case .removeRecent(let e): "remove-\(e.path)"
+        case .recovery: "recovery"
         }
     }
 }

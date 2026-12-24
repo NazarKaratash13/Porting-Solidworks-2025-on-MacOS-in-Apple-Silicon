@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import PortKit
 
-@Suite struct CoreBridgeTests {
+/// Serialized: the core keeps its folders in one global setting.
+@Suite(.serialized) struct CoreBridgeTests {
     @Test func versionAndCatalog() throws {
         #expect(!Core.version.isEmpty)
         let catalog = try CoreAPI.catalog()
@@ -30,5 +31,37 @@ import Testing
         s = try CoreAPI.loadSettings()
         #expect(s.launcher.checkUpdates)
         try? FileManager.default.removeItem(at: dir)
+    }
+
+    /// A crash as the launcher sees it: SOLIDWORKS has left a file, the launcher copies, offers and restores it.
+    @Test func recoveryAfterACrash() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("portkit-\(UUID())")
+        defer { try? fm.removeItem(at: dir) }
+        let legacy = dir.appendingPathComponent("legacy")
+        let prefix = dir.appendingPathComponent("prefix")
+        let left = prefix.appendingPathComponent("drive_c/users/me/AppData/Local/Temp/SWBackupDirectory/swxauto")
+        let documents = dir.appendingPathComponent("documents")
+        for folder in [legacy, left, documents] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try JSONSerialization.data(withJSONObject: ["prefix": prefix.path]).write(to: legacy.appendingPathComponent("config.json"))
+        let file = left.appendingPathComponent("AutoRecover of Propeller.SLDPRT.swar")
+        try Data("geometry".utf8).write(to: file)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: file.path)
+        try CoreAPI.configure(.init(data: dir.appendingPathComponent("data"), legacy: legacy,
+                                    logs: dir.appendingPathComponent("logs"), preview: true, home: nil))
+
+        let copied = try CoreAPI.snapshotAutorecover()
+        #expect(copied.saved.count == 1 && copied.busy == 0 && copied.failed.isEmpty)
+        let document = try #require(try CoreAPI.recoveryDocuments().first)
+        #expect(document.document == "Propeller.SLDPRT" && document.leftOpen && document.copies.count == 1)
+        let copy = try #require(document.copies.first)
+        let path = try CoreAPI.restoreCopy(copy.path, document: document.document, to: documents.path, name: "Винт")
+        #expect(path.hasSuffix("/Винт.SLDPRT"))
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == Data("geometry".utf8))
+        CoreAPI.dismissRecovery(document.offerIDs)
+        #expect(try CoreAPI.recoveryDocuments().map(\.leftOpen) == [false])
+        #expect(throws: CoreFailure.self) {
+            try CoreAPI.restoreCopy(copy.path, document: document.document, to: left.path, name: nil)
+        }
     }
 }

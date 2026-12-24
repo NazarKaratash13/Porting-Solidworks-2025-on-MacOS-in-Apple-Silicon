@@ -129,13 +129,17 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             to(true)
         }
 
-        "autorecover.scan" => {
+        "autorecover.scan" | "autorecover.documents" => {
             let roots = state::roots()?;
             let list = legacy::programs(&roots, &settings::load(&roots)?);
             let drives = session_drives(&roots, &list);
             let recent: Vec<String> =
                 recents::list(&roots, &list.programs, &drives, 4 * recents::LIMIT).into_iter().map(|e| e.path).collect();
-            to(autorecover::scan(&roots, &list.programs, &drives, &recent))
+            if method == "autorecover.documents" {
+                to(autorecover::documents(&roots, &list.programs, &drives, &recent))
+            } else {
+                to(autorecover::scan(&roots, &list.programs, &drives, &recent))
+            }
         }
         "autorecover.restore" => {
             let req: autorecover::RestoreRequest = serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?;
