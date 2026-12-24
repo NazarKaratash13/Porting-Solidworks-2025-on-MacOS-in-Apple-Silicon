@@ -39,7 +39,7 @@ If you already have a compatible Wine prefix with SOLIDWORKS, choose **Use an ex
 - **Graphics.** RealView, shadows and ambient occlusion through CADMetalGL, an OpenGL driver on top of Metal. An assembly of 733 components turned at 26.4 FPS with all three on, in a 1800×943 view on an M4 (measured with v0.6.0). Edges are smoothed, and the picture gets sharper once the view stands still.
 - **Simulation.** Studies mesh, solve and plot results.
 - **Toolbox** with its standard parts in the Design Library.
-- **Design tables** in Excel for Mac, in both directions.
+- **Design tables** in Excel for Mac, in both directions. A new value reaches the model about a second after you enter it; new rows, new columns and cleared cells do when you save the workbook.
 - **Printing.** ⌘P prints a drawing through the macOS print dialog, at the right scale.
 - **Mac behaviour.** The macOS menu bar, Finder's Open and Save panels, ⌘ shortcuts with any keyboard layout, and a macOS window for every open document. Files can be anywhere on the Mac, including external disks.
 
