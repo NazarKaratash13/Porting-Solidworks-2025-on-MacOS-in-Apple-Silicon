@@ -1,0 +1,57 @@
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index b8dfe9f..425f9cc 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -4307,6 +4307,29 @@ void sw_compat_children_changed( HWND hwnd )
+         NtUserNotifyWinEvent( EVENT_OBJECT_REORDER, parent, OBJID_WINDOW, 0 );
+ }
+ 
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_SW_COMPAT=1.
++ * SetWindowPos( child, HWND_TOPMOST or HWND_NOTOPMOST, x, y, cx, cy, 0 ) leaves the
++ * child where it is on Windows (user32/tests/win.c, test_SetWindowPos, todo_wine).
++ * MFC layouts in SOLIDWORKS repeat that call with ever smaller sizes, which made
++ * PropertyManager headers vanish (Wine bug 27403, sw_compat_keep_header) and would do
++ * the same to any other control.  The order still changes, as before.
++ * CADNATIVEUI_TOPMOST_CHILD=0 moves the child again. */
++static BOOL sw_compat_keep_child_place( const WINDOWPOS *winpos )
++{
++    static int enabled = -1;
++
++    if (winpos->flags) return FALSE;
++    if (winpos->hwndInsertAfter != HWND_TOPMOST && winpos->hwndInsertAfter != HWND_NOTOPMOST) return FALSE;
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_SW_COMPAT" );
++        enabled = value && !strcmp( value, "1" ) &&
++                  (!(value = getenv( "CADNATIVEUI_TOPMOST_CHILD" )) || strcmp( value, "0" ));
++    }
++    if (!enabled) return FALSE;
++    return (get_window_long( winpos->hwnd, GWL_STYLE ) & (WS_CHILD | WS_POPUP)) == WS_CHILD;
++}
++
+ /* NtUserSetWindowPos implementation */
+ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+ {
+@@ -4329,6 +4352,7 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+         {
+             HWND parent = NtUserGetAncestor( NtUserGetAncestor( winpos->hwnd, GA_ROOT ), GA_PARENT );
+             if (parent == get_hwnd_message_parent()) return TRUE;
++            if (sw_compat_keep_child_place( winpos )) winpos->flags |= SWP_NOMOVE | SWP_NOSIZE;
+         }
+         else if (winpos->hwndInsertAfter != HWND_TOP && winpos->hwndInsertAfter != HWND_BOTTOM)
+         {
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 5443ed5..0b9da29 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1013,7 +1013,10 @@ typedef volatile struct
+     unsigned char        keystate[256];
+     unsigned __int64     monitor_serial;
+     unsigned __int64     keystate_serial;
++    unsigned __int64     tree_magic;
++    unsigned __int64     tree_serial;
+ } desktop_shm_t;
++#define DESKTOP_TREE_MAGIC 0x43414454524545ull
+ 
+ typedef volatile struct
+ {

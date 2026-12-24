@@ -28,10 +28,10 @@ index 37d8238..2b8f691 100644
  extern void update_window_state( HWND hwnd );
  extern HWND window_from_point( HWND hwnd, POINT pt, INT *hittest, BOOL send_nchittest );
 diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
-index 8c9a8b2..ac378aa 100644
+index 8c9a8b2..b8dfe9f 100644
 --- a/dlls/win32u/window.c
 +++ b/dlls/win32u/window.c
-@@ -4284,6 +4284,27 @@ done:
+@@ -4284,6 +4284,29 @@ done:
      return after;
  }
  
@@ -40,7 +40,8 @@ index 8c9a8b2..ac378aa 100644
 + * changes the order of siblings, and WM_SETREDRAW, which clears and sets
 + * WS_VISIBLE.  CADMetalGL follows the windows above the model view by events, so a
 + * panel raised over a model at rest stayed under the model until its next frame.
-+ * Windows sends EVENT_OBJECT_REORDER for the parent of children it reorders. */
++ * Windows sends EVENT_OBJECT_REORDER for the parent of children it reorders.
++ * CADNATIVEUI_REORDER_EVENT=0 sends nothing, as before. */
 +void sw_compat_children_changed( HWND hwnd )
 +{
 +    static int enabled = -1;
@@ -49,7 +50,8 @@ index 8c9a8b2..ac378aa 100644
 +    if (enabled < 0)
 +    {
 +        const char *value = getenv( "CADNATIVEUI_SW_COMPAT" );
-+        enabled = value && !strcmp( value, "1" );
++        enabled = value && !strcmp( value, "1" ) &&
++                  (!(value = getenv( "CADNATIVEUI_REORDER_EVENT" )) || strcmp( value, "0" ));
 +    }
 +    if (!enabled || !(get_window_long( hwnd, GWL_STYLE ) & WS_CHILD)) return;
 +    if ((parent = NtUserGetAncestor( hwnd, GA_PARENT )))
@@ -59,7 +61,7 @@ index 8c9a8b2..ac378aa 100644
  /* NtUserSetWindowPos implementation */
  BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
  {
-@@ -4422,6 +4443,8 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+@@ -4422,6 +4445,8 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
  
      if ((winpos->flags & (SWP_NOSIZE|SWP_NOMOVE|SWP_FRAMECHANGED)) != (SWP_NOSIZE|SWP_NOMOVE))
          NtUserNotifyWinEvent( EVENT_OBJECT_LOCATIONCHANGE, winpos->hwnd, OBJID_WINDOW, 0 );
@@ -68,3 +70,18 @@ index 8c9a8b2..ac378aa 100644
  
      ret = TRUE;
  done:
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 5443ed5..0b9da29 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -1013,7 +1013,10 @@ typedef volatile struct
+     unsigned char        keystate[256];
+     unsigned __int64     monitor_serial;
+     unsigned __int64     keystate_serial;
++    unsigned __int64     tree_magic;
++    unsigned __int64     tree_serial;
+ } desktop_shm_t;
++#define DESKTOP_TREE_MAGIC 0x43414454524545ull
+ 
+ typedef volatile struct
+ {

@@ -268,8 +268,23 @@ winex11 (Linux) обрезает картинку дочернего GL-окна
 `win32u-solidworks-reorder-event.patch` шлёт в этих двух случаях `EVENT_OBJECT_REORDER` родителю (Windows шлёт его при
 смене порядка), `ui-lab/patches/cadmetalgl-reorder-holes.patch` по нему пересчитывает маску. Он же снимает предел
 в 16 GL-окон у обработчика событий. Нужны оба: с одним из них поведение прежнее, кроме лимитов.
+`CADNATIVEUI_REORDER_EVENT=0` отключает новые события.
+
+`WM_SETREDRAW(FALSE)` без `TRUE` события не шлёт. Пока перерисовка выключена, окно не считается видимым ни в маске, ни в
+`SYSRGN`, и кадр, нарисованный в это время, закроет панель до `TRUE`.
 
 **Не проверено:** сборка на Mac и живой SOLIDWORKS. Какие из замеченных в нём дефектов вызваны этим, неизвестно.
+
+### 4.3.3 Дочерние окна и HWND_TOPMOST (24 декабря)
+
+`SetWindowPos(child, HWND_TOPMOST, x, y, cx, cy, 0)` на Windows не двигает дочернее окно и не меняет его размер: это
+проверяет тест самого Wine (`dlls/user32/tests/win.c`, `test_SetWindowPos`), где Wine помечен как ошибающийся
+(`todo_wine`). `sw_compat_keep_header` повторял это только для кнопок-заголовков в `dvePage ScrollView`.
+`win32u-solidworks-topmost-child.patch` делает так для любого дочернего окна, из любого потока; порядок окон при этом
+меняется, как и раньше. `CADNATIVEUI_TOPMOST_CHILD=0` отключает. Встречается ли такой вызов в SOLIDWORKS у других
+элементов, неизвестно.
+
+Оба патча проверяет `.github/workflows/engine-windows.yml` на закреплённом движке, собранном под Linux x86-64.
 
 ### 4.4 Невидимые флажки PropertyManager (задание 03, 19 декабря)
 

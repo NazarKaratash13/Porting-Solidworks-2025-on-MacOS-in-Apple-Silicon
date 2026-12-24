@@ -113,8 +113,8 @@ jobs:
           test="$FEX/ui-lab/tests/visible-region/run.py"
           xvfb-run -a wine cmd /c ver
           echo "Released:"
-          ! xvfb-run -a python3 "$test" "$RUNNER_TEMP/released" --no-reorder-events
+          ! xvfb-run -a python3 "$test" "$RUNNER_TEMP/released" --events old
           echo "The mask's patch without the engine's:"
-          ! xvfb-run -a python3 "$test" "$RUNNER_TEMP/fixed" --no-reorder-events
+          ! xvfb-run -a python3 "$test" "$RUNNER_TEMP/fixed" --events old
           echo "Both patches:"
           xvfb-run -a python3 "$test" "$RUNNER_TEMP/fixed"

@@ -1,0 +1,92 @@
+name: engine window patches
+# The pinned Wine of the port, built for x86-64 Linux with the win32u patches of ui-lab/CADNativeUI, and tests of what
+# they change for windows. No Mac driver, no FEX and no SOLIDWORKS here.
+on:
+  push:
+    paths:
+      - .github/workflows/engine-windows.yml
+      - experiments/native-arm64-fex/ui-lab/CADNativeUI/win32u-*.patch
+      - experiments/native-arm64-fex/ui-lab/CADNativeUI/wineserver-*.patch
+      - experiments/native-arm64-fex/ui-lab/patches/cadmetalgl-reorder-holes.patch
+      - experiments/native-arm64-fex/ui-lab/tests/visible-region/**
+      - experiments/native-arm64-fex/ui-lab/tests/topmost-child/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FEX: experiments/native-arm64-fex
+  ENGINE: 4baf68bd767aff04f3671cb8a80adca41c9a3eaf
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends flex bison gettext ccache xvfb gcc-mingw-w64-x86-64 \
+            libx11-dev libxext-dev libxrandr-dev libxrender-dev libxfixes-dev libxi-dev libxcursor-dev \
+            libxcomposite-dev libfreetype-dev libgl-dev libegl-dev
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: engine-windows-${{ github.sha }}
+          restore-keys: engine-windows-
+      - name: Patch the engine as build_win32u.py and build_wineserver.py do
+        run: |
+          git init -q "$RUNNER_TEMP/wine" && cd "$RUNNER_TEMP/wine"
+          git fetch -q --depth 1 https://github.com/MetalSharp/MetalSharp-Wine "$ENGINE"
+          git checkout -q FETCH_HEAD
+          patches="$GITHUB_WORKSPACE/$FEX/ui-lab/CADNativeUI"
+          for patch in $(cd "$patches" && python3 -c 'import build_win32u as b; print(*(p.name for p in (*b.PATCHES, b.PROTOCOL_PATCH)))'); do
+            echo "$patch"
+            git apply --whitespace=nowarn "$patches/$patch"
+          done
+      - name: Build
+        run: |
+          mkdir "$RUNNER_TEMP/build" && cd "$RUNNER_TEMP/build"
+          export CC="ccache gcc" x86_64_CC="ccache x86_64-w64-mingw32-gcc" CFLAGS="-O1 -w" CROSSCFLAGS="-O1 -w"
+          ../wine/configure -q --enable-archs=x86_64 --disable-tests --without-gstreamer --without-vulkan \
+            > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+          make -s -j"$(nproc)" > make.log 2>&1 || { grep -n 'rror' make.log | tail -30; tail -30 make.log; exit 1; }
+      - name: Patch CADMetalGL
+        run: |
+          git init -q "$RUNNER_TEMP/bridge" && cd "$RUNNER_TEMP/bridge"
+          git fetch -q --depth 1 https://github.com/MetalSharp/WineMetalGL 72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
+          git checkout -q FETCH_HEAD
+          fex="$GITHUB_WORKSPACE/$FEX"
+          for patch in patches/winemetalgl-4.1.0-cadmetalgl patches/cadmetalgl-gl4-realview-core \
+                       patches/cadmetalgl-window-shape-holes patches/cadmetalgl-swap-copy \
+                       patches/cadmetalgl-choose-swap-copy patches/cadmetalgl-moving-holes \
+                       patches/cadmetalgl-four-samples patches/cadmetalgl-sharp-reflections \
+                       patches/cadmetalgl-window-size patches/cadmetalgl-ancestor-regions \
+                       patches/cadmetalgl-still-frames ui-lab/patches/cadmetalgl-reorder-holes; do
+            git apply --whitespace=nowarn --exclude=include/winemetalgl/driver.h "$fex/$patch.patch"
+          done
+      - name: Test on the engine itself
+        env:
+          WINEDEBUG: -all
+          WINEDLLOVERRIDES: mscoree,mshtml=
+          CADNATIVEUI_SW_COMPAT: "1"
+        run: |
+          wine="$RUNNER_TEMP/build/wine" tests="$FEX/ui-lab/tests"
+          x86_64-w64-mingw32-gcc -Wall -Werror -o "$RUNNER_TEMP/topmost_child.exe" "$tests/topmost-child/topmost_child.c" -luser32
+          Xvfb :9 -screen 0 1280x1024x24 & export DISPLAY=:9
+          "$wine" wineboot -i
+          "$wine" cmd /c ver
+          echo "Order of windows, the engine's own events:"
+          python3 "$tests/visible-region/run.py" "$RUNNER_TEMP/bridge" --wine "$wine" --events engine
+          echo "The same with the events off, which must fail:"
+          ! CADNATIVEUI_REORDER_EVENT=0 python3 "$tests/visible-region/run.py" "$RUNNER_TEMP/bridge" --wine "$wine" --events engine
+          echo "Topmost children:"
+          "$wine" "$RUNNER_TEMP/topmost_child.exe"
+          echo "The same with the patch off, which must fail:"
+          ! CADNATIVEUI_TOPMOST_CHILD=0 "$wine" "$RUNNER_TEMP/topmost_child.exe"

@@ -1,15 +1,17 @@
 /* CADMetalGL's mask of the model view against the part of it that Wine itself calls visible (SYSRGN),
  * on random window trees. run.py writes types.inc and holes.inc from the patched winemetalgl.c.
  *
- *     visible_region <first seed> <seeds> <views> <round regions 0|1> <reorder events 0|1>
+ *     visible_region <first seed> <seeds> <views> <round regions 0|1> <events 0|1|2>
  *
  * Two things are checked for every view after every change of a window:
  *   mask   what CADMetalGL works out now is what SYSRGN says;
  *   stale  what CADMetalGL was last told by window events is what it would work out now, so a view
  *          that draws no frame (a model at rest) shows the right thing.
  * Wine 9 sends no EVENT_OBJECT_LOCATIONCHANGE, the port's engine (11.22) does after a move, a new size
- * and SetWindowRgn, but not after a change of order alone. The test sends what the engine would, and
- * with <reorder events> also what win32u-solidworks-reorder-event.patch adds. */
+ * and SetWindowRgn, but not after a change of order alone. <events>:
+ *   0  the test sends what the engine does;
+ *   1  and also what win32u-solidworks-reorder-event.patch adds;
+ *   2  the test sends nothing: Wine is the patched engine itself. */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,7 +103,8 @@ static void shape( HWND hwnd, BOOL round )
     SetWindowRgn( hwnd, region, pick( 2 ) );
 }
 /* EVENT_OBJECT_LOCATIONCHANGE as the engine sends it. */
-static void moved( HWND hwnd ) { NotifyWinEvent( EVENT_OBJECT_LOCATIONCHANGE, hwnd, OBJID_WINDOW, CHILDID_SELF ); }
+static int events;
+static void moved( HWND hwnd ) { if (events < 2) NotifyWinEvent( EVENT_OBJECT_LOCATIONCHANGE, hwnd, OBJID_WINDOW, CHILDID_SELF ); }
 
 static const char *const names[] = { "show/hide", "move", "raise", "lower", "region", "no region", "destroy", "redraw on" };
 
@@ -109,11 +112,11 @@ int main( int argc, char **argv )
 {
     WNDCLASSA wc = { .lpfnWndProc = DefWindowProcA, .lpszClassName = "visible_region" };
     int first, seeds, wanted, checks = 0, masks = 0, stale = 0, large = 0, by[8] = { 0 };
-    BOOL round, reorder;
+    BOOL round;
 
     if (argc != 6) return 2;
     first = atoi( argv[1] ); seeds = atoi( argv[2] ); wanted = atoi( argv[3] );
-    round = atoi( argv[4] ); reorder = atoi( argv[5] );
+    round = atoi( argv[4] ); events = atoi( argv[5] );
     if (wanted < 1 || wanted > MAX_VIEWS) return 2;
     SetEnvironmentVariableA( "SWV3_WMGL_ZORDER_CLIP", "1" );
     module = wc.hInstance = GetModuleHandleA( 0 );
@@ -161,7 +164,7 @@ int main( int argc, char **argv )
                 before = GetWindow( hwnd, GW_HWNDPREV );
                 SetWindowPos( hwnd, change == 2 ? HWND_TOP : HWND_BOTTOM, 0, 0, 0, 0,
                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
-                if (reorder && GetWindow( hwnd, GW_HWNDPREV ) != before)
+                if (events == 1 && GetWindow( hwnd, GW_HWNDPREV ) != before)
                     NotifyWinEvent( EVENT_OBJECT_REORDER, GetParent( hwnd ), OBJID_WINDOW, CHILDID_SELF );
                 break;
             case 4: shape( hwnd, round ); moved( hwnd ); break;
@@ -172,7 +175,7 @@ int main( int argc, char **argv )
                 SendMessageA( hwnd, WM_SETREDRAW, FALSE, 0 );
                 for (int i = 0; i < view_count; i++) hwnd_placement( views[i], NULL, &told[i] );
                 SendMessageA( hwnd, WM_SETREDRAW, TRUE, 0 );
-                if (reorder) NotifyWinEvent( EVENT_OBJECT_REORDER, GetParent( hwnd ), OBJID_WINDOW, CHILDID_SELF );
+                if (events == 1) NotifyWinEvent( EVENT_OBJECT_REORDER, GetParent( hwnd ), OBJID_WINDOW, CHILDID_SELF );
                 break;
             }
             for (int i = 0; i < view_count; i++)
