@@ -60,7 +60,8 @@ if [ -z "${TRY_REUSE_CORE:-}" ] || [ ! -f "$work/core/libwinemetalgl.dylib" ]; t
     git -C "$work/source" clean -qfdx
     for patch in winemetalgl-4.1.0-cadmetalgl cadmetalgl-gl4-realview-core cadmetalgl-transient-memory \
                  cadmetalgl-inline-geometry-shader cadmetalgl-gpu-texture-clear cadmetalgl-gpu-draw-count \
-                 cadmetalgl-line-stipple ${TRY_CORE_PATCHES:-}; do
+                 cadmetalgl-line-stipple cadmetalgl-smooth-present cadmetalgl-still-samples \
+                 cadmetalgl-geometry-scratch ${TRY_CORE_PATCHES:-}; do
         # The core patches of the release inputs, in order (ui-lab/patches holds unreleased experiments).
         file="$guide/patches/$patch.patch"
         [ -f "$file" ] || file="$guide/ui-lab/patches/$patch.patch"
@@ -86,7 +87,7 @@ if [ -n "${TRY_BRIDGE_PATCHES:-}" ]; then
     rm -rf "$work/bridge" "$work/overlay"
     cp -R "$work/source" "$work/bridge"
     for patch in window-shape-holes swap-copy choose-swap-copy moving-holes four-samples sharp-reflections window-size \
-                 $TRY_BRIDGE_PATCHES; do
+                 ancestor-regions still-frames $TRY_BRIDGE_PATCHES; do
         file="$guide/patches/cadmetalgl-$patch.patch"
         [ -f "$file" ] || file="$guide/ui-lab/patches/cadmetalgl-$patch.patch"
         # The core patches have the change to driver.h already.
@@ -143,9 +144,10 @@ config["prefix"] = sys.argv[4] or config["prefix"]
 target.write_text(json.dumps(config, indent=2))
 EOF
 
+# -B: the app's own Python would write __pycache__ into the app, which breaks its code signature.
 python=""
 for candidate in "$engine/../python/bin/python3.11" /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
-    if [ -x "$candidate" ] && "$candidate" -I -c 'import sys,platform; sys.exit(not (sys.version_info >= (3, 11) and platform.machine() == "arm64"))'; then
+    if [ -x "$candidate" ] && "$candidate" -I -B -c 'import sys,platform; sys.exit(not (sys.version_info >= (3, 11) and platform.machine() == "arm64"))'; then
         python=$candidate
         break
     fi
@@ -153,7 +155,7 @@ done
 [ -n "$python" ] || { echo "No arm64 Python 3.11 or later." >&2; exit 1; }
 [ "$#" -gt 0 ] || set -- --graphics balanced
 if [ "$prepare" = 1 ]; then
-    "$python" -I - "$work" "$engine" "$python" "$session" "$@" > "$work/start.command" <<'EOF'
+    "$python" -I -B - "$work" "$engine" "$python" "$session" "$@" > "$work/start.command" <<'EOF'
 import shlex, sys
 work, engine, python, session, *options = sys.argv[1:]
 print(f"""#!/bin/sh

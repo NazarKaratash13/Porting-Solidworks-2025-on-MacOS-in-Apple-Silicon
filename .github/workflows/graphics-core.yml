@@ -60,7 +60,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends wine64 wine xvfb gcc-mingw-w64-x86-64
-      - name: Patch CADMetalGL as the release does
+      - name: Patch CADMetalGL as the release does, and with the unreleased change to still frames
         run: |
           git init -q "$RUNNER_TEMP/source" && cd "$RUNNER_TEMP/source"
           git fetch -q --depth 1 https://github.com/MetalSharp/WineMetalGL 72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
@@ -70,7 +70,8 @@ jobs:
                        patches/cadmetalgl-window-shape-holes patches/cadmetalgl-swap-copy \
                        patches/cadmetalgl-choose-swap-copy patches/cadmetalgl-moving-holes \
                        patches/cadmetalgl-four-samples patches/cadmetalgl-sharp-reflections \
-                       patches/cadmetalgl-window-size patches/cadmetalgl-still-frames; do
+                       patches/cadmetalgl-window-size patches/cadmetalgl-ancestor-regions \
+                       patches/cadmetalgl-still-frames ui-lab/patches/cadmetalgl-still-frames-count; do
             git apply --whitespace=nowarn --exclude=include/winemetalgl/driver.h "$patches/$patch.patch"
           done
       - name: Still frames
