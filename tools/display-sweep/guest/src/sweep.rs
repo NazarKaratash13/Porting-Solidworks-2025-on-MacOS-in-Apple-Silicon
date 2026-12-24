@@ -207,6 +207,10 @@ type Value = (u32, Vec<u8>);
 
 const SETTINGS_ROOT: &str = "Software\\SolidWorks";
 
+/// In the careful mode: how long a SOLIDWORKS that stopped answering is given to come back by
+/// itself before the walk ends (on the Mac it did within a minute or two, 24.12).
+const SLOW_SECONDS: u64 = 180;
+
 /// Values under HKCU\Software\SolidWorks, keyed by "subkey\\name" relative to that root.
 /// Whether SOLIDWORKS answers a simple COM call within `limit` (from a thread of its own, so a
 /// blocked call does not block the walk).
@@ -640,12 +644,46 @@ impl Sweep {
                 }
             }
         }
-        let lost = self.process.as_ref().is_some_and(|p| p.exited());
         // No answer: is SOLIDWORKS itself stuck, or only this call? Ask it something on a fresh thread.
-        let responsive = !lost && answer.is_none() && {
+        let answers = |limit: u64| {
             let hung = frame.is_some_and(|f| unsafe { IsHungAppWindow(win::hwnd(f)) }.as_bool());
-            !hung && probe(Duration::from_secs(10))
+            !hung && probe(Duration::from_secs(limit))
         };
+        let exited = || self.process.as_ref().is_some_and(|p| p.exited());
+        let mut responsive = !exited() && answer.is_none() && answers(10);
+        // Careful mode: nothing is restarted, so a silence that ends by itself must not end the
+        // walk. Wait for it; the host hears from us meanwhile and does not take us for stalled.
+        if self.options.careful && answer.is_none() && !responsive && !exited() {
+            let began = Instant::now();
+            let mut beat = None::<Instant>;
+            while began.elapsed() < Duration::from_secs(SLOW_SECONDS) && !exited() && !crate::control::stopping() {
+                if beat.is_none_or(|b| b.elapsed() >= Duration::from_secs(30)) {
+                    emit(&Event::Alive { starting: false });
+                    beat = Some(Instant::now());
+                }
+                std::thread::sleep(Duration::from_secs(5));
+                answer = worker.try_recv().ok();
+                responsive = answer.is_none() && answers(5);
+                if answer.is_some() || responsive {
+                    let waited = began.elapsed().as_secs();
+                    problem("COMMAND_SLOW_RETURN", "medium", self.place.clone(), format!("SOLIDWORKS не отвечал дольше обычного и ответил сам ещё через {waited} с; обход продолжен"));
+                    // What it opened in the meantime, or a modal loop it sits in.
+                    let late = win::new_groups(&known, &win::visible(self.pid));
+                    if !late.is_empty() {
+                        for (top, roots) in &late {
+                            let mut record = win::describe(*top, roots, view);
+                            self.private(&mut record);
+                            windows.push(record);
+                        }
+                        stuck |= !self.dismiss(&late, frame);
+                    } else if let Some(f) = frame.filter(|_| responsive) {
+                        modal = win::cancel_modal(f);
+                    }
+                    break;
+                }
+            }
+        }
+        let lost = exited();
         let status = if lost {
             "LOST"
         } else if answer.is_none() && responsive {
@@ -1062,7 +1100,8 @@ impl Sweep {
             if !interactive {
                 self.no_return_in_a_row += 1;
             }
-            if self.no_return_in_a_row < self.patience() {
+            // SOLIDWORKS answers, so this is no hang: the careful mode too goes on until three in a row.
+            if self.no_return_in_a_row < 3 {
                 problem(
                     "COMMAND_NO_RETURN",
                     "medium",
