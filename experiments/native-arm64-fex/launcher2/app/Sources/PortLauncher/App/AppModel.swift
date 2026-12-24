@@ -89,14 +89,16 @@ final class AppModel {
 
     // MARK: Start
 
+    @ObservationIgnored private var bootstrapStarted = false
+    @ObservationIgnored private var finderInbox = FinderOpenInbox()
+
     func bootstrap() async {
+        guard !bootstrapStarted else { return }
+        bootstrapStarted = true
         products = (try? CoreAPI.catalog().products) ?? []
         applyAppearance()
         await migrateIfNeeded()
         reloadPrograms()
-        await reloadRecents()
-        isReady = true
-        updates.start()
         #if PORT_BACKEND
         if let native = engine as? NativeEngine {
             native.backend.setLanguage(t.language)
@@ -104,7 +106,14 @@ final class AppModel {
             reloadPrograms()  // an interrupted move may have been finished
         }
         #endif
+        // An Apple event can precede the first SwiftUI task. Do not interpret it before we know
+        // the catalog/default program and have restored any live supervisor. The potentially
+        // expensive registry/recent-file scan is *not* on the critical path to dispatch.
+        for batch in finderInbox.becomeReady() { dispatchOpen(batch) }
+        isReady = true
         await mover.refresh()
+        await reloadRecents()
+        updates.start()
         if env.arguments.contains("--launch"), let program = defaultProgram(of: "solidworks") {
             launchWithoutFile(program)
         }
@@ -130,9 +139,20 @@ final class AppModel {
         if let list = try? CoreAPI.programs() { programList = list }
     }
 
+    @ObservationIgnored private var recentScanRunning = false
+    @ObservationIgnored private var recentScanDirty = false
+
     func reloadRecents() async {
-        let entries = await Task.detached(priority: .userInitiated) { (try? CoreAPI.recents()) ?? [] }.value
-        files.set(entries)
+        // Scans can overlap across awaits when Finder sends several Apple events. Collapse them
+        // to one in flight + a fresh snapshot; never replace the view with an older result.
+        if recentScanRunning { recentScanDirty = true; return }
+        recentScanRunning = true
+        defer { recentScanRunning = false }
+        repeat {
+            recentScanDirty = false
+            let entries = await Task.detached(priority: .userInitiated) { (try? CoreAPI.recents()) ?? [] }.value
+            if !recentScanDirty { files.set(entries) }
+        } while recentScanDirty
     }
 
     // MARK: PortSettings
@@ -260,22 +280,35 @@ final class AppModel {
 
     /// Documents from the open panel, Finder or a drop: launch them, remember them.
     func open(urls: [URL]) {
-        let documents = urls.filter { url in products.contains { $0.kind(ofExtension: url.pathExtension) != nil } }
-        if documents.isEmpty, let kit = urls.first {
-            // A folder or an ISO is an installation kit.
-            openInstaller(kit: kit)
+        guard let batch = finderInbox.receive(urls) else { return }
+        dispatchOpen(batch)
+    }
+
+    private func dispatchOpen(_ urls: [URL]) {
+        let plan = FinderOpenPlan(urls, product: { ext in
+            products.first { $0.kind(ofExtension: ext) != nil }?.id
+        })
+        if plan.documents.isEmpty {
+            if let kit = plan.kit { openInstaller(kit: kit) }
+            else if !urls.isEmpty { show(notice: t("files.no_program")) }
             return
         }
-        guard let first = documents.first else { return }
-        CoreAPI.recordRecent(documents.map(\.path))
-        Task {
-            await reloadRecents()
-            files.select(first.resolvingSymlinksInPath().path)
-            if let entry = files.selection, let program = program(for: entry) {
-                largePreview = false
-                launches.start(program: program, document: entry.url)
+
+        // Finder and a filtered/paginated recent-files view are independent. In particular
+        // files.selection falls back to the first visible row if its id is not visible.
+        largePreview = false
+        for doc in plan.documents {
+            guard let program = defaultProgram(of: doc.product) else {
+                show(notice: t("files.no_program"))
+                continue
             }
+            FinderTrace.dispatch()
+            launches.start(program: program, document: doc.url)
         }
+        let paths = plan.documents.map { $0.url.path }
+        CoreAPI.recordRecent(paths)
+        files.select(plan.documents[0].url.path)
+        if isReady { Task { await reloadRecents() } } // startup already has a refresh pending
     }
 
     func openSelected(with program: Program? = nil) {

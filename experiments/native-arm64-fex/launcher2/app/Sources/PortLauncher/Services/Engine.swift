@@ -83,7 +83,7 @@ protocol PortEngine: Sendable {
     var kind: String { get }
     var capabilities: EngineCapabilities { get }
 
-    func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent>
+    @MainActor func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent>
     func stop(_ request: UUID) async
     func bringToFront(_ program: Program) async
     func prepare(_ program: Program) -> AsyncStream<PrepareEvent>

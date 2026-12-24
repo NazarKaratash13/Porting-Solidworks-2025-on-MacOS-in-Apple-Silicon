@@ -1,4 +1,5 @@
 import AppKit
+import os.signpost
 import PortKit
 import SwiftUI
 
@@ -58,6 +59,15 @@ struct PortLauncherApp: App {
 
 }
 
+/// Points of interest for Instruments; no filenames, prefix paths, command arguments or model contents.
+enum FinderTrace {
+    static let log = OSLog(subsystem: "org.swv3.port-launcher", category: .pointsOfInterest)
+    static func received(_ count: Int) {
+        os_signpost(.event, log: log, name: "Finder URLs received", "count %ld", count)
+    }
+    static func dispatch() { os_signpost(.event, log: log, name: "Document dispatch") }
+}
+
 /// Files opened from Finder or dropped on the Dock icon.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -65,17 +75,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didSet {
             drawingService.model = model
             guard let model, !queued.isEmpty else { return }
-            model.open(urls: queued)
-            queued = []
+            let batches = queued
+            queued.removeAll()
+            for batch in batches { model.open(urls: batch) }
         }
     }
-    private var queued: [URL] = []
+    private var queued: [[URL]] = []
     private let drawingService = DrawingService()
 
     func applicationDidFinishLaunching(_ notification: Notification) { drawingService.register() }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        if let model { model.open(urls: urls) } else { queued += urls }
+        FinderTrace.received(urls.count)
+        if let model { model.open(urls: urls) } else { queued.append(urls) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
