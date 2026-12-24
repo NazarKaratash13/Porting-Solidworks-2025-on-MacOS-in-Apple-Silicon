@@ -303,7 +303,7 @@ final class AppModel {
         }
         let paths = plan.documents.map { $0.url.path }
         CoreAPI.recordRecent(paths)
-        files.select(plan.documents[0].url.resolvingSymlinksInPath().path)
+        files.select(plan.documents[0].url.path)
         if isReady { Task { await reloadRecents() } } // startup already has a refresh pending
     }
 

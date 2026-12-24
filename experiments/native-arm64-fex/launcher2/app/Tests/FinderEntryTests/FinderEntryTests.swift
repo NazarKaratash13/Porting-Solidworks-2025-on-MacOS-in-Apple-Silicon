@@ -54,6 +54,10 @@ import Testing
         delegate.application(app, open: [iso])
         #expect(model.installerRun == 1)
         #expect(model.installerKit == iso)
+        let setup = root.appendingPathComponent("setup.exe")
+        delegate.application(app, open: [setup])
+        #expect(model.installerRun == 2)
+        #expect(model.installerKit == setup)
         await model.bootstrap() // reattaching a view must not replay old events
         #expect(model.launches.sessions.count == 4)
         for session in model.launches.sessions { model.launches.stop(session) }

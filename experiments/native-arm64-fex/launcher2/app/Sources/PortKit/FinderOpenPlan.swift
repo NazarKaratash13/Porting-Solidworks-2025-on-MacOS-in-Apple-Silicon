@@ -35,14 +35,18 @@ public struct FinderOpenPlan {
     public init(_ urls: [URL], product: (String) -> String?) {
         var seen = Set<URL>()
         for url in urls where url.isFileURL {
+            let ext = url.pathExtension.lowercased()
             if url.hasDirectoryPath {
                 if kit == nil { kit = url }
-            } else if let id = product(url.pathExtension.lowercased()) {
-                if seen.insert(url.standardizedFileURL).inserted {
-                    documents.append(Document(url: url, product: id))
+            } else if let id = product(ext) {
+                // The recent-files list keeps real paths; a launch under another path would not show in its row.
+                let file = url.resolvingSymlinksInPath()
+                if seen.insert(file).inserted {
+                    documents.append(Document(url: file, product: id))
                 }
             } else if kit == nil {
-                if url.pathExtension.lowercased() == "iso" ||
+                // The wizard also takes the kit by its top-level setup.exe.
+                if ext == "iso" || url.lastPathComponent.lowercased() == "setup.exe" ||
                     (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                     kit = url
                 }

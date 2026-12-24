@@ -29,4 +29,22 @@ import Testing
         #expect(FinderOpenPlan([web], product: product).kit == nil)
         #expect(FinderOpenPlan([part], product: { _ in nil }).kit == nil)
     }
+
+    @Test func kitBySetupProgramOnly() {
+        let setup = URL(fileURLWithPath: "/tmp/kit/Setup.EXE")
+        #expect(FinderOpenPlan([setup], product: { _ in nil }).kit == setup)
+        #expect(FinderOpenPlan([URL(fileURLWithPath: "/tmp/kit/other.exe")], product: { _ in nil }).kit == nil)
+    }
+
+    @Test func linkAndItsTargetAreOneDocument() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("finder-plan-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let part = folder.appendingPathComponent("A.SLDPRT")
+        let link = folder.appendingPathComponent("link.SLDPRT")
+        try Data().write(to: part)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: part)
+        let plan = FinderOpenPlan([link, part], product: { _ in "solidworks" })
+        #expect(plan.documents.map(\.url) == [part.resolvingSymlinksInPath()])
+    }
 }
