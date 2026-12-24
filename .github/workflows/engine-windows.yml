@@ -50,13 +50,28 @@ jobs:
             echo "$patch"
             git apply --whitespace=nowarn "$patches/$patch"
           done
+          # The pinned source is only built for macOS. For this Linux build alone: GCC's linker does not import
+          # __wine_user_shared_data, whose address is fixed.
+          for file in dlls/kernelbase/memory.c dlls/kernelbase/sync.c dlls/kernel32/sync.c dlls/kernel32/process.c; do
+            sed -i -e '/^extern struct _KUSER_SHARED_DATA \* DECLSPEC_IMPORT __wine_user_shared_data;$/d' \
+              -e 's/_KUSER_SHARED_DATA \*)__wine_user_shared_data)/_KUSER_SHARED_DATA *)0x7ffe0000)/' "$file"
+          done
       - name: Build
         run: |
           mkdir "$RUNNER_TEMP/build" && cd "$RUNNER_TEMP/build"
           export CC="ccache gcc" x86_64_CC="ccache x86_64-w64-mingw32-gcc" CFLAGS="-O1 -w" CROSSCFLAGS="-O1 -w"
           ../wine/configure -q --enable-archs=x86_64 --disable-tests --without-gstreamer --without-vulkan \
             > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
-          make -s -j"$(nproc)" > make.log 2>&1 || { grep -n 'rror' make.log | tail -30; tail -30 make.log; exit 1; }
+          # Some modules these tests do without (Steam's) do not build here, nor does the server link: its msync
+          # is for macOS. WINEMSYNC=0 below keeps it off.
+          make -s -k -j"$(nproc)" > make.log 2>&1 || true
+          rm -f server/wineserver
+          make -s LDFLAGS=-Wl,--unresolved-symbols=ignore-all server/wineserver > server.log 2>&1 || true
+          grep 'undefined reference\|: error:\|\*\*\*' make.log | cut -c1-200 | sort | uniq -c | sort -rn | head -40
+          for file in wine server/wineserver dlls/ntdll/ntdll.so dlls/win32u/win32u.so dlls/winex11.drv/winex11.so \
+                      dlls/{ntdll,kernelbase,kernel32,user32,gdi32,win32u,ucrtbase,msvcrt}/x86_64-windows/*.dll; do
+            test -s "$file" || { echo "Not built: $file"; tail -30 server.log; exit 1; }
+          done
       - name: Patch CADMetalGL
         run: |
           git init -q "$RUNNER_TEMP/bridge" && cd "$RUNNER_TEMP/bridge"
@@ -76,12 +91,15 @@ jobs:
           WINEDEBUG: -all
           WINEDLLOVERRIDES: mscoree,mshtml=
           CADNATIVEUI_SW_COMPAT: "1"
+          WINEMSYNC: "0"
         run: |
           wine="$RUNNER_TEMP/build/wine" tests="$FEX/ui-lab/tests"
           x86_64-w64-mingw32-gcc -Wall -Werror -o "$RUNNER_TEMP/topmost_child.exe" "$tests/topmost-child/topmost_child.c" -luser32
           Xvfb :9 -screen 0 1280x1024x24 & export DISPLAY=:9
-          "$wine" wineboot -i
-          "$wine" cmd /c ver
+          # Setting up a whole prefix does not finish with this build, and windows do not need it.
+          export WINEPREFIX="$RUNNER_TEMP/prefix"
+          mkdir "$WINEPREFIX" && echo disable > "$WINEPREFIX/.update-timestamp"
+          timeout 120 "$wine" cmd /c ver
           echo "Order of windows, the engine's own events:"
           python3 "$tests/visible-region/run.py" "$RUNNER_TEMP/bridge" --wine "$wine" --events engine
           echo "The same with the events off, which must fail:"
