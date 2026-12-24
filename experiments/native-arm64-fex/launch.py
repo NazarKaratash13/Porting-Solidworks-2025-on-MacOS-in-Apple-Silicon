@@ -1150,6 +1150,11 @@ def main():
                     # SOLIDWORKS hung opening an assembly. "flush_trylock": false waits as before.
                     if cfg.get("flush_trylock", True):
                         process_env["CADNATIVEUI_FLUSH_TRYLOCK"] = "1"
+                    # CADNATIVEUI_FRAME_EDGES: the main window is resized by a band inside each edge and
+                    # corner (ui-lab/CADNativeUI/win32u-solidworks-frame-edges.patch); before, only by a
+                    # line of one pixel. "frame_edges": false in the config does as before.
+                    if cfg.get("frame_edges", True):
+                        process_env["CADNATIVEUI_FRAME_EDGES"] = "1"
                     if com_bridge and cache and design_tables_enabled(cfg):
                         process_env["CADNATIVEUI_DESIGN_TABLES"] = "1"
                     if cfg.get("menu_icons", True) and cache:
