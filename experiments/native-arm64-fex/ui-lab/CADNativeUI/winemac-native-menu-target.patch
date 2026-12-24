@@ -1,0 +1,123 @@
+diff --git a/dlls/winemac.drv/cocoa_native_menu.h b/dlls/winemac.drv/cocoa_native_menu.h
+index bcff9db..9e19925 100644
+--- a/dlls/winemac.drv/cocoa_native_menu.h
++++ b/dlls/winemac.drv/cocoa_native_menu.h
+@@ -72,7 +72,7 @@ static char native_menu_marker;
+ @interface WineNativeMenuBar : NSObject <NSMenuDelegate>
+ {
+     WineWindow *window;
+-    uint64_t barHandle;
++    uint64_t barHandle, ownerGeneration, installedGeneration;
+     NSArray *pending;
+     NSMutableArray *installed;
+     NSMenuItem *hiddenWindowItem;
+@@ -257,6 +257,9 @@ static void native_menu_alert(NSString *message, NSString *detail)
+ 
+     - (void)setWindow:(WineWindow *)newWindow items:(NSArray *)items handle:(uint64_t)handle
+     {
++        /* install is deferred while AppKit tracks a menu or displays a panel. Old items
++         * must not address a new frame/menu during that interval, even on an A-B-A change. */
++        if (window != newWindow || barHandle != handle) ownerGeneration++;
+         if (window != newWindow)
+         {
+             [window release];
+@@ -368,6 +371,7 @@ static void native_menu_alert(NSString *message, NSString *detail)
+ 
+         if (!items || !main || tracking || panelOpen) return;
+         pending = nil;
++        installedGeneration = ownerGeneration;
+         [self uninstall];
+ 
+         for (NSDictionary *entry in items)
+@@ -425,10 +429,12 @@ static void native_menu_alert(NSString *message, NSString *detail)
+         WineNativeSubmenu *submenu = (WineNativeSubmenu *)menu;
+         macdrv_query *query;
+ 
+-        if (![menu isKindOfClass:[WineNativeSubmenu class]] || !window || !submenu.handle) return;
++        if (![menu isKindOfClass:[WineNativeSubmenu class]] || !window || !submenu.handle ||
++            ownerGeneration != installedGeneration) return;
+         query = macdrv_create_query();
+         query->type = QUERY_NATIVE_MENU;
+         query->window = (WineWindow *)[window retain];
++        query->native_menu.bar = barHandle;
+         query->native_menu.menu = submenu.handle;
+         query->native_menu.position = (int)submenu.position;
+         query->native_menu.begin = !begun;
+@@ -479,6 +485,7 @@ static void native_menu_alert(NSString *message, NSString *detail)
+         macdrv_event *event;
+         if (!window) return;
+         event = macdrv_create_event(NATIVE_MENU_COMMAND, window);
++        event->native_menu_command.bar = barHandle;
+         event->native_menu_command.command = command;
+         event->native_menu_command.request = request ? (CFStringRef)[request copy] : NULL;
+         [window.queue postEvent:event];
+@@ -489,7 +496,8 @@ static void native_menu_alert(NSString *message, NSString *detail)
+     {
+         NSEvent *event = [NSApp currentEvent];
+ 
+-        if (panelOpen || [NSApp modalWindow] || (event.type == NSEventTypeKeyDown && event.isARepeat)) return;
++        if (panelOpen || ownerGeneration != installedGeneration || [NSApp modalWindow] ||
++            (event.type == NSEventTypeKeyDown && event.isARepeat)) return;
+         [self post:(unsigned int)item.tag request:nil];
+     }
+ 
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 61accb6..628241c 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -352,6 +352,7 @@ typedef uint64_t macdrv_event_mask;
+ struct native_menu_command_event {
+     unsigned int    command;
+     CFStringRef     request;
++    uint64_t        bar;        /* origin HMENU for ordinary menu commands */
+     uint64_t        document;   /* activate this document (HWND) instead */
+ };
+ 
+@@ -478,6 +479,7 @@ typedef struct macdrv_query {
+             unsigned int    from_top : 1;
+         }                                           resize_size;
+         struct {
++            uint64_t        bar;
+             uint64_t        menu;
+             int             position;
+             bool            begin;
+diff --git a/dlls/winemac.drv/native_menu.h b/dlls/winemac.drv/native_menu.h
+index b2e721e..6bf4bbf 100644
+--- a/dlls/winemac.drv/native_menu.h
++++ b/dlls/winemac.drv/native_menu.h
+@@ -266,6 +266,17 @@ void macdrv_native_menu_request(HWND hwnd)
+     native_menu_update();
+ }
+ 
++/* The event may wait in Wine's queue past a modal dialog opening or a document
++ * switching its menu. Checking Cocoa's modalWindow alone cannot see a disabled
++ * Win32 owner. Only gate user input, not a reply to an already open file panel. */
++static BOOL native_menu_accepts_input(HWND hwnd, UINT64 bar)
++{
++    HMENU expected = (HMENU)(UINT_PTR)bar;
++
++    return expected && expected == native_menu_handle && hwnd == native_menu_hwnd &&
++           !(NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_DISABLED) && native_menu_of(hwnd) == expected;
++}
++
+ /***********************************************************************
+  *              query_native_menu
+  *
+@@ -277,7 +288,8 @@ static BOOL query_native_menu(HWND hwnd, macdrv_query *query)
+     HMENU menu = (HMENU)(UINT_PTR)query->native_menu.menu;
+     int budget = NATIVE_MENU_MAX_ITEMS;
+ 
+-    if (!native_menu_enabled() || hwnd != native_menu_hwnd || native_menu_count(menu) < 0) return FALSE;
++    if (!native_menu_enabled() || !native_menu_accepts_input(hwnd, query->native_menu.bar) ||
++        native_menu_count(menu) < 0) return FALSE;
+     if (query->native_menu.begin)
+         send_message(hwnd, WM_INITMENU, (WPARAM)native_menu_handle, 0);
+     send_message(hwnd, WM_INITMENUPOPUP, (WPARAM)menu, MAKELPARAM(query->native_menu.position, FALSE));
+@@ -319,6 +331,7 @@ static void macdrv_native_menu_command(HWND hwnd, const macdrv_event *event)
+     }
+     if (!command->request)
+     {
++        if (!native_menu_accepts_input(hwnd, command->bar)) return;
+         TRACE("WM_COMMAND %u to %p\n", command->command, hwnd);
+         NtUserPostMessage(hwnd, WM_COMMAND, MAKEWPARAM(command->command, 0), 0);
+         return;
