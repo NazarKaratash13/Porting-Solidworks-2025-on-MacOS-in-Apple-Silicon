@@ -1,6 +1,6 @@
 name: graphics core
 # CADMetalGL without Wine's own build and without CAD: the core with every core patch on the GPU of a macOS runner,
-# and the Wine side's still frames under Linux Wine.
+# and the Wine side's still frames and window mask under Linux Wine.
 on:
   push:
     paths:
@@ -8,6 +8,7 @@ on:
       - experiments/native-arm64-fex/patches/*.patch
       - experiments/native-arm64-fex/ui-lab/patches/cadmetalgl-*.patch
       - experiments/native-arm64-fex/ui-lab/tests/still-samples/**
+      - experiments/native-arm64-fex/ui-lab/tests/visible-region/**
       - experiments/native-arm64-fex/try-*.sh
   workflow_dispatch:
 
@@ -80,3 +81,40 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/still"
           xvfb-run -a sh "$FEX/ui-lab/tests/still-samples/run.sh" "$RUNNER_TEMP/source" "$RUNNER_TEMP/still"
+
+  visible-region:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Wine and mingw-w64
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends wine64 wine xvfb gcc-mingw-w64-x86-64
+      - name: Patch CADMetalGL as the release does, then with the mask's patch
+        run: |
+          git init -q "$RUNNER_TEMP/released" && cd "$RUNNER_TEMP/released"
+          git fetch -q --depth 1 https://github.com/MetalSharp/WineMetalGL 72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
+          git checkout -q FETCH_HEAD
+          patches="$GITHUB_WORKSPACE/$FEX"
+          for patch in winemetalgl-4.1.0-cadmetalgl cadmetalgl-gl4-realview-core cadmetalgl-window-shape-holes \
+                       cadmetalgl-swap-copy cadmetalgl-choose-swap-copy cadmetalgl-moving-holes \
+                       cadmetalgl-four-samples cadmetalgl-sharp-reflections cadmetalgl-window-size \
+                       cadmetalgl-ancestor-regions cadmetalgl-still-frames; do
+            git apply --whitespace=nowarn --exclude=include/winemetalgl/driver.h "$patches/patches/$patch.patch"
+          done
+          cp -r "$RUNNER_TEMP/released" "$RUNNER_TEMP/fixed" && cd "$RUNNER_TEMP/fixed"
+          git apply "$patches/ui-lab/patches/cadmetalgl-reorder-holes.patch"
+      - name: The mask is Wine's visible region, and window events keep it so
+        env:
+          WINEDEBUG: -all
+          WINEDLLOVERRIDES: mscoree,mshtml=
+        run: |
+          test="$FEX/ui-lab/tests/visible-region/run.py"
+          xvfb-run -a wine cmd /c ver
+          echo "Released:"
+          ! xvfb-run -a python3 "$test" "$RUNNER_TEMP/released" --no-reorder-events
+          echo "The mask's patch without the engine's:"
+          ! xvfb-run -a python3 "$test" "$RUNNER_TEMP/fixed" --no-reorder-events
+          echo "Both patches:"
+          xvfb-run -a python3 "$test" "$RUNNER_TEMP/fixed"
