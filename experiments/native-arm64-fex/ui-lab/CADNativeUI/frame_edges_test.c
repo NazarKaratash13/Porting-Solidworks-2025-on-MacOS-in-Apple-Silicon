@@ -1,7 +1,8 @@
 /* Sizing a frame like the SOLIDWORKS main window (WS_THICKFRAME without WS_CAPTION, own title bar)
  * by all its edges and corners, and everything that must not change: the inside of the window, a drag
  * that began inside, mouse capture, a disabled or maximized frame, fixed and ordinary windows.
- * Moves the real pointer with SendInput: leave the mouse alone while it runs (about 20 s).
+ * Also the documents (MDI) inside a window.
+ * Moves the real pointer with SendInput: leave the mouse alone while it runs (about 40 s).
  * Exit code: number of failed checks.  Expected with the patched win32u.so: 0 with
  * CADNATIVEUI_FRAME_EDGES=1; with "off" as argument and without the variable also 0 (as before the patch).
  *   x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror frame_edges_test.c -o frame_edges_test.exe -luser32 -lgdi32 */
@@ -13,7 +14,7 @@
 #define MIN_WIDTH  300
 #define MIN_HEIGHT 200
 
-static HWND frame, child, dialog;
+static HWND frame, child, dialog, host, mdi, document;
 static volatile LONG cursor_hit, frame_down, child_down, child_moves, sizemoves, take_capture;
 static int failed, off;
 
@@ -67,6 +68,13 @@ static LRESULT CALLBACK child_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
         break;
     }
     return DefWindowProcA( hwnd, msg, wp, lp );
+}
+
+/* A window with a document window like those of SOLIDWORKS. */
+static LRESULT CALLBACK host_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
+{
+    if (msg == WM_SIZE && mdi) MoveWindow( mdi, 0, 0, LOWORD( lp ), HIWORD( lp ), TRUE );
+    return DefFrameProcA( hwnd, mdi, msg, wp, lp );
 }
 
 static void mouse( int x, int y, DWORD flags )
@@ -241,6 +249,42 @@ static DWORD WINAPI run( void *arg )
     check( "a dialog of fixed size stays", same( &before, &after ) );
     ShowWindow( dialog, SW_HIDE );
 
+    ShowWindow( frame, SW_HIDE );
+    SetWindowPos( host, HWND_TOP, 100, 80, 800, 600, SWP_SHOWWINDOW );
+    for (i = 0; i < ARRAYSIZE(edges); i++)
+    {
+        int inset = GetSystemMetrics( SM_CXFRAME ), dx = 40 * edges[i].h, dy = 40 * edges[i].v;
+
+        if (edges[i].v < 0) continue;  /* the title bar is there */
+        SetWindowPos( document, 0, 100, 80, 400, 300, SWP_NOZORDER );
+        Sleep( 150 );
+        GetWindowRect( document, &before );
+        pt.x = edges[i].h < 0 ? before.left + inset : edges[i].h > 0 ? before.right - 1 - inset : (before.left + before.right) / 2;
+        pt.y = edges[i].v > 0 ? before.bottom - 1 - inset : (before.top + before.bottom) / 2;
+        expect = before;
+        if (!off)
+        {
+            if (edges[i].h < 0) expect.left += dx;
+            if (edges[i].h > 0) expect.right += dx;
+            if (edges[i].v > 0) expect.bottom += dy;
+        }
+        drag( pt, dx, dy );
+        GetWindowRect( document, &after );
+        sprintf( name, "document window, first client pixel at the %s edge", edges[i].name );
+        check( name, same( &expect, &after ) );
+    }
+    GetWindowRect( document, &before );
+    pt.x = before.right - 1 - GetSystemMetrics( SM_CXFRAME ) / 2;  /* its visible border, as ever */
+    pt.y = (before.top + before.bottom) / 2;
+    drag( pt, 30, 0 );
+    GetWindowRect( document, &after );
+    check( "document window, its border", after.right == before.right + 30 && after.left == before.left );
+    GetWindowRect( document, &before );
+    pt.x = before.right - 1 - 4 * GetSystemMetrics( SM_CXFRAME );
+    drag( pt, 30, 0 );
+    GetWindowRect( document, &after );
+    check( "document window, inside", same( &before, &after ) );
+
     printf( "%d failed\n", failed );
     fflush( stdout );
     PostMessageA( frame, WM_CLOSE, 0, 0 );
@@ -251,6 +295,7 @@ int main( int argc, char **argv )
 {
     WNDCLASSA wc = { 0, frame_proc, 0, 0, GetModuleHandleA( 0 ), 0, LoadCursorA( 0, (LPCSTR)IDC_ARROW ),
                      (HBRUSH)(COLOR_BTNFACE + 1), 0, "frame_edges" };
+    CLIENTCREATESTRUCT ccs = { 0, 100 };
     RECT client;
     HANDLE thread;
     DWORD code;
@@ -270,6 +315,15 @@ int main( int argc, char **argv )
     child = CreateWindowA( "frame_edges_child", "", WS_CHILD | WS_VISIBLE, 0, 0, client.right, client.bottom, frame, 0, 0, 0 );
     dialog = CreateWindowExA( WS_EX_DLGMODALFRAME, "frame_edges_child", "fixed", WS_POPUP | WS_CAPTION | WS_SYSMENU,
                               200, 160, 240, 160, frame, 0, 0, 0 );
+    wc.lpfnWndProc = host_proc;
+    wc.lpszClassName = "frame_edges_host";
+    RegisterClassA( &wc );
+    wc.lpfnWndProc = DefMDIChildProcA;
+    wc.lpszClassName = "frame_edges_document";
+    RegisterClassA( &wc );
+    host = CreateWindowA( "frame_edges_host", "documents", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, 100, 80, 800, 600, 0, 0, 0, 0 );
+    mdi = CreateWindowA( "mdiclient", 0, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0, 780, 560, host, 0, 0, &ccs );
+    document = CreateMDIWindowA( "frame_edges_document", "document", 0, 100, 80, 400, 300, mdi, 0, 0 );
     ShowWindow( frame, SW_SHOWNORMAL );
     thread = CreateThread( 0, 0, run, 0, 0, 0 );
     for (;;)

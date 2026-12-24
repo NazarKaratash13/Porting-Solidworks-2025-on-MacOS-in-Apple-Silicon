@@ -1,6 +1,6 @@
 """Sizing the SOLIDWORKS main window by its edges: the rules of win32u-solidworks-frame-edges.patch.
 
-The two pure functions are taken out of the patch itself and compiled here, so a rebase onto a new Wine
+The pure functions are taken out of the patch itself and compiled here, so a rebase onto a new Wine
 that changes them is noticed without a Mac.  ui-lab/CADNativeUI/frame_edges_test.c checks the whole
 path (pointer, SC_SIZE loop, window size) in a real Wine.
 """
@@ -32,6 +32,7 @@ enum { HTNOWHERE = 0, HTLEFT = 10, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTBOTT
 #define WS_THICKFRAME  0x00040000u
 #define WS_MAXIMIZEBOX 0x00010000u
 #define WS_EX_TOOLWINDOW 0x00000080u
+#define WS_EX_MDICHILD   0x00000040u
 #define WS_EX_LAYERED    0x00080000u
 #define WS_EX_NOACTIVATE 0x08000000u
 static int muldiv(int a, int b, int c) { return (a * b + c / 2) / c; }
@@ -42,7 +43,7 @@ static int hit(int x, int y, UINT dpi)
 {
     RECT r = { -200, 50, 1000, 850 };
     POINT p = { x, y };
-    return frame_edge_hittest(&r, p, dpi);
+    return frame_edge_hittest(&r, p, FRAME_EDGE_BAND, dpi);
 }
 int main(void)
 {
@@ -53,7 +54,7 @@ int main(void)
 
     for (dpi = 96; dpi <= 288; dpi += 48)
     {
-        int band = 5 * dpi / 96, corner = 18 * dpi / 96, x, y;
+        int band = 7 * dpi / 96, corner = 28 * dpi / 96, x, y;
         for (x = -210; x < 1010; x++) for (y = 40; y < 860; y++)
         {
             int inside = x >= -200 && x < 1000 && y >= 50 && y < 850;
@@ -68,8 +69,8 @@ int main(void)
         }
     }
     assert(hit(-200, 50, 192) == HTTOPLEFT && hit(999, 849, 192) == HTBOTTOMRIGHT);
-    assert(hit(-191, 400, 192) == HTLEFT && hit(-190, 400, 192) == HTNOWHERE);
-    assert(frame_edge_hittest(&tiny, p, 96) == HTNOWHERE);
+    assert(hit(-187, 400, 192) == HTLEFT && hit(-186, 400, 192) == HTNOWHERE);
+    assert(frame_edge_hittest(&tiny, p, FRAME_EDGE_BAND, 96) == HTNOWHERE);
 
     assert(is_sizable_custom_frame(main_window, 0));
     assert(!is_sizable_custom_frame(main_window | WS_MAXIMIZE, 0));
@@ -83,6 +84,12 @@ int main(void)
     assert(!is_sizable_custom_frame(main_window, WS_EX_TOOLWINDOW));
     assert(!is_sizable_custom_frame(main_window, WS_EX_NOACTIVATE));
     assert(!is_sizable_custom_frame(main_window, WS_EX_LAYERED));
+
+    assert(is_sizable_document(0x56cf8000, WS_EX_MDICHILD));
+    assert(!is_sizable_document(0x56cf8000, 0));                      /* any other child window */
+    assert(!is_sizable_document(0x56cf8000 | WS_MAXIMIZE, WS_EX_MDICHILD));
+    assert(!is_sizable_document(0x56cf8000 | WS_MINIMIZE, WS_EX_MDICHILD));
+    assert(!is_sizable_document(0x56cf8000 & ~WS_THICKFRAME, WS_EX_MDICHILD));
     return 0;
 }
 """
@@ -108,7 +115,8 @@ class FrameEdgeTests(unittest.TestCase):
         source = added_lines()
         defines = "\n".join(line for line in source.splitlines() if line.startswith("#define FRAME_EDGE_"))
         code = "\n".join([STUBS, defines, function(source, "frame_edge_hittest"),
-                          function(source, "is_sizable_custom_frame"), TEST])
+                          function(source, "is_sizable_custom_frame"),
+                          function(source, "is_sizable_document"), TEST])
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "edges.c"
             path.write_text(code)

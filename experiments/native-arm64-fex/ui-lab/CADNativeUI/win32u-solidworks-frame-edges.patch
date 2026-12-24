@@ -9,7 +9,7 @@
  #include "ntstatus.h"
  #include "winternl.h"
  #include "ddk/wdm.h"
-@@ -2603,6 +2605,81 @@ static WORD pointer_buttons_from_mouse_buttons( WORD mouse_flags )
+@@ -2603,6 +2605,108 @@ static WORD pointer_buttons_from_mouse_buttons( WORD mouse_flags )
      return pointer_flags;
  }
  
@@ -19,13 +19,18 @@
 + * driver leaves the sizing border out of the Mac window (get_visible_rect), and one
 + * pixel of the border stays under the pointer.  Such a frame can be grabbed in a band
 + * inside its visible edges; the rest is the ordinary Win32 path: WM_SETCURSOR and
-+ * WM_NCLBUTTONDOWN with the edge, then the SC_SIZE loop, limited by WM_GETMINMAXINFO. */
-+#define FRAME_EDGE_BAND    5   /* depth of the band, in pixels at 96 DPI (points of macOS) */
-+#define FRAME_EDGE_CORNER 18   /* length of a corner along both of its edges */
++ * WM_NCLBUTTONDOWN with the edge, then the SC_SIZE loop, limited by WM_GETMINMAXINFO.
++ * Document windows (MDI) show their whole sizing border, but it is only 2.5 points at
++ * 192 DPI; theirs reaches a little further inside.
++ * The band is no deeper because controls stand at the edges of the main window: Task Pane
++ * tabs of 25 points, a status bar of 18.  Longer corners take nothing more from them. */
++#define FRAME_EDGE_BAND    7   /* depth of the band, in pixels at 96 DPI (points of macOS) */
++#define FRAME_EDGE_MDI     5   /* the same for a document window, its border included */
++#define FRAME_EDGE_CORNER 28   /* length of a corner along both of its edges */
 +
-+static INT frame_edge_hittest( const RECT *visible, POINT pt, UINT dpi )
++static INT frame_edge_hittest( const RECT *visible, POINT pt, INT depth, UINT dpi )
 +{
-+    INT band = muldiv( FRAME_EDGE_BAND, dpi, 96 ), corner = muldiv( FRAME_EDGE_CORNER, dpi, 96 );
++    INT band = muldiv( depth, dpi, 96 ), corner = muldiv( FRAME_EDGE_CORNER, dpi, 96 );
 +    BOOL left, right, top, bottom;
 +
 +    /* a very small frame keeps its middle */
@@ -53,12 +58,20 @@
 +           !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED));
 +}
 +
++static BOOL is_sizable_document( DWORD style, DWORD ex_style )
++{
++    static const DWORD needed = WS_CHILD | WS_VISIBLE | WS_THICKFRAME;
++
++    return (ex_style & WS_EX_MDICHILD) && (style & needed) == needed &&
++           !(style & (WS_DISABLED | WS_MINIMIZE | WS_MAXIMIZE));
++}
++
 +/* The frame of the window under the pointer, if the message belongs to one of its edges. */
 +static HWND frame_edge_from_point( HWND hwnd, const MSG *msg, INT *hittest )
 +{
 +    static int enabled = -1;
 +    struct window_rects rects;
-+    HWND frame;
++    HWND frame, document;
 +    INT edge;
 +
 +    if (enabled < 0)
@@ -77,21 +90,35 @@
 +
 +    frame = NtUserGetAncestor( hwnd, GA_ROOT );
 +    if (!frame || !is_current_thread_window( frame )) return 0;
-+    if (!is_sizable_custom_frame( get_window_long( frame, GWL_STYLE ), get_window_long( frame, GWL_EXSTYLE ))) return 0;
-+    if (get_window_relative( frame, GW_OWNER )) return 0;
-+    if (!get_window_rects( frame, COORDS_SCREEN, &rects, get_dpi_for_window( frame ))) return 0;
++    if (is_sizable_custom_frame( get_window_long( frame, GWL_STYLE ), get_window_long( frame, GWL_EXSTYLE )) &&
++        !get_window_relative( frame, GW_OWNER ) &&
++        get_window_rects( frame, COORDS_SCREEN, &rects, get_dpi_for_window( frame )) &&
++        (edge = frame_edge_hittest( &rects.visible, point_phys_to_win_dpi( frame, msg->pt ), FRAME_EDGE_BAND,
++                                    round_dpi( get_dpi_for_window( frame )))) != HTNOWHERE)
++    {
++        *hittest = edge;
++        return frame;
++    }
 +
-+    edge = frame_edge_hittest( &rects.visible, point_phys_to_win_dpi( frame, msg->pt ),
-+                               round_dpi( get_dpi_for_window( frame )));
++    /* The window under the pointer is in the document (or is it), so no other document covers this edge.
++     * Its own answer for the title bar, its buttons and the visible border stays. */
++    if (*hittest != HTCLIENT || !is_window_enabled( frame )) return 0;
++    for (document = hwnd; document && document != frame; document = NtUserGetAncestor( document, GA_PARENT ))
++        if (get_window_long( document, GWL_EXSTYLE ) & WS_EX_MDICHILD) break;
++    if (!document || document == frame || !is_current_thread_window( document )) return 0;
++    if (!is_sizable_document( get_window_long( document, GWL_STYLE ), get_window_long( document, GWL_EXSTYLE ))) return 0;
++    if (!get_window_rects( document, COORDS_SCREEN, &rects, get_dpi_for_window( document ))) return 0;
++    edge = frame_edge_hittest( &rects.window, point_phys_to_win_dpi( document, msg->pt ), FRAME_EDGE_MDI,
++                               round_dpi( get_dpi_for_window( document )));
 +    if (edge == HTNOWHERE) return 0;
 +    *hittest = edge;
-+    return frame;
++    return document;
 +}
 +
  /***********************************************************************
   *          process_mouse_message
   *
-@@ -2633,7 +2710,7 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
+@@ -2633,7 +2737,7 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
      }
      else
      {
@@ -100,7 +127,7 @@
  
          msg->hwnd = window_from_point( msg->hwnd, msg->pt, &hittest, TRUE );
          if (!msg->hwnd) /* As a heuristic, try the next window if it's the owner of orig */
-@@ -2644,6 +2721,7 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
+@@ -2644,6 +2748,7 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
                  is_current_thread_window( next ))
                  msg->hwnd = window_from_point( next, msg->pt, &hittest, TRUE );
          }
