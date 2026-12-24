@@ -199,9 +199,7 @@ impl Screens {
     /// The macOS process that owns the SOLIDWORKS windows.
     fn pid(&mut self) -> Option<u32> {
         if self.pid.is_none() {
-            let out = Command::new("/usr/bin/pgrep").args(["-i", "-f", "sldworks\\.exe"]).output().ok()?;
-            let candidates: Vec<u32> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect();
-            self.pid = candidates.into_iter().max_by_key(|pid| self.inventory(*pid).iter().filter(|w| w.on_screen).count());
+            self.pid = sldworks_pids().into_iter().max_by_key(|pid| self.inventory(*pid).iter().filter(|w| w.on_screen).count());
         }
         self.pid
     }
@@ -582,7 +580,20 @@ fn license_window() -> bool {
 const LICENSE_NOTE: &str = "SOLIDWORKS открыл мастер активации лицензии; обход остановлен, в окне ничего не нажато, SOLIDWORKS не перезапускается. Закройте окно кнопкой «Отмена»";
 
 fn sldworks_running() -> bool {
-    Command::new("/usr/bin/pgrep").args(["-i", "-f", "sldworks\\.exe"]).output().is_ok_and(|o| !o.stdout.is_empty())
+    !sldworks_pids().is_empty()
+}
+
+fn sldworks_pids() -> Vec<u32> {
+    processes().into_iter().filter(|(_, line)| is_sldworks(line)).map(|(pid, _)| pid).collect()
+}
+
+/// Whether this command line is SOLIDWORKS itself: a Windows path to it, alone or after a Wine
+/// loader. A shell or script that only mentions the name is not (a start failed on that, 24.12).
+fn is_sldworks(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    let windows_path = line.get(1..3) == Some(":\\");
+    let loader = line.split_whitespace().next().and_then(|p| p.rsplit('/').next()).is_some_and(|p| p.starts_with("wine"));
+    (windows_path || loader) && line.contains("\\sldworks.exe")
 }
 
 /// Wait until SOLIDWORKS shows its main window, then a little longer for it to finish starting.
@@ -1479,6 +1490,15 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_solidworks_itself_counts_as_running() {
+        assert!(is_sldworks(r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe"));
+        assert!(is_sldworks(r"/opt/wine/bin/wine64-preloader C:\SW\sldworks.exe /r"));
+        assert!(!is_sldworks(r"/bin/zsh -c ps ax | grep -i 'sldworks\.exe'"));
+        assert!(!is_sldworks(r"/bin/zsh -c ls C:\SW\SLDWORKS.exe"));
+        assert!(!is_sldworks(r"C:\windows\system32\services.exe"));
+    }
 
     fn options(budget: Option<f64>, all: bool) -> Options {
         Options {
