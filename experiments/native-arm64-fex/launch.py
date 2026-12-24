@@ -1150,6 +1150,11 @@ def main():
                     # SOLIDWORKS hung opening an assembly. "flush_trylock": false waits as before.
                     if cfg.get("flush_trylock", True):
                         process_env["CADNATIVEUI_FLUSH_TRYLOCK"] = "1"
+                    # winemac.so drops a command of the macOS menu bar while a dialog of SOLIDWORKS has
+                    # disabled its window, or when its menu has changed (winemac-native-menu-target.patch).
+                    # "menu_guard": false delivers every command as before.
+                    if not cfg.get("menu_guard", True):
+                        process_env["CADNATIVEUI_MENU_GUARD"] = "0"
                     if com_bridge and cache and design_tables_enabled(cfg):
                         process_env["CADNATIVEUI_DESIGN_TABLES"] = "1"
                     if cfg.get("menu_icons", True) and cache:

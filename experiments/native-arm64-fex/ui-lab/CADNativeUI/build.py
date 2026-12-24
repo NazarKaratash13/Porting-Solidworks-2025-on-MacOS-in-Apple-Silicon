@@ -95,6 +95,7 @@ def compile_driver(source, tools, stock, output, provenance=False):
         sp.run(["git", "apply", "--check", documents_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", documents_patch], cwd=source, check=True)
         # Do not deliver a stale Cocoa menu action behind a modal guest owner.
+        # On by default; CADNATIVEUI_MENU_GUARD=0 (config "menu_guard": false) turns it off.
         target_patch = patch.with_name("winemac-native-menu-target.patch")
         sp.run(["git", "apply", "--check", target_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", target_patch], cwd=source, check=True)
