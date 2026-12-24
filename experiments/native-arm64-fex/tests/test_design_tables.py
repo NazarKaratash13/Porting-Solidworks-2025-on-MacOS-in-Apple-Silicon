@@ -300,14 +300,31 @@ class ServiceTests(unittest.TestCase):
         self.service.step()
         self.assertEqual(self.part["Small", "Width@Sketch1"], 13.0)
 
+    def test_an_edit_reads_only_its_column_before_the_model_changes(self):
+        asked, read = [], FakeModel.read
+
+        def note(model, columns):
+            asked.append([column.header for column in columns])
+            return read(model, columns)
+
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.input()
+        with patch.object(FakeModel, "read", note):
+            self.service.step()
+        every = [column.header for column in self.table().columns.values()]
+        self.assertEqual(asked, [["Width@Sketch1"], every])
+        self.assertEqual(self.part["Small", "Width@Sketch1"], 12.5)
+
     def test_only_new_input_that_has_ended_asks_excel(self):
         FakeExcel.open_books = {self.path}
         self.assertFalse(self.input(seconds=0.05))  # still typing
         self.assertTrue(self.input())
         link = next(iter(self.service.links.values()))
         link.cost = 2.5
-        self.assertFalse(self.input(seconds=1))  # a slow model waits for the end of a series
-        self.assertTrue(self.input(seconds=2.6))
+        self.assertTrue(self.input())
+        link.cost = 20
+        self.assertFalse(self.input(seconds=1))  # a very slow model waits for the end of a series
+        self.assertTrue(self.input(seconds=3.1))
         FakeExcel.open_books = set()
         self.assertFalse(self.input())
 

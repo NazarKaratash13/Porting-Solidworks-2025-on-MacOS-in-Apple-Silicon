@@ -83,7 +83,7 @@ MOST_PARAMETERS, SECONDS_TO_LIST = 3000, 25
 # cannot be noticed, and after a look that Excel did not answer.
 LOOK, LOOK_BLIND, LOOK_AGAIN = 5, 1, 10
 TICK, QUIET = 0.1, 0.12  # how often input is checked while a table is open in Excel, and the pause that ends it
-SLOW, PATIENCE = 1, 3  # a model that takes longer to change waits for a longer pause in the input, up to this
+SLOW, PATIENCE = 5, 3  # a model that takes longer to change waits for this pause in the input
 MARGIN, MOST_CELLS = (20, 5), 20000  # rows and columns read beyond the saved table; a larger one waits for a save
 NOT_FEATURES = re.compile(r"Folder$|Light$|Cabinet$|^(OriginProfileFeature|RefPlane|RefAxis|RefPoint|CoordSys|MateGroup|"
                           r"Reference|ReferencePattern|ProfileFeature|3DProfileFeature|Attribute|AnnotationViewFeat|"
@@ -944,9 +944,9 @@ class DesignTables:
         tables = [link for link in self.links.values() if link.active and self.excel.has_open(link.workbook)]
         if not tables or not self.live or self.denied or self.excel.idle() is None:
             return stopped.wait(0.5)
-        # Every value would cost a slow model a rebuild, so there a series of them is taken together.
-        cost = max(link.cost for link in tables)
-        quiet = min(cost, PATIENCE) if cost > SLOW else QUIET
+        # Values entered while SOLIDWORKS works on the first are taken together anyway. Only a model that is
+        # busy for long waits until a series of them ends.
+        quiet = PATIENCE if max(link.cost for link in tables) > SLOW else QUIET
         while time.monotonic() < until:
             idle = self.excel.idle()
             last = time.monotonic() - idle
@@ -1271,13 +1271,24 @@ class DesignTables:
             return 0  # the table is being moved to another place of the sheet
         known = {cell[0] for cell in link.base or {}}
         columns = list(table.columns.values())
-        values = model.read(columns)
+        base, quick = link.base or {}, bool(view and apply)
+        marks = [time.monotonic()]
+        # An edit in the window needs only the columns it is in; the rest is read after the rebuild.
+        values = model.read([column for column in columns if any(
+            (name, column.key) in cells and (name, column.key) in base
+            and not same(column, cells[name, column.key][1], base[name, column.key])
+            for name in table.rows)] if quick else columns)
         reverse = self.reverse or fill
         count = 0
         if apply:
-            count = self.apply(link, model, table, cells, values, known, problems, reverse, view)
+            count = self.apply(link, model, table, cells, values, known, problems, reverse, view, marks)
+            if quick and not count:
+                return 0  # both sides agree on it; the next regular round reads the whole model
             if count:
                 values = model.read(columns)
+                marks.append(time.monotonic())
+                print("Design table: read, write, rebuild, read again: "
+                      + ", ".join(f"{end - start:.2f}" for start, end in zip(marks, marks[1:])) + " s", flush=True)
                 model.configurations = model.document.call("GetConfigurationNames") or []
             if view is None:
                 problems += [("", column, model.trouble[column.key]) for column in columns
@@ -1301,7 +1312,7 @@ class DesignTables:
             self.save()
         return count
 
-    def apply(self, link, model, table, cells, values, known, problems, reverse, view=None):
+    def apply(self, link, model, table, cells, values, known, problems, reverse, view=None, marks=None):
         """The table's changes, as one step of Undo. Returns how many there were.
 
         Of a `view` only cells the user changed since both sides agreed are taken, and no new rows: a name
@@ -1317,6 +1328,8 @@ class DesignTables:
         if not (fresh or changes):
             return 0
         kinds = {column.kind: number for number, column in table.columns.items()}
+        marks = [] if marks is None else marks  # the times at which each stage ends
+        marks.append(time.monotonic())
         try:
             model.extension.call("StartRecordingUndoObject")
             recording = True
@@ -1341,7 +1354,9 @@ class DesignTables:
             stamp = self.model_stamp(link)
             link.given |= {cell: stamp for cell in {*changes, *((name, column.key) for name in fresh
                                                                 for column in table.columns.values())}}
+            marks.append(time.monotonic())
             model.document.call("EditRebuild3")
+            marks.append(time.monotonic())
         finally:
             if recording:
                 try:
