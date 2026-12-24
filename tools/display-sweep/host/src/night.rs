@@ -139,6 +139,8 @@ pub struct Options {
     pub keep_captures: bool,
     /// Run again the part commands that opened nothing in an earlier version without selections.
     pub retry_no_ui: bool,
+    /// --redo: part commands of an earlier part of the run to run again (their result was spoiled).
+    pub redo: Vec<String>,
     /// Run again the commands earlier runs found quiet (no window even with a selection).
     pub all_commands: bool,
     /// --budget-hours: the time limit, with known hangs left out as well (unless --all-commands).
@@ -199,9 +201,7 @@ impl Screens {
     /// The macOS process that owns the SOLIDWORKS windows.
     fn pid(&mut self) -> Option<u32> {
         if self.pid.is_none() {
-            let out = Command::new("/usr/bin/pgrep").args(["-i", "-f", "sldworks\\.exe"]).output().ok()?;
-            let candidates: Vec<u32> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect();
-            self.pid = candidates.into_iter().max_by_key(|pid| self.inventory(*pid).iter().filter(|w| w.on_screen).count());
+            self.pid = sldworks_pids().into_iter().max_by_key(|pid| self.inventory(*pid).iter().filter(|w| w.on_screen).count());
         }
         self.pid
     }
@@ -563,6 +563,18 @@ fn is_license_program(command: &str) -> bool {
     path.len() == end && LICENSE_PROGRAMS.contains(&name)
 }
 
+/// The version of the launcher app, which the port's changes come with: a run continued after an
+/// update says from where its results are of the newer one.
+fn app_version(app: &Path) -> Option<String> {
+    let out = Command::new("/usr/bin/plutil")
+        .args(["-extract", "CFBundleShortVersionString", "raw", "-o", "-"])
+        .arg(app.join("Contents/Info.plist"))
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|v| !v.is_empty())
+}
+
 fn license_window() -> bool {
     processes().iter().any(|(_, c)| is_license_program(c))
 }
@@ -570,7 +582,20 @@ fn license_window() -> bool {
 const LICENSE_NOTE: &str = "SOLIDWORKS открыл мастер активации лицензии; обход остановлен, в окне ничего не нажато, SOLIDWORKS не перезапускается. Закройте окно кнопкой «Отмена»";
 
 fn sldworks_running() -> bool {
-    Command::new("/usr/bin/pgrep").args(["-i", "-f", "sldworks\\.exe"]).output().is_ok_and(|o| !o.stdout.is_empty())
+    !sldworks_pids().is_empty()
+}
+
+fn sldworks_pids() -> Vec<u32> {
+    processes().into_iter().filter(|(_, line)| is_sldworks(line)).map(|(pid, _)| pid).collect()
+}
+
+/// Whether this command line is SOLIDWORKS itself: a Windows path to it, alone or after a Wine
+/// loader. A shell or script that only mentions the name is not (a start failed on that, 24.12).
+fn is_sldworks(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    let windows_path = line.get(1..3) == Some(":\\");
+    let loader = line.split_whitespace().next().and_then(|p| p.rsplit('/').next()).is_some_and(|p| p.starts_with("wine"));
+    (windows_path || loader) && line.contains("\\sldworks.exe")
 }
 
 /// Wait until SOLIDWORKS shows its main window, then a little longer for it to finish starting.
@@ -807,6 +832,8 @@ fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event], 
         }
         again = last.into_iter().filter(|((c, _), bare)| c == "part" && *bare).map(|(k, _)| k).collect();
     }
+    let redo = |name: &str| options.redo.iter().any(|r| r.trim_start_matches("swCommands_") == name.trim_start_matches("swCommands_"));
+    again.extend(done.done.iter().filter(|(c, n)| c == "part" && redo(n)).cloned());
     let mut learner = past.clone();
     learner.add_run(history);
     let known = learner.knowledge();
@@ -1096,6 +1123,10 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
             .into_iter()
             .find(|p| p.join("Contents/MacOS").is_dir())
     });
+    if let Some(version) = app.as_deref().and_then(app_version) {
+        println!("Приложение: {version}");
+        append(&dir, &Event::Problem { kind: "APP_VERSION".into(), severity: "info".into(), subject: version, detail: "всё, что записано дальше, получено на этой версии приложения".into() });
+    }
     let mut restarter = Restarter { app, command: options.restart_command.clone(), wine_server: server.clone(), prefix: config.prefix.clone() };
     let mut notes: Vec<String> = Vec::new();
     let root = crate::control::root(&config.prefix);
@@ -1464,6 +1495,15 @@ pub fn run(options: Options) -> Result<(PathBuf, bool), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_solidworks_itself_counts_as_running() {
+        assert!(is_sldworks(r"C:\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe"));
+        assert!(is_sldworks(r"/opt/wine/bin/wine64-preloader C:\SW\sldworks.exe /r"));
+        assert!(!is_sldworks(r"/bin/zsh -c ps ax | grep -i 'sldworks\.exe'"));
+        assert!(!is_sldworks(r"/bin/zsh -c ls C:\SW\SLDWORKS.exe"));
+        assert!(!is_sldworks(r"C:\windows\system32\services.exe"));
+    }
+
     fn options(budget: Option<f64>, all: bool) -> Options {
         Options {
             careful: false,
@@ -1488,6 +1528,7 @@ mod tests {
             shots_mb: 0,
             keep_captures: false,
             retry_no_ui: true,
+            redo: Vec::new(),
             all_commands: all,
             budget_hours: budget,
             max_gb: 4,
@@ -1546,6 +1587,9 @@ mod tests {
         assert!(quick.skip.contains("part\tswCommands_Fillet\n") && !quick.skip.contains("swCommands_ZoomIn") && quick.cached.is_empty());
         assert!(plan_skips(&options(Some(4.0), false), &past, &history, "swCommands_Loft"));
         assert!(!plan_skips(&options(None, true), &past, &history, "swCommands_ZoomIn"));
+        // --redo: a command this run did is run again.
+        let again = Options { redo: vec!["Fillet".into()], ..options(None, false) };
+        assert!(!plan_skips(&again, &past, &history, "swCommands_Fillet"));
     }
 
     fn plan_skips(o: &Options, past: &crate::knowledge::Learner, history: &[Event], name: &str) -> bool {

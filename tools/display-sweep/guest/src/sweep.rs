@@ -207,6 +207,10 @@ type Value = (u32, Vec<u8>);
 
 const SETTINGS_ROOT: &str = "Software\\SolidWorks";
 
+/// In the careful mode: how long a SOLIDWORKS that stopped answering is given to come back by
+/// itself before the walk ends (on the Mac it did within a minute or two, 24.12).
+const SLOW_SECONDS: u64 = 180;
+
 /// Values under HKCU\Software\SolidWorks, keyed by "subkey\\name" relative to that root.
 /// Whether SOLIDWORKS answers a simple COM call within `limit` (from a thread of its own, so a
 /// blocked call does not block the walk).
@@ -585,7 +589,11 @@ impl Sweep {
             }
             std::thread::sleep(Duration::from_millis(400));
         }
+        let mut unclosed: Vec<(u64, Vec<u64>)> = Vec::new();
         let mut stuck = !groups.is_empty() && !self.dismiss(&groups, frame);
+        if stuck {
+            unclosed.extend(groups.iter().cloned());
+        }
         // Under FEX a dialog can take several seconds to appear, after the first look above.
         // Until the command returns: close windows that open late, cancel a modal loop with no
         // visible window, and give up after --command-seconds.
@@ -630,7 +638,10 @@ impl Sweep {
                         }
                         windows.push(record);
                     }
-                    stuck |= !self.dismiss(&late, frame);
+                    if !self.dismiss(&late, frame) {
+                        stuck = true;
+                        unclosed.extend(late);
+                    }
                     next_cancel = Instant::now() + Duration::from_secs(5);
                 } else if Instant::now() >= next_cancel {
                     if let Some(f) = frame {
@@ -640,12 +651,57 @@ impl Sweep {
                 }
             }
         }
-        let lost = self.process.as_ref().is_some_and(|p| p.exited());
         // No answer: is SOLIDWORKS itself stuck, or only this call? Ask it something on a fresh thread.
-        let responsive = !lost && answer.is_none() && {
+        let answers = |limit: u64| {
             let hung = frame.is_some_and(|f| unsafe { IsHungAppWindow(win::hwnd(f)) }.as_bool());
-            !hung && probe(Duration::from_secs(10))
+            !hung && probe(Duration::from_secs(limit))
         };
+        let exited = || self.process.as_ref().is_some_and(|p| p.exited());
+        let mut responsive = !exited() && answer.is_none() && answers(10);
+        // Careful mode: nothing is restarted, so a silence that ends by itself must not end the
+        // walk. Wait for it; the host hears from us meanwhile and does not take us for stalled.
+        if self.options.careful && answer.is_none() && !responsive && !exited() {
+            let began = Instant::now();
+            let mut beat = None::<Instant>;
+            while began.elapsed() < Duration::from_secs(SLOW_SECONDS) && !exited() && !crate::control::stopping() {
+                if beat.is_none_or(|b| b.elapsed() >= Duration::from_secs(30)) {
+                    emit(&Event::Alive { starting: false });
+                    beat = Some(Instant::now());
+                }
+                std::thread::sleep(Duration::from_secs(5));
+                answer = worker.try_recv().ok();
+                responsive = answer.is_none() && answers(5);
+                if answer.is_some() || responsive {
+                    let waited = began.elapsed().as_secs();
+                    problem("COMMAND_SLOW_RETURN", "medium", self.place.clone(), format!("SOLIDWORKS не отвечал дольше обычного и ответил сам ещё через {waited} с; обход продолжен"));
+                    // What it opened in the meantime, or a modal loop it sits in.
+                    let late = win::new_groups(&known, &win::visible(self.pid));
+                    if !late.is_empty() {
+                        for (top, roots) in &late {
+                            let mut record = win::describe(*top, roots, view);
+                            self.private(&mut record);
+                            windows.push(record);
+                        }
+                        if !self.dismiss(&late, frame) {
+                            stuck = true;
+                            unclosed.extend(late);
+                        }
+                    } else if let Some(f) = frame.filter(|_| responsive) {
+                        modal = win::cancel_modal(f);
+                    }
+                    break;
+                }
+            }
+        }
+        let lost = exited();
+        // The careful mode ends on one window that will not close: give it a little longer.
+        if self.options.careful && !lost {
+            let until = Instant::now() + Duration::from_secs(15);
+            while stuck && !unclosed.is_empty() && Instant::now() < until {
+                std::thread::sleep(Duration::from_secs(1));
+                stuck = !self.dismiss(&unclosed, frame);
+            }
+        }
         let status = if lost {
             "LOST"
         } else if answer.is_none() && responsive {
@@ -781,6 +837,10 @@ impl Sweep {
             return;
         }
         problem("PART_CHANGED", "info", place, "команда изменила временную деталь, отмена не помогла: построена новая (старая открыта без сохранения)");
+        self.new_part();
+    }
+
+    fn new_part(&mut self) {
         // Closing a part has made SOLIDWORKS quit under Wine, so the old one stays open.
         let views = self.options.views;
         self.options.views = false;
@@ -791,6 +851,25 @@ impl Sweep {
             self.take_baseline();
         }
         self.options.views = views;
+    }
+
+    /// A command can leave the part in a sketch (Intersection Curve opens a 3D one), and those
+    /// after it would run inside: leave it, then put the part back.
+    fn leave_sketch(&mut self, place: &str) {
+        let Some(model) = self.part.as_ref() else { return };
+        let Ok(sketches) = model.object("SketchManager", &[]) else { return };
+        let open = |sketches: &Disp| sketches.object("ActiveSketch", &[]).is_ok();
+        if !open(&sketches) {
+            return;
+        }
+        let flat = !sketches.object("ActiveSketch", &[]).ok().and_then(|s| s.call("Is3D", &[]).ok()).and_then(|v| v.bool()).unwrap_or(false);
+        let _ = sketches.call(if flat { "InsertSketch" } else { "Insert3DSketch" }, &[Arg::B(true)]);
+        let left = !open(&sketches);
+        problem("SKETCH_LEFT_OPEN", "info", place, if left { "команда оставила открытым эскиз; обходчик вышел из него" } else { "команда оставила открытым эскиз, выйти не удалось: построена новая деталь" });
+        match self.baseline {
+            Some(baseline) if left => self.restore_part(baseline, place, true),
+            _ => self.new_part(),
+        }
     }
 
     /// A window that appeared after the previous command was over came late from it: closed here,
@@ -993,6 +1072,10 @@ impl Sweep {
         // Nothing opened on the bare part: many commands want something selected first. Try the
         // usual kinds and keep the first try that opens a window; put the part back after each.
         let mut tried = Vec::new();
+        // Before the retries and the second opening, which would otherwise run inside that sketch.
+        if context == "part" && !result.lost && result.status != "TIMEOUT" {
+            self.leave_sketch(&format!("{context} / {name}"));
+        }
         if context == "part" && self.options.select && !interactive && matches!(result.status, "NO_UI" | "UNAVAILABLE") {
             if let Some(baseline) = self.baseline {
                 self.restore_part(baseline, &format!("{context} / {name}"), false);
@@ -1004,6 +1087,9 @@ impl Sweep {
                     let again = self.attempt(id, frame, view, interactive);
                     if let Some(model) = self.part.as_ref() {
                         let _ = model.call("ClearSelection2", &[Arg::B(true)]);
+                    }
+                    if !again.lost && again.status != "TIMEOUT" {
+                        self.leave_sketch(&format!("{context} / {name}"));
                     }
                     let settled = matches!(again.status, "NO_UI" | "UNAVAILABLE");
                     if !settled || again.status == "OPENED_UI" || again.lost {
@@ -1022,6 +1108,9 @@ impl Sweep {
             self.reopen(context, id, frame, view, &tried, &mut result);
         }
         let Attempt { status, windows, stuck, modal, lost } = result;
+        if context == "part" && !lost && status != "TIMEOUT" {
+            self.leave_sketch(&format!("{context} / {name}"));
+        }
         // The command is closed: the main window should look as it did before it.
         let mut gone = Vec::new();
         if let (Some(f), Some(old), false) = (frame, chrome_before.as_ref(), lost) {
@@ -1062,7 +1151,8 @@ impl Sweep {
             if !interactive {
                 self.no_return_in_a_row += 1;
             }
-            if self.no_return_in_a_row < self.patience() {
+            // SOLIDWORKS answers, so this is no hang: the careful mode too goes on until three in a row.
+            if self.no_return_in_a_row < 3 {
                 problem(
                     "COMMAND_NO_RETURN",
                     "medium",
@@ -1124,6 +1214,7 @@ impl Sweep {
             note: if saved { String::new() } else { "SaveBMP вернул false".into() },
             scale: scale as u32,
             covered: sweep_core::protocol::covering(rect, &win::panels_beside(top, view)),
+            covered_on_top: true,
         }));
     }
 
