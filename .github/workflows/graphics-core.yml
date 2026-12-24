@@ -9,6 +9,7 @@ on:
       - experiments/native-arm64-fex/ui-lab/patches/cadmetalgl-*.patch
       - experiments/native-arm64-fex/ui-lab/tests/still-samples/**
       - experiments/native-arm64-fex/ui-lab/tests/visible-region/**
+      - experiments/native-arm64-fex/ui-lab/tests/moving-view/**
       - experiments/native-arm64-fex/try-*.sh
   workflow_dispatch:
 
@@ -105,6 +106,12 @@ jobs:
           done
           cp -r "$RUNNER_TEMP/released" "$RUNNER_TEMP/fixed" && cd "$RUNNER_TEMP/fixed"
           git apply "$patches/ui-lab/patches/cadmetalgl-reorder-holes.patch"
+      - name: Holes that stay until the next frame move with a document window
+        run: |
+          test="$FEX/ui-lab/tests/moving-view/run.py"
+          if python3 "$test" "$RUNNER_TEMP/fixed"; then exit 1; fi
+          git -C "$RUNNER_TEMP/fixed" apply "$GITHUB_WORKSPACE/$FEX/ui-lab/patches/cadmetalgl-moving-view.patch"
+          python3 "$test" "$RUNNER_TEMP/fixed"
       - name: The mask is Wine's visible region, and window events keep it so
         env:
           WINEDEBUG: -all
@@ -118,3 +125,22 @@ jobs:
           if xvfb-run -a python3 "$test" "$RUNNER_TEMP/fixed" --events old; then exit 1; fi
           echo "Both patches:"
           xvfb-run -a python3 "$test" "$RUNNER_TEMP/fixed"
+
+  mask-compile:
+    # The Objective-C side of the mask with its unreleased patches: only the compiler of macOS knows its headers.
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch and compile unix_window.m
+        run: |
+          git init -q "$RUNNER_TEMP/source" && cd "$RUNNER_TEMP/source"
+          git fetch -q --depth 1 https://github.com/MetalSharp/WineMetalGL 72df1b5d59ec6d7e4e8eb0514c2f3779a8170321
+          git checkout -q FETCH_HEAD
+          for patch in patches/winemetalgl-4.1.0-cadmetalgl patches/cadmetalgl-window-shape-holes \
+                       patches/cadmetalgl-swap-copy patches/cadmetalgl-choose-swap-copy \
+                       patches/cadmetalgl-moving-holes ui-lab/patches/cadmetalgl-moving-view; do
+            git apply --whitespace=nowarn --include=src/wine/unix/unix_window.m --include=src/wine/unix/wmgl_window.h \
+              "$GITHUB_WORKSPACE/$FEX/$patch.patch"
+          done
+          clang -arch arm64 -fobjc-arc -Wall -Werror -c -o "$RUNNER_TEMP/unix_window.o" src/wine/unix/unix_window.m
