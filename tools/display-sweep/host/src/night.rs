@@ -139,6 +139,8 @@ pub struct Options {
     pub keep_captures: bool,
     /// Run again the part commands that opened nothing in an earlier version without selections.
     pub retry_no_ui: bool,
+    /// --redo: part commands of an earlier part of the run to run again (their result was spoiled).
+    pub redo: Vec<String>,
     /// Run again the commands earlier runs found quiet (no window even with a selection).
     pub all_commands: bool,
     /// --budget-hours: the time limit, with known hangs left out as well (unless --all-commands).
@@ -830,6 +832,8 @@ fn plan(options: &Options, past: &crate::knowledge::Learner, history: &[Event], 
         }
         again = last.into_iter().filter(|((c, _), bare)| c == "part" && *bare).map(|(k, _)| k).collect();
     }
+    let redo = |name: &str| options.redo.iter().any(|r| r.trim_start_matches("swCommands_") == name.trim_start_matches("swCommands_"));
+    again.extend(done.done.iter().filter(|(c, n)| c == "part" && redo(n)).cloned());
     let mut learner = past.clone();
     learner.add_run(history);
     let known = learner.knowledge();
@@ -1524,6 +1528,7 @@ mod tests {
             shots_mb: 0,
             keep_captures: false,
             retry_no_ui: true,
+            redo: Vec::new(),
             all_commands: all,
             budget_hours: budget,
             max_gb: 4,
@@ -1582,6 +1587,9 @@ mod tests {
         assert!(quick.skip.contains("part\tswCommands_Fillet\n") && !quick.skip.contains("swCommands_ZoomIn") && quick.cached.is_empty());
         assert!(plan_skips(&options(Some(4.0), false), &past, &history, "swCommands_Loft"));
         assert!(!plan_skips(&options(None, true), &past, &history, "swCommands_ZoomIn"));
+        // --redo: a command this run did is run again.
+        let again = Options { redo: vec!["Fillet".into()], ..options(None, false) };
+        assert!(!plan_skips(&again, &past, &history, "swCommands_Fillet"));
     }
 
     fn plan_skips(o: &Options, past: &crate::knowledge::Learner, history: &[Event], name: &str) -> bool {

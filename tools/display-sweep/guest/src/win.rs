@@ -148,8 +148,9 @@ pub fn new_groups(before: &BTreeSet<u64>, after: &BTreeSet<u64>) -> Vec<(u64, Ve
     let mut groups: Vec<(u64, Vec<u64>)> = Vec::new();
     for &h in &fresh {
         let top = root(h);
-        // A tooltip comes and goes by itself: it is not what the command opened.
-        if class_of(hwnd(top)) == "tooltips_class32" {
+        // A tooltip comes and goes by itself: it is not what the command opened. SOLIDWORKS has a
+        // balloon of its own that nothing closes either (it ended a careful run, 24.12).
+        if ["tooltips_class32", "swBalloonTip"].contains(&class_of(hwnd(top)).as_str()) {
             continue;
         }
         // Only the highest new window of each branch starts a group.

@@ -4,7 +4,7 @@
 //!                       [--replay-host PATH] [--host-pid PID] [--wine-src DIR] [--risks FILE]
 //!                       [--baseline report.json] [--no-stubs] [--max-hours H] [--max-restarts N]
 //!                       [--hang-seconds S] [--launcher-app APP] [--restart-command SH] [--no-restart]
-//!                       [--resume RUN_DIR] [--no-shots] [--shots-max-mb MB] [--retry-no-ui] [--max-gb GB] [--budget-hours H] [--all-commands]
+//!                       [--resume RUN_DIR] [--no-shots] [--shots-max-mb MB] [--retry-no-ui] [--redo NAMES] [--max-gb GB] [--budget-hours H] [--all-commands]
 //!                       [-- GUEST ARGS...]
 //!   display-sweep night --full   everything at once: all contexts with the tester, every tab and
 //!                       the function tests (12 hours unless --max-hours says otherwise)
@@ -185,6 +185,7 @@ fn night(mut args: Args) -> Result<i32, String> {
         shots_mb: args.number("--shots-max-mb").unwrap_or(2000),
         keep_captures: args.flag("--keep-captures"),
         retry_no_ui: args.flag("--retry-no-ui"),
+        redo: args.take("--redo").map(|v| v.to_string_lossy().split(',').map(|n| n.trim().to_string()).collect()).unwrap_or_default(),
         max_gb: args.number("--max-gb").unwrap_or(4),
     };
     args.done()?;
