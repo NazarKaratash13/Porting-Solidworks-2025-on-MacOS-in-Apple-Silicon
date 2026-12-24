@@ -532,6 +532,7 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
     let k = view.scale.max(1);
     let reference = if k > 1 { imageops::resize(&reference, (reference.width() / k).max(1), (reference.height() / k).max(1), imageops::FilterType::Triangle) } else { reference };
     let scaled = imageops::resize(&crop, reference.width(), reference.height(), imageops::FilterType::Triangle);
+    panels_under_view(run, view, &reference, &scaled, &name, out);
     let mut options = options.clone();
     let (vw, vh) = ((view.view[2] - view.view[0]) as f32, (view.view[3] - view.view[1]) as f32);
     for c in &view.covered {
@@ -568,6 +569,128 @@ fn view_finding(run: &Run, view: &ViewRecord, options: &Options, out: &mut Vec<F
             .with_evidence(diff)
             .with_evidence(format!("captures/{:04}.png", view.seq)),
     );
+}
+
+/// Panels that lie over the graphics view (`view.covered`) are left out of the view comparison,
+/// and nothing else looked at their place on screen. When the Metal layer of the view is drawn on
+/// top of them, the screen shows the model where the panel should be and no check said a word.
+/// A panel shown on screen has its own borders and text there, so its place differs from what
+/// SOLIDWORKS drew into the view (SaveBMP draws the view alone, without panels):
+/// - the screen in the panel's place matches the model lines of the reference: the view covers it;
+/// - the reference has no lines there, the screen is just as empty, and its colour runs on from
+///   the view beside it with no edge: the bare view background, a heuristic. A shown panel with
+///   no text keeps its own fill and border, which the view beside it does not continue.
+///
+/// In runs that did not record the z-order (`covered_on_top` false), a window behind the view,
+/// which is meant to be hidden, may be among the panels: what is found there is only a heuristic.
+fn panels_under_view(run: &Run, view: &ViewRecord, reference: &RgbImage, scaled: &RgbImage, name: &str, out: &mut Vec<Finding>) {
+    const MIN_SIDE: u32 = 24;
+    const EMPTY_INK: u32 = 20;
+    let (rw, rh) = reference.dimensions();
+    let (vw, vh) = ((view.view[2] - view.view[0]) as f64, (view.view[3] - view.view[1]) as f64);
+    if vw <= 0.0 || vh <= 0.0 {
+        return;
+    }
+    let to_ref = |x: i32, span: f64, origin: i32, size: u32| (((x - origin) as f64 / span) * size as f64).round().clamp(0.0, size as f64) as u32;
+    let places: Vec<[u32; 4]> = view
+        .covered
+        .iter()
+        .map(|c| [to_ref(c[0], vw, view.view[0], rw), to_ref(c[1], vh, view.view[1], rh), to_ref(c[2], vw, view.view[0], rw), to_ref(c[3], vh, view.view[1], rh)])
+        .collect();
+    for (n, (c, &r)) in view.covered.iter().zip(&places).enumerate() {
+        if r[2] < r[0] + MIN_SIDE || r[3] < r[1] + MIN_SIDE {
+            continue; // Too thin to tell a panel from a border.
+        }
+        let piece = |img: &RgbImage| imageops::crop_imm(img, r[0], r[1], r[2] - r[0], r[3] - r[1]).to_image();
+        let (want, seen) = (piece(reference), piece(scaled));
+        let result = imagecmp::compare(&want, &seen, &Options { ignore: vec![], ..Options::default() });
+        let unsure = if view.covered_on_top { "" } else { "; прогон не записал порядок окон, это может быть окно позади вида, проверить глазами" };
+        let (severity, evidence, text) = match result.verdict {
+            Verdict::Match => (
+                if view.covered_on_top { Severity::High } else { Severity::Low },
+                if view.covered_on_top { "screen" } else { "heuristic" },
+                format!("на месте панели {c:?} экран показывает модель так, как её нарисовал SOLIDWORKS (совпало {:.0}% линий): панель под 3D-видом, её закрывает слой Metal{unsure}", result.recall * 100.0),
+            ),
+            Verdict::Inconclusive if result.screen_ink < EMPTY_INK && view_runs_on(scaled, r, &places) => (
+                Severity::Low,
+                "heuristic",
+                format!("на месте панели {c:?} на экране пусто, и цвет без края продолжает фон вида рядом: панели не видно (лежит под 3D-видом или не нарисовалась); эвристика, проверить глазами{unsure}"),
+            ),
+            _ => continue,
+        };
+        let crop = format!("views/{}-panel-{n}.png", name.trim_end_matches(".bmp"));
+        let _ = seen.save(run.dir.join(&crop));
+        out.push(
+            Finding::new("view", "PANEL_UNDER_VIEW", severity, format!("{} → панель {}×{}", view.scenario, c[2] - c[0], c[3] - c[1]), text, evidence)
+                .with_evidence(crop)
+                .with_evidence(format!("captures/{:04}.png", view.seq)),
+        );
+    }
+}
+
+/// Whether the screen in the place `r` (inside `image`, the view) carries on the view right beside
+/// it: along every row (or column) the band of `r` next to a free strip of the view has the strip's
+/// mean colour. The strip must lie in the view and outside every panel. A shown panel has a fill
+/// and a border of its own at that edge; a view gradient keeps its colour across the edge.
+/// A panel inside another panel (the tab column inside the Task Pane band) has no free view
+/// beside it: it is held against the view beside the smallest panel around it that has some.
+/// None of them has: not judged.
+fn view_runs_on(image: &RgbImage, r: [u32; 4], panels: &[[u32; 4]]) -> bool {
+    let area = |p: &[u32; 4]| u64::from(p[2] - p[0]) * u64::from(p[3] - p[1]);
+    let mut around: Vec<[u32; 4]> = panels.iter().copied().filter(|p| *p != r && p[0] <= r[0] && p[1] <= r[1] && p[2] >= r[2] && p[3] >= r[3]).collect();
+    around.sort_by_key(area);
+    std::iter::once(r).chain(around).find_map(|outer| runs_on_beside(image, r, outer, panels)).unwrap_or(false)
+}
+
+/// `view_runs_on` against the free view beside `outer` (which holds `r`, or is `r`): None when no
+/// side of `outer` has a free strip of view.
+fn runs_on_beside(image: &RgbImage, r: [u32; 4], outer: [u32; 4], panels: &[[u32; 4]]) -> Option<bool> {
+    const BAND: u32 = 8;
+    const TOLERANCE: f64 = 6.0;
+    let (w, h) = image.dimensions();
+    let mean = |x0: u32, y0: u32, x1: u32, y1: u32| -> [f64; 3] {
+        let mut sum = [0.0; 3];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = image.get_pixel(x, y).0;
+                for c in 0..3 {
+                    sum[c] += p[c] as f64;
+                }
+            }
+        }
+        let n = ((x1 - x0) * (y1 - y0)).max(1) as f64;
+        sum.map(|v| v / n)
+    };
+    let free = |s: [u32; 4]| panels.iter().all(|p| s[2] <= p[0] || s[0] >= p[2] || s[3] <= p[1] || s[1] >= p[3]);
+    let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|c| (a[c] - b[c]).abs() <= TOLERANCE);
+    let (bw, bh) = (BAND.min(r[2] - r[0]), BAND.min(r[3] - r[1]));
+    // (strip beside `outer` over the rows or columns of `r`, band of `r` on that side, row by row)
+    let mut sides = Vec::new();
+    if outer[2] + BAND <= w {
+        sides.push(([outer[2], r[1], outer[2] + BAND, r[3]], [r[2] - bw, r[1], r[2], r[3]], true));
+    }
+    if outer[0] >= BAND {
+        sides.push(([outer[0] - BAND, r[1], outer[0], r[3]], [r[0], r[1], r[0] + bw, r[3]], true));
+    }
+    if outer[3] + BAND <= h {
+        sides.push(([r[0], outer[3], r[2], outer[3] + BAND], [r[0], r[3] - bh, r[2], r[3]], false));
+    }
+    if outer[1] >= BAND {
+        sides.push(([r[0], outer[1] - BAND, r[2], outer[1]], [r[0], r[1], r[2], r[1] + bh], false));
+    }
+    let mut checked = false;
+    for (strip, band, rows) in sides.into_iter().filter(|(s, _, _)| free(*s)) {
+        checked = true;
+        let same = if rows {
+            (strip[1]..strip[3]).all(|y| close(mean(strip[0], y, strip[2], y + 1), mean(band[0], y, band[2], y + 1)))
+        } else {
+            (strip[0]..strip[2]).all(|x| close(mean(x, strip[1], x + 1, strip[3]), mean(x, band[1], x + 1, band[3])))
+        };
+        if !same {
+            return Some(false);
+        }
+    }
+    checked.then_some(true)
 }
 
 fn severity(word: &str) -> Severity {
@@ -847,6 +970,204 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A model drawn into a 200x100 reference, and the same view on a 600x300 screen at 2x
+    /// (view at [50, 25, 250, 125] of a [0, 0, 300, 150] frame). Lines are drawn from `from_x` on.
+    fn model(from_x: u32) -> (RgbImage, RgbImage) {
+        let mut reference = RgbImage::from_pixel(200, 100, Rgb([255, 255, 255]));
+        let mut screen = RgbImage::from_pixel(600, 300, Rgb([200, 200, 210]));
+        for (img, s, ox, oy) in [(&mut reference, 1u32, 0u32, 0u32), (&mut screen, 2, 100, 50)] {
+            for x in from_x..196 {
+                for y in [20u32, 50, 80] {
+                    img.put_pixel(ox + x * s, oy + y * s, Rgb([0, 0, 200]));
+                    img.put_pixel(ox + x * s + 1, oy + y * s, Rgb([0, 0, 200]));
+                }
+            }
+            for x in (from_x + 10..196).step_by(30) {
+                for y in 10..90u32 {
+                    img.put_pixel(ox + x * s, oy + y * s, Rgb([0, 0, 0]));
+                    img.put_pixel(ox + x * s, oy + y * s + 1, Rgb([0, 0, 0]));
+                }
+            }
+        }
+        (reference, screen)
+    }
+
+    /// What a FeatureManager panel looks like at screen [50, 25, 100, 125]: a light fill with rows
+    /// of text, drawn over whatever the view showed there.
+    fn draw_panel(screen: &mut RgbImage) {
+        draw_blank_panel(screen);
+        for row in (64..240u32).step_by(22) {
+            for x in (110..180u32).filter(|x| x % 3 != 0) {
+                for y in row..row + 8 {
+                    if (x + y) % 4 != 0 {
+                        screen.put_pixel(x, y, Rgb([20, 20, 20]));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same panel with no text and no border: only its own fill, so no ink at all.
+    fn draw_blank_panel(screen: &mut RgbImage) {
+        for x in 100..200u32 {
+            for y in 50..250u32 {
+                screen.put_pixel(x, y, Rgb([236, 236, 236]));
+            }
+        }
+    }
+
+    fn panel_findings(reference: &RgbImage, screen: &RgbImage, tag: &str) -> Vec<Finding> {
+        panel_findings_in(reference, screen, tag, true)
+    }
+
+    fn panel_findings_in(reference: &RgbImage, screen: &RgbImage, tag: &str, on_top: bool) -> Vec<Finding> {
+        let dir = temp(tag);
+        write_run(&dir, &[]);
+        reference.save(dir.join("views/view-02-part-iso.bmp")).unwrap();
+        screen.save(dir.join("captures/0004.png")).unwrap();
+        let view = ViewRecord {
+            seq: 4,
+            scenario: "part-iso".into(),
+            bmp: "C:\\DisplaySweep\\x\\view-02-part-iso.bmp".into(),
+            view: [50, 25, 250, 125],
+            frame: [0, 0, 300, 150],
+            saved: true,
+            note: String::new(),
+            scale: 0,
+            covered: vec![[50, 25, 100, 125]],
+            covered_on_top: on_top,
+        };
+        let run = Run { dir: dir.clone(), events: vec![] };
+        let mut out = Vec::new();
+        let mut compared = (0, 0);
+        view_finding(&run, &view, &Options { ignore: vec![], ..Options::default() }, &mut out, &mut compared);
+        assert_eq!(compared.0, 1);
+        if out.iter().any(|f| f.kind == "PANEL_UNDER_VIEW") {
+            assert!(dir.join("views/view-02-part-iso-panel-0.png").is_file());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_panel_hidden_under_the_view_is_reported() {
+        // The model runs under the panel. Shown, the panel hides those lines: no finding, and
+        // the rest of the view matches.
+        let (reference, mut screen) = model(4);
+        let hidden = panel_findings(&reference, &screen, "panel-hidden");
+        assert_eq!(hidden.iter().map(|f| (f.kind.as_str(), f.severity)).collect::<Vec<_>>(), [("PANEL_UNDER_VIEW", Severity::High)], "{hidden:?}");
+        assert!(hidden[0].detail.contains("Metal"));
+        draw_panel(&mut screen);
+        let shown = panel_findings(&reference, &screen, "panel-shown");
+        assert!(shown.is_empty(), "{shown:?}");
+        // The model ends right of the panel: an empty place where the panel should be is still
+        // told (as a heuristic), and a panel that shows its text is not.
+        let (reference, screen) = model(60);
+        let empty = panel_findings(&reference, &screen, "panel-empty");
+        assert_eq!(empty.iter().map(|f| (f.kind.as_str(), f.severity, f.verified.as_str())).collect::<Vec<_>>(), [("PANEL_UNDER_VIEW", Severity::Low, "heuristic")], "{empty:?}");
+        let mut text = screen.clone();
+        draw_panel(&mut text);
+        assert!(panel_findings(&reference, &text, "panel-text").is_empty());
+        // A shown panel with no text and no model lines near it keeps its own fill and border:
+        // the view beside it does not run on into it (review of PR #32).
+        let mut blank = screen.clone();
+        draw_blank_panel(&mut blank);
+        let blank = panel_findings(&reference, &blank, "panel-blank");
+        assert!(blank.is_empty(), "{blank:?}");
+        // Same fill as the view but its own border: shown.
+        let mut bordered = screen;
+        for x in 100..200u32 {
+            for y in [50u32, 51, 248, 249] {
+                bordered.put_pixel(x, y, Rgb([160, 160, 160]));
+            }
+        }
+        for y in 50..250u32 {
+            for x in [100u32, 101, 198, 199] {
+                bordered.put_pixel(x, y, Rgb([160, 160, 160]));
+            }
+        }
+        assert!(panel_findings(&reference, &bordered, "panel-bordered").is_empty());
+    }
+
+    /// The Task Pane as SOLIDWORKS lays it out at the right of a 1620x964 view: the pane band
+    /// [1498, 121, 1798, 1085] and, inside it at the right edge, its column of tabs
+    /// [1768, 121, 1798, 1085]. The view background is a vertical gradient; the model lies left.
+    fn task_pane_findings(pane: Option<[u8; 3]>, column: Option<([u8; 3], bool)>, tag: &str) -> Vec<Finding> {
+        let (w, h) = (1620u32, 964u32);
+        let mut reference = RgbImage::from_pixel(w, h, Rgb([255, 255, 255]));
+        let mut screen = RgbImage::from_fn(w, h, |_, y| {
+            let t = y as f32 / h as f32;
+            Rgb([(180.0 + 70.0 * t) as u8, (200.0 + 50.0 * t) as u8, (230.0 + 22.0 * t) as u8])
+        });
+        for img in [&mut reference, &mut screen] {
+            for x in 200..1000u32 {
+                for y in [300u32, 600] {
+                    img.put_pixel(x, y, Rgb([0, 0, 0]));
+                }
+            }
+        }
+        // A shown panel: its fill and rows of marks (text in the pane, icons in the tab column).
+        let mut paint = |x0: u32, x1: u32, fill: [u8; 3], step: u32| {
+            for x in x0..x1 {
+                for y in 0..h {
+                    let mark = step > 0 && (y % step.max(1)) < 6 && x > x0 + 4 && x + 4 < x1 && (x + y) % 3 != 0;
+                    screen.put_pixel(x, y, if mark { Rgb([30, 30, 30]) } else { Rgb(fill) });
+                }
+            }
+        };
+        if let Some(fill) = pane {
+            paint(1320, 1590, fill, 18);
+        }
+        if let Some((fill, icons)) = column {
+            paint(1590, 1620, fill, if icons { 40 } else { 0 });
+        }
+        let dir = temp(tag);
+        write_run(&dir, &[]);
+        let view = ViewRecord {
+            seq: 5,
+            scenario: "part-iso".into(),
+            bmp: "C:\\DisplaySweep\\x\\view-03-part-iso.bmp".into(),
+            view: [178, 121, 1798, 1085],
+            frame: [0, 0, 1800, 1120],
+            saved: true,
+            note: String::new(),
+            scale: 1,
+            covered: vec![[1498, 121, 1798, 1085], [1768, 121, 1798, 1085]],
+            covered_on_top: true,
+        };
+        let run = Run { dir: dir.clone(), events: vec![] };
+        let mut out = Vec::new();
+        panels_under_view(&run, &view, &reference, &screen, "view-03-part-iso.bmp", &mut out);
+        fs::remove_dir_all(&dir).unwrap();
+        out
+    }
+
+    #[test]
+    fn the_tab_column_inside_the_task_pane_band_is_judged_too() {
+        let subjects = |out: &[Finding]| out.iter().map(|f| (f.kind.clone(), f.subject.clone(), f.severity)).collect::<Vec<_>>();
+        let low = |what: &str| ("PANEL_UNDER_VIEW".to_string(), format!("part-iso → панель {what}"), Severity::Low);
+        // The pane is shown, its tab column is not: the column has no free view beside it, and is
+        // held against the view left of the pane (review of PR #32: it was missed after 296e785).
+        let column_hidden = task_pane_findings(Some([245, 245, 245]), None, "taskpane-column");
+        assert_eq!(subjects(&column_hidden), [low("30×964")], "{column_hidden:?}");
+        // Neither shows: both are told.
+        let both = task_pane_findings(None, None, "taskpane-both");
+        assert_eq!(subjects(&both), [low("300×964"), low("30×964")], "{both:?}");
+        // Both shown, with icons or blank in its own fill: nothing.
+        assert!(task_pane_findings(Some([245, 245, 245]), Some(([225, 228, 232], true)), "taskpane-shown").is_empty());
+        let blank = task_pane_findings(Some([245, 245, 245]), Some(([225, 228, 232], false)), "taskpane-blank");
+        assert!(blank.is_empty(), "{blank:?}");
+    }
+
+    #[test]
+    fn without_the_z_order_a_window_over_the_model_is_only_a_hint() {
+        // Older runs may list a window behind the view (meant to be hidden by it) among the panels.
+        let (reference, screen) = model(4);
+        let found = panel_findings_in(&reference, &screen, "panel-old-run", false);
+        assert_eq!(found.iter().map(|f| (f.kind.as_str(), f.severity, f.verified.as_str())).collect::<Vec<_>>(), [("PANEL_UNDER_VIEW", Severity::Low, "heuristic")], "{found:?}");
+        assert!(found[0].detail.contains("порядок окон"));
+    }
+
     #[test]
     fn a_view_missing_lines_is_reported_with_a_diff_picture() {
         let dir = temp("view");
@@ -878,6 +1199,7 @@ mod tests {
             note: String::new(),
             scale: 0,
             covered: vec![],
+            covered_on_top: true,
         };
         let run = Run { dir: dir.clone(), events: vec![] };
         let mut out = Vec::new();

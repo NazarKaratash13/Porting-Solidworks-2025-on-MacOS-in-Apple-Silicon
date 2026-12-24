@@ -1163,6 +1163,7 @@ impl Sweep {
             note: if saved { String::new() } else { "SaveBMP вернул false".into() },
             scale: scale as u32,
             covered: sweep_core::protocol::covering(rect, &win::panels_beside(top, view)),
+            covered_on_top: true,
         }));
     }
 
