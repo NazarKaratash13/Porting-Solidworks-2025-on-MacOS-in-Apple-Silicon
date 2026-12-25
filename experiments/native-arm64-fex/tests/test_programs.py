@@ -577,6 +577,10 @@ class ProductTests(unittest.TestCase):
                           '"Dynamic Highlight"=dword:00000001', ""])
         self.assertEqual(launch.highlight_lines(product, {"hover_highlight": False}), [])
 
+    def test_an_unchanged_model_is_kept_unless_the_config_says_no(self):
+        self.assertEqual(launch.graphics_flags({}), launch.FLAGS | {"WINEMETALGL_SCENE_REUSE": "1"})
+        self.assertEqual(launch.graphics_flags({"scene_reuse": False}), launch.FLAGS | {"WINEMETALGL_SCENE_REUSE": "0"})
+
     def test_refuses_what_is_not_solidworks(self):
         for cfg in ({"year": 2018}, {"year": "2025"}, {"year": True}, {"program": "drive_c/../../bin/SLDWORKS.exe"},
                     {"program": "drive_c/windows/notepad.exe"}, {"program": "/Applications/SLDWORKS.exe"}):
