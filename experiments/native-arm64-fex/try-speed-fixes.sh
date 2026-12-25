@@ -88,7 +88,7 @@ build() {  # MODULE PATCH...
 }
 build user32 user32-mdi-children.patch user32-hook-module-cache.patch; user32=$built
 build windowscodecs windowscodecs-component-cache.patch; windowscodecs=$built
-build kernelbase kernelbase-last-locale.patch; kernelbase=$built
+build kernelbase kernelbase-last-locale.patch kernelbase-clang-import.patch; kernelbase=$built
 
 # 2. The package copy with the new modules and their checksums.
 rm -rf "$release_copy"

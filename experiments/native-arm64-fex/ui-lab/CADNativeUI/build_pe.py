@@ -40,7 +40,8 @@ from build import REV
 HERE = Path(__file__).resolve().parent
 PATCHES = {"mshtml": ["mshtml-document-open-null.patch"], "ntdll": ["ntdll-arm64ec-exec-tracking.patch"],
            "user32": ["user32-mdi-children.patch", "user32-hook-module-cache.patch"],
-           "windowscodecs": ["windowscodecs-component-cache.patch"], "kernelbase": ["kernelbase-last-locale.patch"]}
+           "windowscodecs": ["windowscodecs-component-cache.patch"],
+           "kernelbase": ["kernelbase-last-locale.patch", "kernelbase-clang-import.patch"]}
 
 
 def main():
