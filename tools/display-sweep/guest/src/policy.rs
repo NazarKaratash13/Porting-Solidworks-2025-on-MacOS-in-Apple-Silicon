@@ -28,6 +28,9 @@ pub const CAREFUL_DENY: &[&str] = &[
     "template", "default", "language", "performance", "benchmark", "subscri", "serial", "transfer", "register", "make",
     // A design table opens Excel, where the user may have their own workbook.
     "designtable", "design_table", "excel",
+    // Edit_Familytable: in an unsaved part the launcher's table service then keeps SOLIDWORKS from
+    // closing (25.12, fixed in PR 43, not yet in a released build).
+    "familytable",
 ];
 
 /// Whole names (after swCommands_) of toolbars and CommandManager tabs. They are not commands:
