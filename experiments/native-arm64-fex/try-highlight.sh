@@ -22,10 +22,10 @@
 # folder. It has names of calls, numbers and hashes, no shaders and nothing of the model. SOLIDWORKS is slower meanwhile.
 set -eu
 guide=$(cd "$(dirname "$0")" && pwd -P)
-export TRY_CORE_NAME=highlight TRY_CORE_PATCHES="cadmetalgl-smooth-present cadmetalgl-still-samples \
-cadmetalgl-geometry-scratch ${TRY_CORE_PATCHES:-} cadmetalgl-frame-compare cadmetalgl-scene-reuse"
+export TRY_CORE_NAME=highlight TRY_CORE_PATCHES="cadmetalgl-finer-shadows cadmetalgl-still-samples-over \
+${TRY_CORE_PATCHES:-} cadmetalgl-frame-compare cadmetalgl-scene-reuse"
 if [ -n "${LLVM_BIN:-}" ] && [ -n "${WINE_HEADERS:-}" ]; then
-    export TRY_BRIDGE_PATCHES="ancestor-regions still-frames ${TRY_BRIDGE_PATCHES:-}"
+    export TRY_BRIDGE_PATCHES="still-frames-count reorder-holes moving-view ${TRY_BRIDGE_PATCHES:-}"
 fi
 mode=""
 case "${1:-}" in
