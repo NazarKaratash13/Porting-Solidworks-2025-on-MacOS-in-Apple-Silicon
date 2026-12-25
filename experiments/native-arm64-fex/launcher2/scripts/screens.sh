@@ -34,7 +34,7 @@ export PORT_LAUNCHER_HOME="$work/launcher"
 [[ -z "${3:-}" ]] || export PORT_SNAPSHOT_LANGS="$3"
 touch "$work/started"
 code=0
-CFLOG_FORCE_STDERR=1 "$ROOT/build/Port Launcher Preview.app/Contents/MacOS/PortLauncher" --snapshot "$OUT" || code=$?
+"$ROOT/build/Port Launcher Preview.app/Contents/MacOS/PortLauncher" --snapshot "$OUT" || code=$?
 [[ $code -ne 0 ]] || exit 0
 echo "The launcher died. Pictures made before that:" $(ls "$OUT" 2>/dev/null) >&2
 # macOS writes its crash report a little later; without it the log would only say that the app died.
