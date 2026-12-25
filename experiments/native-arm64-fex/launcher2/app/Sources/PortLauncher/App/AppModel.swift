@@ -23,6 +23,7 @@ final class AppModel {
     let launches: LaunchController
     let updates: UpdateController
     let recovery = RecoveryController()
+    let incidents = IncidentController()
     let installer = InstallerModel()
     let mover = MoveController()
     let projects = ProjectsModel()
@@ -80,6 +81,7 @@ final class AppModel {
         files.restore(view: settings.launcher.fileView, sort: settings.launcher.fileSort)
         launches.model = self
         updates.model = self
+        incidents.model = self
         installer.model = self
         recovery.model = self
         mover.model = self
@@ -88,7 +90,7 @@ final class AppModel {
 
     static var emptySettings: PortSettings {
         // The core gives defaults even without a file; this is only for a core that failed to start.
-        try! JSONDecoder().decode(PortSettings.self, from: Data(#"{"launcher":{"language":"auto","appearance":"auto","check_updates":true,"channel":"stable","finder_integration":true,"feeds":[],"page":"files","focus_product":"solidworks","file_view":"list","file_sort":"modified"},"programs":{},"default_programs":{},"integrations":{}}"#.utf8))
+        try! JSONDecoder().decode(PortSettings.self, from: Data(#"{"launcher":{"language":"auto","appearance":"auto","check_updates":true,"channel":"stable","finder_integration":true,"reports":"ask","feeds":[],"page":"files","focus_product":"solidworks","file_view":"list","file_sort":"modified"},"programs":{},"default_programs":{},"integrations":{}}"#.utf8))
     }
 
     // MARK: Start
@@ -122,6 +124,7 @@ final class AppModel {
         updates.start()
         await projects.reload()
         projects.startAutosaving()
+        incidents.check()
         if env.arguments.contains("--launch"), let program = defaultProgram(of: "solidworks") {
             launchWithoutFile(program)
         }

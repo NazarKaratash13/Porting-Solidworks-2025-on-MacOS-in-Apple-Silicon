@@ -51,6 +51,9 @@ pub struct Launcher {
     pub channel: String,
     #[serde(default = "yes")]
     pub finder_integration: bool,
+    /// Reports about crashes: "ask", "always", "never".
+    #[serde(default = "ask")]
+    pub reports: String,
     #[serde(default)]
     pub skipped_version: Option<String>,
     /// Feeds a signed feed moved us to (newest first); empty = the ones in Info.plist.
@@ -80,6 +83,9 @@ fn auto() -> String {
 }
 fn yes() -> bool {
     true
+}
+fn ask() -> String {
+    "ask".into()
 }
 fn stable() -> String {
     "stable".into()

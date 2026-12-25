@@ -13,6 +13,7 @@ struct ModalView: View {
         case .rollback(let version): RollbackDialog(version: version)
         case .activity(let product): ActivityDialog(product: product)
         case .report: ReportDialog()
+        case .incident(let incident): IncidentDialog(incident: incident)
         case .prepare(let program): PrepareDialog(program: program)
         case .launchWithoutFile: LaunchWithoutFileDialog()
         case .betaInfo(let product): BetaInfoDialog(product: product)

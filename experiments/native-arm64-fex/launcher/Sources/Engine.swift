@@ -236,6 +236,8 @@ final class Engine: ObservableObject {
         config["runtime_cache"] = runtimeCache.path
         config["usage_file"] = usageFile.path
         config["steps_file"] = stepsFile.path
+        // What went wrong in a session is written down here (incidents.py). "incidents": false in config.json: nothing.
+        config["incidents"] = config["incidents"] as? Bool == false ? nil : logs.appendingPathComponent("incidents", isDirectory: true).path
         config["print_jobs"] = support.appendingPathComponent("print-jobs", isDirectory: true).path
         if config["home_drive"] == nil { config["home_drive"] = "H" }
         if config["root_drive"] == nil { config["root_drive"] = "Z" }

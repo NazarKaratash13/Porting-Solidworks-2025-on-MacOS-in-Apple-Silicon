@@ -99,6 +99,7 @@ final class LaunchController {
             closeSteps(of: i, as: "error", code: code)
             // A program that was ready and quit later is not a failed start any more, but the user should know.
             if !sessions[i].steps.isEmpty { stripID = id }
+            model?.incidents.check()
             CoreAPI.recordLaunch(program: sessions[i].program.id, ok: false, code: code)
             // A launch without a file and without the strip has no place for the failure: say it where the user looks.
             if sessions[i].document == nil, stripID != id, let model {
@@ -107,6 +108,7 @@ final class LaunchController {
                 model.show(notice: "\(model.title(of: sessions[i].program)) — \(reason)\(more)")
             }
         case .exited:
+            model?.incidents.check()
             if case .failed = sessions[i].state { break }
             sessions[i].state = .stopped
             closeSteps(of: i, as: "skipped")

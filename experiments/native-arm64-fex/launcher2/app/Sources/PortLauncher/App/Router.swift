@@ -29,6 +29,7 @@ enum Modal: Identifiable, Sendable {
     case rollback(String)
     case activity(product: String)
     case report
+    case incident(Incident)
     case prepare(Program)
     case launchWithoutFile
     case betaInfo(product: String)
@@ -54,6 +55,7 @@ enum Modal: Identifiable, Sendable {
         case .rollback(let v): "rollback-\(v)"
         case .activity(let p): "activity-\(p)"
         case .report: "report"
+        case .incident(let i): "incident-\(i.id)"
         case .prepare(let p): "prepare-\(p.id)"
         case .launchWithoutFile: "launch-without-file"
         case .betaInfo(let p): "beta-\(p)"
