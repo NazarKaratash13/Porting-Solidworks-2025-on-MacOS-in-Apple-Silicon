@@ -17,27 +17,33 @@ final class NativeEngine: PortEngine {
     private var products: [UUID: String] = [:]
     private var activity: AnyCancellable?
     nonisolated let kind = "python"
-    nonisolated let capabilities = EngineCapabilities(prepares: false)
+    /// `prepare` works, but SOLIDWORKS started no faster after it (33.8 s against 33.7, 25 December 2026), so the
+    /// launcher does not offer it.
+    nonisolated let capabilities = EngineCapabilities(movesFiles: true, prepares: false)
 
-    nonisolated func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent> {
+    func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent> {
         let (stream, events) = AsyncStream.makeStream(of: LaunchEvent.self)
-        Task { @MainActor in
-            products[request.id] = request.program.product
-            switch request.program.product {
-            case "ansys-student":
+        products[request.id] = request.program.product
+        switch request.program.product {
+        case "ansys-student":
+            Task {
                 let arguments = request.arguments
                 let language = arguments.firstIndex(of: "--ansys-language").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
                 await supervise(events) { await self.backend.launchAnsys(language: language) }
-            case Program.customProduct:
+            }
+        case Program.customProduct:
+            Task {
                 guard let prefix = request.program.prefix, let executable = request.program.executable else {
                     events.yield(.failed(code: "handover_failed", detail: nil))
                     events.finish()
                     return
                 }
                 await supervise(events) { await self.backend.launchOther(prefix: prefix, executable: executable) }
-            default:
-                launchSolidworks(request, events)
             }
+        default:
+            // launch() is already on the main actor. Enter the existing supervisor queue in the
+            // order Finder delivered the files, before recents work or an unrelated actor task.
+            launchSolidworks(request, events)
         }
         events.onTermination = { [weak self] _ in
             Task { @MainActor in
@@ -117,7 +123,25 @@ final class NativeEngine: PortEngine {
     }
 
     nonisolated func prepare(_ program: Program) -> AsyncStream<PrepareEvent> {
-        AsyncStream { $0.finish() }
+        let (stream, events) = AsyncStream.makeStream(of: PrepareEvent.self)
+        guard program.product == "solidworks", let prefix = program.prefix else {
+            events.yield(.failed("unsupported"))
+            events.finish()
+            return stream
+        }
+        // The window that shows it was closed: stop after the part being compiled.
+        events.onTermination = { reason in
+            if case .cancelled = reason { Task { @MainActor in self.backend.cancelPrepare() } }
+        }
+        Task { @MainActor in
+            defer { events.finish() }
+            switch await backend.prepare(prefix: prefix, progress: { events.yield(.progress($0 ?? 0)) }) {
+            case .done(let count): events.yield(.finished(count))
+            case .cancelled: break
+            case .failed(let reason): events.yield(.failed(reason))
+            }
+        }
+        return stream
     }
 
     // The production installer is the PR #9 wizard presented in the launcher window.
@@ -130,5 +154,48 @@ final class NativeEngine: PortEngine {
 
     func showInstallerWizard() async {}
     func cancelInstall() async {}
+
+    // MARK: Moving
+
+    nonisolated func move(_ items: [MoveItem], to folder: URL) -> AsyncStream<MoveEvent> {
+        let (stream, events) = AsyncStream.makeStream(of: MoveEvent.self)
+        Task { @MainActor in
+            defer { events.finish() }
+            for item in items {
+                let end = await backend.move(item.path, to: folder, name: item.name) { stage, fraction in
+                    events.yield(.progress(path: item.path, stage: stage, fraction: fraction))
+                }
+                switch end {
+                case .done(let path, let left):
+                    events.yield(.moved(from: item.path, to: path ?? folder.appendingPathComponent(item.name).path, kept: left != nil))
+                case .cancelled:
+                    events.yield(.cancelled)
+                    return
+                case .failed(let reason):
+                    events.yield(.failed(reason))
+                    return
+                }
+            }
+            events.yield(.finished)
+        }
+        return stream
+    }
+
+    func cancelMove() async { backend.cancelMove() }
+
+    func keptFolders() async -> [KeptFolder] { backend.keptFolders.map { KeptFolder(old: $0.old, current: $0.current) } }
+
+    func restore(_ kept: KeptFolder) async -> String? { Self.reason(await backend.restoreFolder(old: kept.old)) }
+
+    func discard(_ kept: KeptFolder) async -> String? {
+        let end = await backend.discardFolder(old: kept.old)
+        if case .done(_, let left?) = end { return left }
+        return Self.reason(end)
+    }
+
+    private static func reason(_ end: PortBackend.MoveEnd) -> String? {
+        if case .failed(let reason) = end { return reason }
+        return nil
+    }
 }
 #endif

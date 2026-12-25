@@ -44,7 +44,7 @@ import Testing
         let documents = dir.appendingPathComponent("documents")
         for folder in [legacy, left, documents] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
         try JSONSerialization.data(withJSONObject: ["prefix": prefix.path]).write(to: legacy.appendingPathComponent("config.json"))
-        let file = left.appendingPathComponent("AutoRecover of Propeller.SLDPRT.swar")
+        let file = left.appendingPathComponent("Авто-восстановление Выкл Propeller.SLDPRT.swar")
         try Data("geometry".utf8).write(to: file)
         try fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: file.path)
         try CoreAPI.configure(.init(data: dir.appendingPathComponent("data"), legacy: legacy,

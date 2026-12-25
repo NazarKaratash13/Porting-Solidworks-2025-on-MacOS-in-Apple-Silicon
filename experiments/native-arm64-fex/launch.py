@@ -49,7 +49,11 @@ FLAGS = dict.fromkeys((
            # A view nobody turns is drawn 16 more times, each shifted by a part of a pixel, and shows
            # their average (patches/cadmetalgl-still-samples.patch and -still-frames.patch):
            # more samples than any Apple GPU has, and none of their cost while it moves.
-           "WINEMETALGL_STILL_SAMPLES": "16"}
+           "WINEMETALGL_STILL_SAMPLES": "16",
+           # The shadow of the whole model is one 1024x1024 map, and its edges are staircases. This draws
+           # it twice as fine (patches/cadmetalgl-finer-shadows.patch; an older core ignores it).
+           # Up to 4; --gl-env WINEMETALGL_SHADOW_MAP_SCALE=1 leaves it as SOLIDWORKS asked.
+           "WINEMETALGL_SHADOW_MAP_SCALE": "2"}
 
 
 def digest(path):
@@ -609,6 +613,21 @@ def registry_defaults(path):
     return keys
 
 
+def registry_values(path, key):
+    """{lower-case name: data as the file has it} of one key of a Wine registry file; {} without the file or the key."""
+    head, values, inside = f"[{key}]".replace("\\", "\\\\").lower(), {}, False
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return {}
+    for line in lines:
+        if line.startswith("["):
+            inside = line.lower().startswith(head)
+        elif inside and (match := re.match(r'"([^"]*)"=(.*)', line)):
+            values[match[1].lower()] = match[2]
+    return values
+
+
 # Windows resizes child windows while they are dragged; Wine's prefixes come with that off. SOLIDWORKS's Task Pane
 # then kept its width until the mouse button went up, and the frame drawn meanwhile was under the model view.
 LIVE_RESIZING = [r"[HKEY_CURRENT_USER\Control Panel\Desktop]", '"DragFullWindows"="1"', ""]
@@ -625,6 +644,41 @@ def highlight_lines(product, cfg):
     if not cfg.get("hover_highlight", True):
         return []
     return [f"[{product.file_key}\\Edges]", '"Dynamic Highlight"=dword:00000001', ""]
+
+
+# Files of the auto-recover (Options > Backup/Recover). SOLIDWORKS 2025 tries to write one at every interval, but refuses
+# without a message while "Backup directory" is empty, though the setting is about backup copies. After four refusals it
+# stops trying: AutoRecover Mode 0, AutoRecoverModeChanged 1. Its options page writes the folder when it is closed with OK;
+# in a prefix where nobody did that the folder stays empty. Here it gets the folder SOLIDWORKS made in its own TEMP: with
+# backups on, SOLIDWORKS removes old documents from it, so it must never be a folder of the user. A folder that is set is
+# left alone, and so is auto-recover that the user switched off (AutoRecoverModeChanged 0).
+# "recovery_folder": false in the config changes nothing.
+def recovery_lines(product, cfg, prefix):
+    if not cfg.get("recovery_folder", True):
+        return []
+    key = product.file_key + r"\General"
+    now = registry_values(prefix / "user.reg", key.removeprefix("HKEY_CURRENT_USER\\"))
+    if now.get("backup directory", '""') != '""':
+        return []
+    made = [made for made in (prefix / "drive_c/users").glob("*/AppData/Local/Temp/SWBackupDirectory/swxauto*")
+            if made.is_dir() and not made.parents[4].is_symlink() and not made.parent.is_symlink()]
+    if not made:
+        return []  # before SOLIDWORKS's first start; the next one finds it
+    folder = max(made, key=lambda made: made.stat().st_mtime).parent
+    guest = "C:\\" + "\\".join(folder.relative_to(prefix / "drive_c").parts)
+    if not guest.isascii():
+        return []  # import_lines writes ASCII
+    lines = [f"[{key}]", '"Backup directory"="' + guest.replace("\\", "\\\\") + '"']
+    if (now.get("autorecover mode"), now.get("autorecovermodechanged")) == ("dword:00000000", "dword:00000001"):
+        lines += ['"AutoRecover Mode"=dword:00000001', '"AutoRecoverModeChanged"=dword:00000000']
+    return lines + [""]
+
+
+# SOLIDWORKS draws the whole model again for each step of that highlight. A model that came out the same twice in a row is
+# kept instead (patches/cadmetalgl-scene-reuse.patch; an older core ignores it). Only for SOLIDWORKS, where it was tried:
+# FLAGS also serve the other programs. "scene_reuse": false in the config or --gl-env WINEMETALGL_SCENE_REUSE=0 turns it off.
+def graphics_flags(cfg):
+    return FLAGS | {"WINEMETALGL_SCENE_REUSE": "1" if cfg.get("scene_reuse", True) else "0"}
 
 
 FORCE_RENDER_SYSTEM = "Force RenderSystem"
@@ -1022,7 +1076,7 @@ def main():
               "glu32.dll": "glu32.dll"}
     env = {k:v for k,v in os.environ.items() if not k.startswith(
            ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_", "CADNATIVEUI_"))}
-    env.update(FLAGS)
+    env.update(graphics_flags(cfg))
     if args.gl_stats:
         env.update(WINEMETALGL_STATS="1", WINEMETALGL_LOG="perf:2")
     if args.gl_log:
@@ -1110,6 +1164,7 @@ def main():
         preferences = graphics_lines(args.graphics, product, args.smooth_view) if args.graphics else []
         if release:
             preferences += LIVE_RESIZING + FONT_REPLACEMENTS + highlight_lines(product, cfg)
+            preferences += recovery_lines(product, cfg, prefix)
         if preferences and not args.check_profile:
             reg.import_lines(preferences, prefix / "drive_c")
         if args.taskpane_candidate or args.taskpane_gecko:
@@ -1150,6 +1205,16 @@ def main():
                     # SOLIDWORKS hung opening an assembly. "flush_trylock": false waits as before.
                     if cfg.get("flush_trylock", True):
                         process_env["CADNATIVEUI_FLUSH_TRYLOCK"] = "1"
+                    # CADNATIVEUI_FRAME_EDGES: the main window is resized by a band inside each edge and
+                    # corner (ui-lab/CADNativeUI/win32u-solidworks-frame-edges.patch); before, only by a
+                    # line of one pixel. "frame_edges": false in the config does as before.
+                    if cfg.get("frame_edges", True):
+                        process_env["CADNATIVEUI_FRAME_EDGES"] = "1"
+                    # winemac.so drops a command of the macOS menu bar while a dialog of SOLIDWORKS has
+                    # disabled its window, or when its menu has changed (winemac-native-menu-target.patch).
+                    # "menu_guard": false delivers every command as before.
+                    if not cfg.get("menu_guard", True):
+                        process_env["CADNATIVEUI_MENU_GUARD"] = "0"
                     if com_bridge and cache and design_tables_enabled(cfg):
                         process_env["CADNATIVEUI_DESIGN_TABLES"] = "1"
                     if cfg.get("menu_icons", True) and cache:

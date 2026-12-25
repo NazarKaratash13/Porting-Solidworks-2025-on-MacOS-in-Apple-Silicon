@@ -259,6 +259,10 @@ struct ProgramsView: View {
             text = engine.t(stage == "toolbox" ? .stageToolbox : .stagePrefix)
             detail = name
             fraction = part
+        case .preparing(let prefix, let part):
+            text = engine.t(.stagePrefix)
+            detail = short(prefix)
+            fraction = part
         }
         return HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 6) {

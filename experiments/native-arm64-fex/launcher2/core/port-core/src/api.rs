@@ -93,6 +93,12 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             legacy::remove_custom(&state::roots()?, &arg::<String>(args, "program")?)?;
             to(true)
         }
+        "programs.moved" => {
+            let (roots, old, new) = (state::roots()?, arg::<String>(args, "from")?, arg::<String>(args, "to")?);
+            legacy::moved(&roots, &old, &new)?;
+            recents::moved(&roots, &old, &new)?;
+            to(true)
+        }
         "programs.record_launch" => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
             legacy::record_launch(&state::roots()?, &arg::<String>(args, "program")?, arg(args, "ok")?, opt(args, "code"), now)?;
@@ -176,7 +182,9 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             } else {
                 serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?
             };
-            to(autorecover::snapshot(&roots, &list.programs, &session_drives(&roots, &list), &policy)?)
+            let drives = session_drives(&roots, &list);
+            let recent = || recents::list(&roots, &list.programs, &drives, 4 * recents::LIMIT).into_iter().map(|e| e.path).collect();
+            to(autorecover::snapshot(&roots, &list.programs, &drives, &policy, recent)?)
         }
         "autorecover.status" => {
             let roots = state::roots()?;

@@ -35,6 +35,7 @@ let package = Package(
             linkerSettings: backend.map { [.unsafeFlags(["-L", $0]), .linkedLibrary("SWPortBackend"), .linkedLibrary("z")] } ?? []
         ),
         .testTarget(name: "PortKitTests", dependencies: ["PortKit"]),
+        .testTarget(name: "FinderEntryTests", dependencies: ["PortLauncher", "PortKit"]),
     ],
     swiftLanguageModes: [.v6]
 )

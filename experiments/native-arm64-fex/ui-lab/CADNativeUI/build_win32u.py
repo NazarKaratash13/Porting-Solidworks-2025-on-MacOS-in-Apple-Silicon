@@ -15,6 +15,13 @@ loaders and bundle metadata copied and only win32u.so rebuilt
 - win32u-solidworks-region-redraw.patch (also CADNATIVEUI_SW_COMPAT=1): what a
   SetWindowRgn without redraw reveals is repainted by the next call with redraw
   (PropertyManager blank after the main window came back from minimized).
+- win32u-solidworks-frame-edges.patch (CADNATIVEUI_FRAME_EDGES=1): the main window,
+  which has a sizing border but no title bar of macOS, is resized by a band inside
+  each of its edges and corners (before: one pixel).
+- win32u-solidworks-reorder-event.patch (also CADNATIVEUI_SW_COMPAT=1): an event when
+  windows only change their order or WM_SETREDRAW shows one again, so CADMetalGL
+  (cadmetalgl-reorder-holes.patch) uncovers a panel raised over a model at rest.
+  CADNATIVEUI_REORDER_EVENT=0 turns it off.
 - win32u-glyph-matrix-sign.patch always applies: GetGlyphOutline turned a
   negative MAT2 entry into +65535 on 64-bit hosts, so rotated glyphs came back
   65535 times too large (SOLIDWORKS drawing dimension values disappeared).
@@ -46,11 +53,12 @@ DEFINES = ['-DSONAME_LIBVULKAN="libvulkan.1.dylib"']
 PATCHES = tuple(Path(__file__).with_name(name) for name in
                 ("win32u-solidworks-compat.patch", "win32u-solidworks-releasedc.patch", "win32u-glyph-matrix-sign.patch",
                  "win32u-window-tree-cache.patch", "win32u-solidworks-nested-menu.patch",
-                 "win32u-solidworks-region-redraw.patch"))
+                 "win32u-solidworks-region-redraw.patch", "win32u-solidworks-reorder-event.patch",
+                 "win32u-solidworks-frame-edges.patch"))
 PROTOCOL_PATCH = Path(__file__).with_name("wineserver-window-tree-serial.patch")
 # The signed runtime's deployment target; without it the rebuild would ask for the build Mac's macOS.
 MIN_MACOS = "-mmacosx-version-min=15.0"
-VERSION = "cadnativeui-swcompat-v0.14"
+VERSION = "cadnativeui-swcompat-v0.20"
 
 
 def digest(path):
@@ -191,7 +199,7 @@ def main():
             "win32u_sha256": digest(result / "MetalSharp-Wine.app/Contents" / MODULES / "win32u.so"),
             "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, win32u.so rebuilt",
             "entry": "MetalSharp-Wine.app/Contents/MacOS/wine",
-            "opt_in": ["CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_WINDOW_TREE_CACHE=1"],
+            "opt_in": ["CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_WINDOW_TREE_CACHE=1", "CADNATIVEUI_FRAME_EDGES=1"],
         }, indent=2) + "\n")
         version.mkdir(exist_ok=True)
         for item in result.iterdir():

@@ -1,0 +1,1270 @@
+diff --git a/src/core/api/blit.mm b/src/core/api/blit.mm
+index aadd716..ee083c7 100644
+--- a/src/core/api/blit.mm
++++ b/src/core/api/blit.mm
+@@ -593,6 +593,24 @@ bool copyRegionGpu(Context& ctx, const RenderTargetDesc::Target& src, const Form
+     return true;
+ }
+ 
++void shrinkDepth(Context& ctx, id<MTLTexture> from, id<MTLTexture> to) {
++    id<MTLRenderPipelineState> pipeline =
++        blitPipeline(@"wmgl_blit_depth_fs", MTLPixelFormatInvalid, to.pixelFormat, MTLPixelFormatInvalid, 1);
++    if (!pipeline) return;
++    ctx.stream().resolveClearsUsing(from);
++    RenderTargetDesc target;
++    target.depth.texture = to;
++    target.width = static_cast<uint32_t>(to.width);
++    target.height = static_cast<uint32_t>(to.height);
++    const float w = static_cast<float>(to.width), h = static_cast<float>(to.height);
++    const float fw = static_cast<float>(from.width), fh = static_cast<float>(from.height);
++    drawBlit(ctx, target, pipeline, from, {{0, 0, w, h}, {0, 0, fw, fh}, {fw, fh, 0, 0}},
++             {0, 0, static_cast<int>(to.width), static_cast<int>(to.height)}, true, false);
++    // Draws after it start a fresh pass with their own state.
++    ctx.stream().endEncoder();
++    ctx.markDirty(kDirtyAll);
++}
++
+ // glGenerateMipmap of a depth (or depth/stencil) texture: each level is
+ // the nearest downsample of the one above, drawn as depth. Metal's mipmap
+ // blit takes colour formats only.
+diff --git a/src/core/draw.h b/src/core/draw.h
+index a3ea078..b24112e 100644
+--- a/src/core/draw.h
++++ b/src/core/draw.h
+@@ -18,6 +18,7 @@
+ #include "core/metal/transient.h"
+ #include "core/shader/compiler.h"
+ #include "core/shader/line_stipple.h"
++#include "core/shadow_map.h"
+ #include "core/stats.h"
+ #include "core/texture_storage.h"
+ #include "core/tess/tessellator.h"
+@@ -52,7 +53,9 @@ public:
+ 
+     // Describes the current draw framebuffer. Returns false (and sets
+     // GL_INVALID_FRAMEBUFFER_OPERATION) if it is incomplete.
+-    bool drawTarget(RenderTargetDesc& target, TargetFormats& formats, bool reportErrors = true);
++    // `fine`: whether it may be the finer texture of a shadow map, whose
++    // RenderTargetDesc::scale the caller then has to heed (shadow_map.h).
++    bool drawTarget(RenderTargetDesc& target, TargetFormats& formats, bool reportErrors = true, FineMap fine = FineMap::Avoid);
+     // Read framebuffer colour/depth/stencil texture for glReadPixels and blits.
+     id<MTLTexture> readColorTexture(uint32_t& level, uint32_t& slice, GLenum& internalFormat, int& width, int& height);
+     // Read framebuffer source for GL_COLOR, GL_DEPTH or GL_STENCIL. For the
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index 7f9e206..4db0065 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -160,7 +160,7 @@ void warnUndrawable(const Framebuffer& fb, const char* point, const Attachment*
+ 
+ }  // namespace
+ 
+-bool DrawState::drawTarget(RenderTargetDesc& target, TargetFormats& formats, bool reportErrors) {
++bool DrawState::drawTarget(RenderTargetDesc& target, TargetFormats& formats, bool reportErrors, FineMap fine) {
+     target = RenderTargetDesc();
+     formats = TargetFormats();
+     Framebuffer* fb = ctx_.state.drawFramebuffer.get();
+@@ -181,6 +181,7 @@ bool DrawState::drawTarget(RenderTargetDesc& target, TargetFormats& formats, boo
+         formats.stencilAttached = surface->hasStencil();
+         return true;
+     }
++    if (fineShadowTarget(ctx_, fine, target, formats)) return true;
+     uint32_t width = UINT32_MAX, height = UINT32_MAX, samples = 0, layers = UINT32_MAX;
+     bool any = false;
+     for (int i = 0; i < Framebuffer::kMaxColor; ++i) {
+@@ -481,7 +482,7 @@ bool DrawState::validateDraw(GLenum mode, bool immediate) {
+     if (LinkedProgram* lp = executable()) uncompressFeedbackTextures(*lp);
+     RenderTargetDesc target;
+     TargetFormats formats;
+-    if (!drawTarget(target, formats)) return false;
++    if (!drawTarget(target, formats, true, FineMap::Draw)) return false;
+     commitLargeWork(&target);
+     // The draw's first prepare() takes it instead of building it again.
+     validatedTarget_ = std::move(target);
+@@ -1684,8 +1685,19 @@ void DrawState::samplerBinding(LinkedProgram& program, size_t index, __strong id
+     Sampler* samplerObject = unit >= 0 && unit < ContextState::kMaxTextureUnits
+                                  ? ctx_.state.textureUnits[unit].sampler.get()
+                                  : nullptr;
++    const FineMapKept kept(texture);
+     if (texture && textureComplete(ctx_, *texture, samplerObject ? &samplerObject->params : &texture->sampler)) {
+         SamplerParams params = samplerObject ? samplerObject->params : texture->sampler;
++        if (fineShadowLookup(*texture, params, slot.shadow)) {
++            // The lookup is as soft as one in the map itself (BorderSlot::soft).
++            params.minFilter = params.magFilter = GL_LINEAR;
++            view = texture->fine.mtl;
++            sampler = samplerState(ctx_, *texture, params, true);
++            markSampled(*texture);
++            if (used) *used = texture;
++            return;
++        }
++        settleShadowMap(ctx_, *texture);
+         // OpenGL ES: texelFetch decodes sRGB whatever GL_TEXTURE_SRGB_DECODE_EXT says.
+         view = samplingView(ctx_, *texture, params.srgbDecode == GL_SKIP_DECODE_EXT && (slot.sampled || !ctx_.isEs()));
+         params.lodBias += compat::textureUnitLodBias(ctx_, unit);  // glTexEnv(GL_TEXTURE_FILTER_CONTROL)
+@@ -1730,7 +1742,16 @@ uint16_t DrawState::borderVariant(LinkedProgram& program, int stage) {
+         const bool borders = params.wrapS == GL_CLAMP_TO_BORDER || params.wrapT == GL_CLAMP_TO_BORDER ||
+                              params.wrapR == GL_CLAMP_TO_BORDER;
+         if (!bias && !borders && !compare) continue;
++        const FineMapKept kept(texture);
+         if (!textureComplete(ctx_, *texture, &params)) continue;
++        if (fineShadowLookup(*texture, params, slot.shadow)) {
++            shader::BorderSlot fine;
++            fine.texture = static_cast<uint32_t>(index);
++            fine.emulate = false;
++            fine.soft = texture->fine.scale;
++            borderSlots_.push_back(fine);
++            continue;
++        }
+         const FormatInfo* format = texture->baseImage().format;
+         const bool clampReference = compare && format && format->isDepth() && !format->isFloat() &&
+                                     texture->depthStencilMode != GL_STENCIL_INDEX;
+@@ -1864,19 +1885,30 @@ static bool coversTarget(const ContextState& st, GLenum mode, GLsizei count, boo
+ 
+ void DrawState::applyDynamicState(id<MTLRenderCommandEncoder> encoder, const RenderTargetDesc& target) {
+     const ContextState& st = ctx_.state;
++    const double scale = target.scale;  // a finer shadow map (shadow_map.h)
+     // Every viewport of GL 4.1's array: shaders select one with gl_ViewportIndex.
+     MTLViewport viewports[ContextState::kMaxViewports];
+     for (int i = 0; i < ContextState::kMaxViewports; ++i) {
+-        viewports[i].originX = st.viewports[i][0];
+-        viewports[i].originY = st.viewports[i][1];
+-        viewports[i].width = std::max(0.0f, st.viewports[i][2]);
+-        viewports[i].height = std::max(0.0f, st.viewports[i][3]);
++        viewports[i].originX = scale * st.viewports[i][0];
++        viewports[i].originY = scale * st.viewports[i][1];
++        viewports[i].width = scale * std::max(0.0f, st.viewports[i][2]);
++        viewports[i].height = scale * std::max(0.0f, st.viewports[i][3]);
+         viewports[i].znear = st.depthRanges[i][0];
+         viewports[i].zfar = st.depthRanges[i][1];
+     }
+     // The scene of a still picture is drawn shifted by a part of a pixel (Surface::still). Not
+     // the full-screen passes that put its layers together.
+-    if (Surface* surface = ctx_.drawSurface(); surface && !layerPass_ && surface->countsScene()) {
++    if (Surface* surface = ctx_.drawSurface(); surface && target.scale > 1) {
++        // A finer shadow map moves by a part of its own pixel: the edges in the samples' average
++        // are where they belong, not at the nearest pixel of the map. Not the way the scene moves.
++        double x, y;
++        if (surface->countsScene() && surface->stillOffset(1, x, y)) {
++            for (MTLViewport& v : viewports) {
++                v.originX += y;
++                v.originY += x;
++            }
++        }
++    } else if (surface && !layerPass_ && surface->countsScene()) {
+         const double width = viewports[0].width, height = viewports[0].height;
+         double x, y;
+         if (surface->sceneDraw(width, height, target.samples, x, y)) {
+@@ -1908,8 +1940,9 @@ void DrawState::applyDynamicState(id<MTLRenderCommandEncoder> encoder, const Ren
+     const bool offset = (st.polygonMode == GL_FILL && st.polygonOffsetFill) ||
+                         (st.polygonMode == GL_LINE && st.polygonOffsetLine) ||
+                         (st.polygonMode == GL_POINT && st.polygonOffsetPoint);
+-    const float bias[3] = {offset ? st.polygonOffsetUnits : 0.0f, offset ? st.polygonOffsetFactor : 0.0f,
+-                           offset ? st.polygonOffsetClamp : 0.0f};
++    // The factor multiplies the depth's slope from one pixel to the next.
++    const float factor = st.polygonOffsetFactor * static_cast<float>(target.scale);
++    const float bias[3] = {offset ? st.polygonOffsetUnits : 0.0f, offset ? factor : 0.0f, offset ? st.polygonOffsetClamp : 0.0f};
+     if (all || std::memcmp(e.bias, bias, sizeof(bias)) != 0) {
+         [encoder setDepthBias:bias[0] slopeScale:bias[1] clamp:bias[2]];
+         std::memcpy(e.bias, bias, sizeof(bias));
+@@ -1928,7 +1961,6 @@ void DrawState::applyDynamicState(id<MTLRenderCommandEncoder> encoder, const Ren
+         [encoder setBlendColorRed:st.blendColor[0] green:st.blendColor[1] blue:st.blendColor[2] alpha:st.blendColor[3]];
+         std::memcpy(e.blend, st.blendColor, sizeof(e.blend));
+     }
+-    (void)target;
+ }
+ 
+ // --------------------------------------------------------------- prepare
+@@ -1968,6 +2000,21 @@ void noteLinePath(const ContextState& st, GLenum lines, const std::string& progr
+ 
+ }  // namespace
+ 
++// A scissor box's edges (left, bottom, right, top) in the target's pixels.
++static std::array<int64_t, 4> scissorEdges(const RenderTargetDesc& target, const GLint box[4]) {
++    const auto edge = [&](int64_t at, uint32_t size) { return std::clamp<int64_t>(at * target.scale, 0, size); };
++    return {edge(box[0], target.width), edge(box[1], target.height),
++            edge(static_cast<int64_t>(box[0]) + std::max(0, box[2]), target.width),
++            edge(static_cast<int64_t>(box[1]) + std::max(0, box[3]), target.height)};
++}
++
++// Whether the first scissor box, if in use, holds the whole target.
++static bool scissorHoldsTarget(const ContextState& st, const RenderTargetDesc& target) {
++    if (!(st.scissorTests & 1u)) return true;
++    const auto [x0, y0, x1, y1] = scissorEdges(target, st.scissors[0]);
++    return x0 == 0 && y0 == 0 && x1 == target.width && y1 == target.height;
++}
++
+ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& primitive) {
+     stats::Timer phase(&stats::Frame::prepareQueriesNanos);
+     queriesPrepareVisibility(ctx_);
+@@ -1978,7 +2025,7 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
+         target = std::move(validatedTarget_);
+         formats = validatedFormats_;
+         validatedFor_ = 0;
+-    } else if (!drawTarget(target, formats)) {
++    } else if (!drawTarget(target, formats, true, FineMap::Draw)) {
+         return nil;
+     }
+     const ContextState& st = ctx_.state;
+@@ -1998,11 +2045,7 @@ id<MTLRenderCommandEncoder> DrawState::prepare(GLenum mode, MTLPrimitiveType& pr
+         MTLScissorRect& scissor = lastScissors_[i];
+         scissor = {0, 0, target.width, target.height};
+         if (!((st.scissorTests >> i) & 1u)) continue;
+-        const GLint* box = st.scissors[i];
+-        const int64_t x0 = std::clamp<int64_t>(box[0], 0, target.width);
+-        const int64_t y0 = std::clamp<int64_t>(box[1], 0, target.height);
+-        const int64_t x1 = std::clamp<int64_t>(static_cast<int64_t>(box[0]) + std::max(0, box[2]), 0, target.width);
+-        const int64_t y1 = std::clamp<int64_t>(static_cast<int64_t>(box[1]) + std::max(0, box[3]), 0, target.height);
++        const auto [x0, y0, x1, y1] = scissorEdges(target, st.scissors[i]);
+         if (x1 <= x0 || y1 <= y0) {
+             if (i == 0 && !program->writesViewportIndex()) return nil;
+             scissor = {0, 0, 0, 0};
+@@ -3521,7 +3564,7 @@ bool DrawState::runVertexCapture(LinkedProgram& lp, const std::vector<uint32_t>&
+         } else {
+             RenderTargetDesc target;
+             TargetFormats formats;
+-            if (!drawTarget(target, formats, false)) return false;
++            if (!drawTarget(target, formats, false, FineMap::Draw)) return false;
+             encoder = ctx_.stream().renderDraw(target);
+             key.sampleCount = static_cast<uint8_t>(target.samples);
+             for (int i = 0; i < 8; ++i) key.colorFormats[i] = static_cast<uint16_t>(formats.color[i]);
+@@ -4081,7 +4124,8 @@ void DrawState::drawGeometryInput(const std::vector<uint32_t>& listed, uint32_t
+             // In the capture's render pass when it can (as the kernel's expansion is), a compute kernel otherwise.
+             RenderTargetDesc target;
+             TargetFormats formats;
+-            id<MTLRenderCommandEncoder> pass = drawTarget(target, formats, false) ? ctx_.stream().renderDraw(target) : nil;
++            id<MTLRenderCommandEncoder> pass =
++                drawTarget(target, formats, false, FineMap::Draw) ? ctx_.stream().renderDraw(target) : nil;
+             id<MTLRenderPipelineState> expandPipeline = nil;
+             if (pass) {
+                 PipelineKey key;
+@@ -4180,7 +4224,7 @@ void DrawState::drawGeometryInput(const std::vector<uint32_t>& listed, uint32_t
+     if (kernelVertex) {
+         RenderTargetDesc target;
+         TargetFormats formats;
+-        if (drawTarget(target, formats, false)) pass = ctx_.stream().renderDraw(target);
++        if (drawTarget(target, formats, false, FineMap::Draw)) pass = ctx_.stream().renderDraw(target);
+         std::memset(&passKey, 0, sizeof(passKey));
+         passKey.programId = lp.uid;
+         passKey.rasterization = 0;
+@@ -5623,7 +5667,8 @@ void DrawState::clear(GLbitfield mask) {
+     if (st.rasterizerDiscard) return;
+     RenderTargetDesc target;
+     TargetFormats formats;
+-    if (!drawTarget(target, formats)) return;
++    startFineShadowMap(ctx_, mask);
++    if (!drawTarget(target, formats, true, (mask & GL_COLOR_BUFFER_BIT) ? FineMap::Draw : FineMap::ClearDepth)) return;
+     if (!conditionalRenderAllows(ctx_)) return;
+     if (mask & GL_ACCUM_BUFFER_BIT) accumulate(GL_ACCUM_BUFFER_BIT, 0);
+     PendingClear clear;
+@@ -5653,13 +5698,7 @@ void DrawState::clear(GLbitfield mask) {
+         if ((st.stencilFront.writeMask & 0xff) != 0xff) fullMasks = false;
+     }
+     if (!clear.any()) return;
+-    bool fullRect = true;
+-    if ((st.scissorTests & 1u)) {
+-        fullRect = st.scissors[0][0] <= 0 && st.scissors[0][1] <= 0 &&
+-                   static_cast<int64_t>(st.scissors[0][0]) + st.scissors[0][2] >= static_cast<int64_t>(target.width) &&
+-                   static_cast<int64_t>(st.scissors[0][1]) + st.scissors[0][3] >= static_cast<int64_t>(target.height);
+-    }
+-    if (fullMasks && fullRect && ctx_.stream().clearWithLoadAction(target, clear)) return;
++    if (fullMasks && scissorHoldsTarget(st, target) && ctx_.stream().clearWithLoadAction(target, clear)) return;
+     clearWithDraw(target, formats, clear);
+ }
+ 
+@@ -5733,10 +5772,7 @@ void DrawState::clearWithDraw(const RenderTargetDesc& target, const TargetFormat
+     const ContextState& st = ctx_.state;
+     MTLScissorRect scissor = {0, 0, target.width, target.height};
+     if ((st.scissorTests & 1u)) {
+-        const int64_t x0 = std::clamp<int64_t>(st.scissors[0][0], 0, target.width);
+-        const int64_t y0 = std::clamp<int64_t>(st.scissors[0][1], 0, target.height);
+-        const int64_t x1 = std::clamp<int64_t>(static_cast<int64_t>(st.scissors[0][0]) + std::max(0, st.scissors[0][2]), 0, target.width);
+-        const int64_t y1 = std::clamp<int64_t>(static_cast<int64_t>(st.scissors[0][1]) + std::max(0, st.scissors[0][3]), 0, target.height);
++        const auto [x0, y0, x1, y1] = scissorEdges(target, st.scissors[0]);
+         if (x1 <= x0 || y1 <= y0) return;
+         scissor = {static_cast<NSUInteger>(x0), static_cast<NSUInteger>(y0), static_cast<NSUInteger>(x1 - x0),
+                    static_cast<NSUInteger>(y1 - y0)};
+@@ -5814,7 +5850,8 @@ void DrawState::clearBuffer(GLenum buffer, GLint drawbuffer, const double color[
+     const ContextState& st = ctx_.state;
+     RenderTargetDesc target;
+     TargetFormats formats;
+-    if (!drawTarget(target, formats)) return;
++    if (!st.rasterizerDiscard && (buffer == GL_DEPTH || buffer == GL_DEPTH_STENCIL)) startFineShadowMap(ctx_, GL_DEPTH_BUFFER_BIT);
++    if (!drawTarget(target, formats, true, buffer == GL_COLOR ? FineMap::Draw : FineMap::ClearDepth)) return;
+     if (st.rasterizerDiscard || !conditionalRenderAllows(ctx_)) return;
+     PendingClear clear;
+     bool fullMasks = true;
+@@ -5841,12 +5878,7 @@ void DrawState::clearBuffer(GLenum buffer, GLint drawbuffer, const double color[
+         if ((st.stencilFront.writeMask & 0xff) != 0xff) fullMasks = false;
+     }
+     if (!clear.any()) return;
+-    bool fullRect = true;
+-    if ((st.scissorTests & 1u))
+-        fullRect = st.scissors[0][0] <= 0 && st.scissors[0][1] <= 0 &&
+-                   static_cast<int64_t>(st.scissors[0][0]) + st.scissors[0][2] >= static_cast<int64_t>(target.width) &&
+-                   static_cast<int64_t>(st.scissors[0][1]) + st.scissors[0][3] >= static_cast<int64_t>(target.height);
+-    if (fullMasks && fullRect && ctx_.stream().clearWithLoadAction(target, clear)) return;
++    if (fullMasks && scissorHoldsTarget(st, target) && ctx_.stream().clearWithLoadAction(target, clear)) return;
+     clearWithDraw(target, formats, clear);
+ }
+ 
+diff --git a/src/core/metal/command_stream.h b/src/core/metal/command_stream.h
+index 117bb2f..441e12f 100644
+--- a/src/core/metal/command_stream.h
++++ b/src/core/metal/command_stream.h
+@@ -34,6 +34,9 @@ struct RenderTargetDesc {
+     std::array<Target, 8> color;
+     Target depth, stencil;
+     uint32_t width = 0, height = 0;
++    // Pixels per pixel GL knows of, along each side (shadow_map.h): what GL
++    // gives in window coordinates is multiplied by it.
++    uint32_t scale = 1;
+     uint32_t samples = 1;
+     // GL's SAMPLE_BUFFERS: multisample rasterization applies, as it does to a
+     // renderbuffer or texture of one sample, which Metal renders single-sample.
+diff --git a/src/core/objects.h b/src/core/objects.h
+index 8a06696..d1706f6 100644
+--- a/src/core/objects.h
++++ b/src/core/objects.h
+@@ -353,6 +353,15 @@ public:
+     // the storage: root()). An upload while it is not the one being recorded
+     // may run ahead of that command buffer (texture_storage.mm uploadStaged).
+     uint64_t touchSerial = 0;
++    // The finer texture of a shadow map (shadow_map.h).
++    struct FineShadow {
++        id<MTLTexture> mtl = nil;
++        uint32_t scale = 1;    // its size over the texture's
++        bool current = false;  // draws and depth comparisons use it, `Texture::mtl` is behind
++        bool settled = false;  // `Texture::mtl` was brought up to date since the last draw
++        bool kept = false;     // a lookup is in progress (FineMapKept)
++        bool noted = false;    // the log has the texture
++    } fine;
+     Texture& root() { return viewOf ? *viewOf : *this; }
+     // textureComplete's last answer about the images (storage is checked
+     // every time), for the version and the parameters it depends on.
+diff --git a/src/core/shader/border.cpp b/src/core/shader/border.cpp
+index e122085..2ec9b08 100644
+--- a/src/core/shader/border.cpp
++++ b/src/core/shader/border.cpp
+@@ -322,6 +322,16 @@ inline float4 wmgl_border_gather(float4 r, T t, C cc, int3 o, int, float ref, co
+     const bool4 out = wmgl_gather_outside(wmgl_uvw(t, cc), o, wmgl_size(t, 0u), p.axes, (p.filter & 16u) != 0u);
+     return select(r, float4(wmgl_compare(p.cmp, ref, border.x)), out);
+ }
++// A comparison in a shadow map `scale` times finer than the program knows:
++// the average of two, spread over the texel the program takes it for. Beyond
++// the map's far plane (or before its near one) the reference is the plane's,
++// so a cleared map leaves everything lit.
++inline float wmgl_soft_compare(depth2d<float> t, sampler s, float2 c, int3 o, float scale, float ref) {
++    const float2 texel = scale / float2(t.get_width(), t.get_height());
++    const float2 at = c + float2(o.xy) * texel, spread = float2(0.25, -0.25) * texel;
++    return 0.5 * (t.sample_compare(s, at - spread, saturate(ref), level(0.0)) +
++                  t.sample_compare(s, at + spread, saturate(ref), level(0.0)));
++}
+ // ---- end of clamp-to-border emulation
+ )MSL";
+ 
+@@ -478,9 +488,10 @@ void addDefaultBorderMacros(std::string& msl) {
+ }
+ 
+ bool BorderSlot::operator==(const BorderSlot& other) const noexcept {
+-    return std::tie(texture, kind, axes, wrap, magLinear, minLinear, mip, rect, compare, always, emulate, clampReference) ==
++    return std::tie(texture, kind, axes, wrap, magLinear, minLinear, mip, rect, compare, always, emulate, clampReference, soft) ==
+            std::tie(other.texture, other.kind, other.axes, other.wrap, other.magLinear, other.minLinear,
+-                    other.mip, other.rect, other.compare, other.always, other.emulate, other.clampReference) &&
++                    other.mip, other.rect, other.compare, other.always, other.emulate, other.clampReference,
++                    other.soft) &&
+            std::bit_cast<uint32_t>(minLod) == std::bit_cast<uint32_t>(other.minLod) &&
+            std::bit_cast<uint32_t>(maxLod) == std::bit_cast<uint32_t>(other.maxLod) &&
+            std::bit_cast<uint32_t>(lodBias) == std::bit_cast<uint32_t>(other.lodBias) &&
+@@ -491,6 +502,11 @@ std::string borderDefinitions(const std::vector<BorderSlot>& slots, bool fragmen
+     std::string out = fragment ? "#define WMGL_BORDER_FRAGMENT 1\n" : "#define WMGL_BORDER_FRAGMENT 0\n";
+     for (const BorderSlot& s : slots) {
+         const std::string n = std::to_string(s.texture);
++        if (s.soft) {
++            out += "#define wmgl_bcs_" + n + kSampleArgs + " wmgl_soft_compare(t, s, wmgl_uvw(t, c).xy, wmgl_off(o), " +
++                   std::to_string(s.soft) + ".0, d)\n";
++            continue;
++        }
+         if (s.clampReference) out += "#define wmgl_bcr_" + n + "(r, rc) (rc)\n";
+         if (!s.emulate) continue;
+         const uint32_t filter = (s.magLinear ? 1u : 0u) | (s.minLinear ? 2u : 0u) | (s.mip == 1 ? 4u : s.mip == 2 ? 8u : 0u) |
+diff --git a/src/core/shader/border.h b/src/core/shader/border.h
+index 6f24517..ef972c1 100644
+--- a/src/core/shader/border.h
++++ b/src/core/shader/border.h
+@@ -20,6 +20,9 @@
+ // formats (GL 4.6 section 8.23.1), which Metal stores as Depth32Float and
+ // compares unclamped; a draw comparing against one uses a variant that
+ // selects rc.
++//
++// A lookup in a shadow map that is drawn finer than the program knows
++// (BorderSlot::soft) is replaced as a whole, by wmgl_soft_compare.
+ #pragma once
+ 
+ #include <spirv_msl.hpp>
+@@ -67,6 +70,10 @@ struct BorderSlot {
+     uint32_t border[4] = {};  // the GL border colour after the texture's swizzle (bits)
+     bool emulate = true;      // the border or LOD bias is emulated (false: only clampReference)
+     bool clampReference = false;  // comparisons against a fixed-point depth format: the reference clamped to [0, 1]
++    // Comparisons against a shadow map drawn this many times finer than the
++    // program knows (core/shadow_map.h): each is spread over the texel the
++    // program takes it for, with the reference clamped to [0, 1]. 0: none.
++    uint32_t soft = 0;
+ 
+     bool operator==(const BorderSlot& other) const noexcept;
+ };
+diff --git a/src/core/shadow_map.h b/src/core/shadow_map.h
+new file mode 100644
+index 0000000..7222a33
+--- /dev/null
++++ b/src/core/shadow_map.h
+@@ -0,0 +1,76 @@
++// Finer shadow maps (WINEMETALGL_SHADOW_MAP_SCALE = 2 to 4; unset or 1: off).
++//
++// SOLIDWORKS draws the shadow of a whole model into one 1024x1024 depth
++// texture and has no setting for its size: a texel of it covers several
++// pixels of the window, and shadow edges are staircases. With the setting,
++// such a map gets a second texture, a whole number of times finer
++// (Texture::fine). It takes the draws from the clear of the map on, and the
++// depth comparisons read it.
++//
++// The program knows nothing of it. It sets viewports, scissors and polygon
++// offsets for the map's own size (RenderTargetDesc::scale converts them), and
++// spreads its lookups over the map's own texels, so each comparison is spread
++// over the finer texels between them (BorderSlot::soft in shader/border.h).
++// Whatever else uses the texture (reads, copies, uploads, blits, lookups
++// without a comparison) finds it at its own size, reduced from the finer one
++// first; ensureTextureStorage, which all of it goes through, sees to that.
++//
++// While the window stands still (WINEMETALGL_STILL_SAMPLES), each sample moves
++// the finer map by another part of its pixel (DrawState::applyDynamicState),
++// so the average has no steps left.
++//
++// A shader that asks for the size of the map (textureSize) or gathers its
++// texels gets the finer one's. SOLIDWORKS does neither, and other programs do
++// not get finer maps unless they are asked for.
++#pragma once
++
++#include "core/metal/command_stream.h"
++#include "core/objects.h"
++
++namespace wmgl {
++
++class Context;
++struct TargetFormats;
++
++// What a caller of DrawState::drawTarget does with the target.
++enum class FineMap : uint8_t {
++    Avoid,       // it does not know about finer maps: the texture at its own size
++    Draw,        // draws, or clears that may include colour
++    ClearDepth,  // clears depth only: colour attachments do not matter
++};
++
++// glClear or glClearBuffer of the buffers in `mask` is about to clear the draw
++// framebuffer. If that replaces a whole shadow map, what follows goes to its
++// finer texture.
++void startFineShadowMap(Context& ctx, GLbitfield mask);
++// The finer texture of the draw framebuffer's shadow map as the target; false
++// if it has none in use, or something else is drawn along with it.
++bool fineShadowTarget(Context& ctx, FineMap use, RenderTargetDesc& target, TargetFormats& formats);
++
++// Whether a lookup of `tex` with `params` reads the finer texture (`shadow`:
++// the sampler compares depths).
++bool fineShadowLookup(const Texture& tex, const SamplerParams& params, bool shadow);
++// Brings the texture itself up to date for a lookup that does not.
++void settleShadowMap(Context& ctx, Texture& tex);
++// The same for anything that may change the texture: its finer one is out of
++// use until the next clear.
++void dropFineShadowMap(Context& ctx, Texture& tex);
++
++// Lookups go through ensureTextureStorage too, but change nothing: while one
++// of these exists for a texture, its finer map stays in use.
++class FineMapKept {
++public:
++    explicit FineMapKept(Texture* tex) : tex_(tex && tex->fine.current ? tex : nullptr) {
++        if (tex_) tex_->fine.kept = true;
++    }
++    ~FineMapKept() {
++        if (tex_) tex_->fine.kept = false;
++    }
++    FineMapKept(const FineMapKept&) = delete;
++    FineMapKept& operator=(const FineMapKept&) = delete;
++
++private:
++    Texture* tex_;
++};
++
++}  // namespace wmgl
+diff --git a/src/core/shadow_map.mm b/src/core/shadow_map.mm
+new file mode 100644
+index 0000000..accf014
+--- /dev/null
++++ b/src/core/shadow_map.mm
+@@ -0,0 +1,154 @@
++#include "core/shadow_map.h"
++
++#include <algorithm>
++#include <cstdlib>
++
++#include "core/context.h"
++#include "core/draw.h"
++#include "core/metal/device.h"
++#include "core/query.h"
++#include "core/shader/border.h"
++#include "core/texture_storage.h"
++#include "core/util/log.h"
++#include "gl_api.gen.h"
++
++namespace wmgl {
++namespace {
++
++// Maps smaller than this are not worth it, and are often something else.
++constexpr GLsizei kSmallest = 256;
++// The finer texture's largest side (64 MB of 32-bit depth).
++constexpr GLsizei kLargest = 4096;
++
++// Read at every clear of a possible shadow map, so a test can change it.
++uint32_t wantedScale() {
++    const char* value = std::getenv("WINEMETALGL_SHADOW_MAP_SCALE");
++    const int scale = value ? std::atoi(value) : 1;
++    return scale >= 2 && scale <= 4 ? static_cast<uint32_t>(scale) : 1;
++}
++
++// The texture the framebuffer draws depth to, if it can be a shadow map: all
++// of a plain 2D depth texture that is set up for comparisons.
++Texture* shadowMapOf(const Framebuffer* fb) {
++    if (!fb || fb->depth.type != GL_TEXTURE || fb->stencil.attached()) return nullptr;
++    Texture* tex = fb->depth.texture.get();
++    if (!tex || tex->target != GL_TEXTURE_2D || tex->viewOf || fb->depth.level != 0 || fb->depth.layered) return nullptr;
++    const FormatInfo* format = tex->image(0, 0).format;
++    if (!format || !format->isDepth() || format->isStencil()) return nullptr;
++    return tex->sampler.compareMode == GL_COMPARE_REF_TO_TEXTURE ? tex : nullptr;
++}
++
++// Whether draws change a colour attachment of the framebuffer.
++bool drawsColor(const ContextState& st, const Framebuffer& fb) {
++    for (int i = 0; i < Framebuffer::kMaxColor; ++i) {
++        if (fb.drawBuffers[i] == GL_NONE) continue;
++        const int index = static_cast<int>(fb.drawBuffers[i] - GL_COLOR_ATTACHMENT0);
++        if (index < 0 || index >= Framebuffer::kMaxColor || !fb.color[index].attached()) continue;
++        const auto& mask = st.colorMask[i];
++        if (mask[0] || mask[1] || mask[2] || mask[3]) return true;
++    }
++    return false;
++}
++
++// How many times finer the map is drawn; 1 leaves it alone.
++uint32_t scaleFor(const Texture& tex, uint32_t wanted) {
++    const TextureImage& image = tex.image(0, 0);
++    if (image.width != image.height || image.width < kSmallest || (image.width & (image.width - 1))) return 1;
++    return std::min(wanted, static_cast<uint32_t>(std::max(1, kLargest / image.width)));
++}
++
++// Once per texture: what the program's shadow map is, and what became of it.
++void note(Texture& tex, uint32_t scale) {
++    if (tex.fine.noted) return;
++    tex.fine.noted = true;
++    const TextureImage& image = tex.image(0, 0);
++    const SamplerParams& p = tex.sampler;
++    WMGL_INFO(Texture,
++              "shadow map: texture %u, %dx%d, format %#x (%s), compare %#x, filters %#x %#x, wrap %#x %#x, border %g; drawn %ux finer",
++              tex.name, image.width, image.height, image.internalFormat, storageName(image.format->storage), p.compareFunc,
++              p.minFilter, p.magFilter, p.wrapS, p.wrapT,
++              p.borderIsInteger ? static_cast<double>(p.borderColor.i[0]) : static_cast<double>(p.borderColor.f[0]), scale);
++}
++
++bool allocate(Texture& tex, uint32_t scale) {
++    Texture::FineShadow& fine = tex.fine;
++    const NSUInteger width = tex.mtl.width * scale, height = tex.mtl.height * scale;
++    if (fine.mtl && fine.mtl.width == width && fine.mtl.height == height && fine.mtl.pixelFormat == tex.mtl.pixelFormat) return true;
++    MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:tex.mtl.pixelFormat
++                                                                                     width:width
++                                                                                    height:height
++                                                                                 mipmapped:NO];
++    desc.storageMode = MTLStorageModePrivate;
++    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++    fine.mtl = [Device::get().mtl() newTextureWithDescriptor:desc];
++    fine.mtl.label = @"finer shadow map";
++    if (!fine.mtl) WMGL_WARN(Texture, "no memory for a finer shadow map (%zux%zu)", static_cast<size_t>(width), static_cast<size_t>(height));
++    return fine.mtl != nil;
++}
++
++}  // namespace
++
++void startFineShadowMap(Context& ctx, GLbitfield mask) {
++    const ContextState& st = ctx.state;
++    const Framebuffer* fb = st.drawFramebuffer.get();
++    if (!(mask & GL_DEPTH_BUFFER_BIT) || !st.depthMask || (st.scissorTests & 1u)) return;
++    Texture* tex = shadowMapOf(fb);
++    if (!tex || tex->fine.current) return;  // a map in use is cleared as any other target
++    const uint32_t wanted = wantedScale();
++    if (wanted < 2) return;
++    const uint32_t scale = scaleFor(*tex, wanted);
++    note(*tex, scale);
++    if (scale < 2 || ((mask & GL_COLOR_BUFFER_BIT) && drawsColor(st, *fb))) return;
++    if (api::CheckFramebufferStatus(ctx, GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || !conditionalRenderAllows(ctx)) return;
++    if (!imageHasStorage(ctx, *tex, 0, 0) || !allocate(*tex, scale)) return;
++    tex->fine.scale = scale;
++    tex->fine.current = true;
++    tex->fine.settled = false;
++}
++
++bool fineShadowTarget(Context& ctx, FineMap use, RenderTargetDesc& target, TargetFormats& formats) {
++    if (use == FineMap::Avoid) return false;
++    const Framebuffer* fb = ctx.state.drawFramebuffer.get();
++    Texture* tex = shadowMapOf(fb);
++    if (!tex || !tex->fine.current || tex->storageDirty) return false;
++    if (use == FineMap::Draw && drawsColor(ctx.state, *fb)) return false;
++    tex->fine.settled = false;
++    tex->touchSerial = ctx.stream().serial();
++    target.depth.texture = tex->fine.mtl;
++    target.width = static_cast<uint32_t>(tex->fine.mtl.width);
++    target.height = static_cast<uint32_t>(tex->fine.mtl.height);
++    target.scale = tex->fine.scale;
++    formats.depth = tex->fine.mtl.pixelFormat;
++    formats.depthAttached = true;
++    return true;
++}
++
++bool fineShadowLookup(const Texture& tex, const SamplerParams& params, bool shadow) {
++    if (!tex.fine.current || !shadow || params.compareMode != GL_COMPARE_REF_TO_TEXTURE) return false;
++    // One level, and an answer that means the same between two texels.
++    if (tex.baseLevel != 0 || (params.minFilter != GL_NEAREST && params.minFilter != GL_LINEAR)) return false;
++    if (params.compareFunc != GL_LEQUAL && params.compareFunc != GL_LESS && params.compareFunc != GL_GEQUAL &&
++        params.compareFunc != GL_GREATER)
++        return false;
++    if (tex.swizzle[0] != GL_RED || tex.depthTextureMode == GL_ALPHA) return false;
++    // A border Metal's samplers cannot give is made in the shader, from the texture itself.
++    shader::BorderSlot border;
++    return !borderEmulation(tex, params, true, border);
++}
++
++void settleShadowMap(Context& ctx, Texture& tex) {
++    if (!tex.fine.current || tex.fine.settled) return;
++    // A draw that looks up the map it draws to has no defined result in GL,
++    // and its pass may be open.
++    if (tex.fine.kept && shadowMapOf(ctx.state.drawFramebuffer.get()) == &tex) return;
++    tex.fine.settled = true;
++    api::shrinkDepth(ctx, tex.fine.mtl, tex.mtl);
++    tex.touchSerial = ctx.stream().serial();
++}
++
++void dropFineShadowMap(Context& ctx, Texture& tex) {
++    settleShadowMap(ctx, tex);
++    tex.fine.current = false;
++}
++
++}  // namespace wmgl
+diff --git a/src/core/surface.h b/src/core/surface.h
+index 67f7570..7be1671 100644
+--- a/src/core/surface.h
++++ b/src/core/surface.h
+@@ -78,6 +78,9 @@ public:
+     // scene when it takes up most of the window. True: move it by `x`, `y`, in pixels.
+     bool countsScene() const { return stillWanted_ != 0; }
+     bool sceneDraw(double width, double height, uint32_t samples, double& x, double& y);
++    // Where in a pixel the still sample being drawn looks, from its centre;
++    // false: at the centre, as a frame of the program's own does.
++    bool stillOffset(uint32_t samples, double& x, double& y) const;
+ 
+     id<MTLTexture> depthStencil() const { return depthStencil_; }
+     id<MTLTexture> accumulationBuffer();
+diff --git a/src/core/surface.mm b/src/core/surface.mm
+index 2214e6d..a3e302d 100644
+--- a/src/core/surface.mm
++++ b/src/core/surface.mm
+@@ -696,6 +696,10 @@ bool Surface::sceneDraw(double width, double height, uint32_t samples, double& x
+         return false;
+     }
+     stillScene_ = true;
++    return stillOffset(samples, x, y);
++}
++
++bool Surface::stillOffset(uint32_t samples, double& x, double& y) const {
+     // The last sample is the frame as the program knows it: what it draws over it or reads fits.
+     if (!stillSample_ || stillSample_ >= stillCount_) return false;
+     // The Sobol sequence, backwards: 4, 8 and 16 samples in a row, and all of them, have one in
+diff --git a/src/core/texture_storage.h b/src/core/texture_storage.h
+index baa5d10..7c7efdf 100644
+--- a/src/core/texture_storage.h
++++ b/src/core/texture_storage.h
+@@ -90,6 +90,8 @@ void uploadFromBuffer(Context& ctx, Texture& tex, int face, int level, int x, in
+ namespace api {
+ // glGenerateMipmap of a depth or depth/stencil texture (api/blit.mm).
+ void generateDepthMipmaps(Context& ctx, Texture& tex, int base, int last);
++// Level 0 of the depth texture `to` from the larger `from`, one texel for each (api/blit.mm).
++void shrinkDepth(Context& ctx, id<MTLTexture> from, id<MTLTexture> to);
+ // glCopyTex(Sub)Image's copy of the w x h rectangle at (sx, sy) of `src` to
+ // (dx, dy) of `dst` between different formats, on the GPU (api/blit.mm): a
+ // blit when the stored layouts match but for sRGB, else a render pass
+diff --git a/src/core/texture_storage.mm b/src/core/texture_storage.mm
+index 7d243a9..8218f5a 100644
+--- a/src/core/texture_storage.mm
++++ b/src/core/texture_storage.mm
+@@ -13,6 +13,7 @@
+ #include "core/metal/enums.h"
+ #include "core/metal/pipeline_cache.h"
+ #include "core/metal/pixel_format.h"
++#include "core/shadow_map.h"
+ #include "core/util/log.h"
+ 
+ namespace wmgl {
+@@ -217,6 +218,7 @@ void writePendingImages(Context& ctx, Texture& tex) {
+ 
+ bool ensureTextureStorage(Context& ctx, Texture& tex) {
+     if (tex.viewOf) return ensureViewStorage(ctx, tex);
++    if (tex.fine.current && (!tex.fine.kept || tex.storageDirty)) dropFineShadowMap(ctx, tex);
+     if (tex.mtl && !tex.storageDirty) return true;
+     GLsizei w0 = 0, h0 = 0, d0 = 0, samples = 0;
+     const FormatInfo* format = nullptr;
+diff --git a/tests/gpu/shadow_map_tests.cpp b/tests/gpu/shadow_map_tests.cpp
+new file mode 100644
+index 0000000..56ec6fb
+--- /dev/null
++++ b/tests/gpu/shadow_map_tests.cpp
+@@ -0,0 +1,278 @@
++// Finer shadow maps (core/shadow_map.h, WINEMETALGL_SHADOW_MAP_SCALE).
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <string>
++#include <vector>
++
++#include "shadow_scene.h"
++
++using namespace shadow_scene;
++
++namespace {
++
++bool same(const std::vector<float>& a, const std::vector<float>& b) {
++    if (a.size() != b.size()) return false;
++    for (size_t i = 0; i < a.size(); ++i)
++        if (std::fabs(a[i] - b[i]) > 1e-5f) {
++            std::printf("  texel %zu, %zu: %g and %g\n", i % kMap, i / kMap, a[i], b[i]);
++            return false;
++        }
++    return true;
++}
++
++}  // namespace
++
++// The edge of a leaning box, looked up at four pixels a texel. The map alone
++// puts it at the nearest texel, up to two pixels off; a finer one follows it,
++// and stays as soft.
++GPU_TEST(gpu_shadow_map_finer_edge) {
++    double worst[5] = {};
++    for (const int scale : {1, 2, 4}) {
++        const Scale use(scale);
++        Scene scene;
++        scene.startMap();
++        constexpr float edge = -0.0137f, lean = 0.0625f;  // eight texels over the height
++        scene.cast(-1, -1, edge, 1, 0.25f, lean);
++        const std::vector<int> lit = scene.lit(0.5f, 0.5f, 0.0f);
++        const EdgeError error = edgeError({lit.begin(), lit.end()}, edge, lean);
++        worst[scale] = error.worst;
++        std::printf("  %dx: the edge is at most %.2f pixels off, %d or more pixels soft\n", scale, error.worst, error.partly);
++        CHECK(error.partly >= 2 && error.partly <= 6);
++    }
++    CHECK(worst[1] > 1.2);
++    CHECK(worst[2] < 1.3);
++    CHECK(worst[4] < 0.8);
++}
++
++// What the program can see of the map stays as it is without the finer one:
++// its texels after draws with a viewport and a scissor, and after a clear of a
++// part of it or of another buffer.
++GPU_TEST(gpu_shadow_map_finer_contents) {
++    std::vector<float> texels[2];
++    for (const int scale : {1, 4}) {
++        const Scale use(scale);
++        Scene scene;
++        scene.startMap();
++        glViewport(32, 64, 128, 96);
++        glScissor(48, 64, 80, 64);
++        glEnable(GL_SCISSOR_TEST);
++        scene.cast(-1, -1, 1, 1, 0.25f);
++        glScissor(100, 100, 40, 40);
++        glClearDepth(0.75);
++        glClear(GL_DEPTH_BUFFER_BIT);
++        glClearDepth(1.0);
++        glDisable(GL_SCISSOR_TEST);
++        texels[scale == 4] = scene.depths();
++        CHECK(std::fabs(texels[scale == 4][64 * kMap + 48] - 0.25f) < 1e-5f);
++        CHECK(std::fabs(texels[scale == 4][100 * kMap + 139] - 0.75f) < 1e-5f);
++        const GLint zero = 0;  // of a stencil buffer the map does not have
++        glClearBufferiv(GL_STENCIL, 0, &zero);
++        CHECK(same(texels[scale == 4], scene.depths()));
++    }
++    CHECK(same(texels[0], texels[1]));
++}
++
++// Lookups without a comparison, reads and uploads between passes: each sees
++// what was drawn last, and later comparisons see what was uploaded.
++GPU_TEST(gpu_shadow_map_finer_other_uses) {
++    const Scale use(4);
++    Scene scene;
++    const GLuint plain = gpu::program(kCaster, "#version 330 core\nuniform sampler2D map; uniform vec4 look; out vec4 o;\n"
++                                               "void main() { o = vec4(texture(map, gl_FragCoord.xy / look.w).r); }");
++    glUseProgram(plain);
++    glUniform1i(glGetUniformLocation(plain, "map"), 0);
++    glUniform4f(glGetUniformLocation(plain, "box"), -1, -1, 1, 1);
++    glUniform4f(glGetUniformLocation(plain, "shape"), 0, 0, 0, 0);
++    glUniform4f(glGetUniformLocation(plain, "look"), 0, 0, 0, kView);
++    const auto stored = [&](int x, int y) {
++        glBindFramebuffer(GL_FRAMEBUFFER, scene.viewFb);
++        glViewport(0, 0, kView, kView);
++        glDisable(GL_DEPTH_TEST);
++        glUseProgram(plain);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
++        return static_cast<int>(gpu::readRGBA8(x, y, 1, 1)[0]);
++    };
++    const auto at = [](const std::vector<int>& lit, int x, int y) { return lit[static_cast<size_t>(y * kView + x)]; };
++    for (int frame = 0; frame < 3; ++frame) {
++        scene.startMap();
++        scene.cast(-1, -1, 0, 1, 0.25f);  // the left half
++        std::vector<int> lit = scene.lit(0.5f, 0.5f, 0.0f);
++        CHECK(at(lit, 100, 500) == 0 && at(lit, 900, 500) == 255);
++        CHECK(std::abs(stored(100, 500) - 64) <= 1 && stored(900, 500) == 255);
++        lit = scene.lit(0.5f, 0.5f, 0.0f);
++        CHECK(at(lit, 100, 500) == 0 && at(lit, 900, 500) == 255);
++        // More draws after the lookups go on in the same map.
++        glBindFramebuffer(GL_FRAMEBUFFER, scene.mapFb);
++        glViewport(0, 0, kMap, kMap);
++        glEnable(GL_DEPTH_TEST);
++        scene.cast(0.5f, -1, 1, 1, 0.125f);
++        CHECK(std::abs(stored(900, 500) - 32) <= 1 && std::abs(stored(100, 500) - 64) <= 1);
++        // An upload, with nothing drawn after it.
++        const std::vector<float> near(32 * 32, 0.0625f);
++        glTexSubImage2D(GL_TEXTURE_2D, 0, 128, 112, 32, 32, GL_DEPTH_COMPONENT, GL_FLOAT, near.data());
++        lit = scene.lit(0.5f, 0.5f, 0.0f);
++        CHECK(at(lit, 576, 512) == 0 && at(lit, 700, 512) == 255 && at(lit, 900, 512) == 0);
++        const std::vector<float> depths = scene.depths();
++        CHECK(std::fabs(depths[128 * kMap + 140] - 0.0625f) < 1e-5f && std::fabs(depths[128 * kMap + 240] - 0.125f) < 1e-5f);
++        CHECK_GL();
++    }
++    glDeleteProgram(plain);
++}
++
++// A colour attachment does not matter while nothing writes to it, and once
++// something does, the draws go on in the map at its own size.
++GPU_TEST(gpu_shadow_map_finer_with_color) {
++    const Scale use(4);
++    Scene scene;
++    GLuint color = 0;
++    glGenTextures(1, &color);
++    glBindTexture(GL_TEXTURE_2D, color);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kMap, kMap, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glBindTexture(GL_TEXTURE_2D, scene.map);
++    glBindFramebuffer(GL_FRAMEBUFFER, scene.mapFb);
++    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
++    const GLenum first = GL_COLOR_ATTACHMENT0;
++    glDrawBuffers(1, &first);
++    glReadBuffer(first);
++    glClearColor(0, 0, 1, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++    const uint8_t blue[4] = {0, 0, 255, 255}, red[4] = {255, 0, 0, 255};
++    for (int frame = 0; frame < 2; ++frame) {
++        scene.startMap();
++        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
++        scene.cast(-1, -1, 0, 1, 0.25f);
++        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++        const std::vector<int> lit = scene.lit(0.5f, 0.5f, 0.0f);
++        CHECK(lit[500 * kView + 100] == 0 && lit[500 * kView + 900] == 255);
++        glBindFramebuffer(GL_FRAMEBUFFER, scene.mapFb);
++        glViewport(0, 0, kMap, kMap);
++        glEnable(GL_DEPTH_TEST);
++        scene.cast(-1, -1, 1, 1, 0.5f);  // behind the first box
++        CHECK(gpu::near(gpu::readRGBA8(20, 128, 1, 1).data(), blue));
++        CHECK(gpu::near(gpu::readRGBA8(200, 128, 1, 1).data(), red));
++        const std::vector<float> depths = scene.depths();
++        CHECK(std::fabs(depths[128 * kMap + 20] - 0.25f) < 1e-5f && std::fabs(depths[128 * kMap + 200] - 0.5f) < 1e-5f);
++        // Colour and depth cleared together, for the next frame.
++        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++        CHECK(gpu::near(gpu::readRGBA8(200, 128, 1, 1).data(), blue));
++        CHECK_GL();
++    }
++    glDeleteTextures(1, &color);
++}
++
++// SOLIDWORKS's polygon offset (3, 6) keeps a slope from shading itself over
++// the 16 lookups' reach, however fine the map is.
++GPU_TEST(gpu_shadow_map_finer_polygon_offset) {
++    for (const int scale : {1, 2, 4}) {
++        const Scale use(scale);
++        Scene scene;
++        for (const bool offset : {false, true}) {
++            scene.startMap();
++            if (offset) glEnable(GL_POLYGON_OFFSET_FILL);
++            glPolygonOffset(3, 6);
++            scene.cast(-1, -1, 1, 1, 0.2f, 0, 0.8f);
++            glDisable(GL_POLYGON_OFFSET_FILL);
++            const std::vector<int> lit = scene.lit(0.2f, 0.8f, 1.0f / kMap);
++            int darkest = 255;
++            for (int y = 32; y < kView - 32; ++y)
++                for (int x = 32; x < kView - 32; ++x) darkest = std::min(darkest, lit[static_cast<size_t>(y * kView + x)]);
++            if ((darkest == 255) != offset) std::printf("  %dx, offset %s: darkest %d\n", scale, offset ? "on" : "off", darkest);
++            CHECK((darkest == 255) == offset);
++        }
++    }
++}
++
++// Beyond the light's far plane everything is lit, with a floating-point map
++// too: a floor larger than what the light covers gets no edge of a shadow.
++GPU_TEST(gpu_shadow_map_finer_far_plane) {
++    const Scale use(4);
++    for (const GLenum format : {GLenum(GL_DEPTH_COMPONENT16), GLenum(GL_DEPTH_COMPONENT24), GLenum(GL_DEPTH_COMPONENT32F)}) {
++        Scene scene(format);
++        scene.startMap();
++        scene.cast(-1, -1, -0.5f, 1, 0.25f);
++        const std::vector<int> lit = scene.lit(0.5f, 1.5f, 0.0f);
++        CHECK(lit[500 * kView + 100] == 0);
++        int darkest = 255;
++        for (int x = 300; x < kView; ++x) darkest = std::min(darkest, lit[static_cast<size_t>(500 * kView + x)]);
++        CHECK_EQ(darkest, 255);
++    }
++}
++
++// The cost, on request (WMGL_BENCH_SHADOW = triangles in the map): a 1024x1024
++// map and SOLIDWORKS's 16 lookups for every pixel of a 3257x1887 view.
++TEST(gpu_bench_shadow) {
++    const char* wanted = std::getenv("WMGL_BENCH_SHADOW");
++    const int triangles = wanted ? std::atoi(wanted) : 0;
++    if (triangles < 1) return;
++    gpu::Fixture fx(64, 64, true, 43);
++    CHECK(fx.ok);
++    if (!fx.ok) return;
++    constexpr int kDraws = 64, kSize = 1024, kWidth = 3257, kHeight = 1887;
++    const int perDraw = std::max(1, triangles / kDraws) * 3;
++    std::vector<float> data(static_cast<size_t>(perDraw) * kDraws * 3);
++    uint32_t seed = 1;
++    const auto random = [&seed] { return static_cast<float>((seed = seed * 1664525u + 1013904223u) >> 8) / 8388608.0f - 1.0f; };
++    for (size_t t = 0; t < data.size(); t += 9) {
++        const float x = random(), y = random(), z = random() * 0.9f;
++        for (size_t v = 0; v < 9; v += 3) {
++            data[t + v] = x + random() * 0.01f;
++            data[t + v + 1] = y + random() * 0.01f;
++            data[t + v + 2] = z;
++        }
++    }
++    const GLuint model = gpu::program("#version 330 core\nlayout(location = 0) in vec3 position; uniform vec4 turn;\n"
++                                      "void main() { gl_Position = vec4(position.xy * turn.x, position.z, 1.0); }",
++                                      kNothing);
++    for (const int scale : {1, 2, 4}) {
++        const Scale use(scale);
++        Scene scene(GL_DEPTH_COMPONENT24, kSize, kWidth, kHeight);
++        GLuint buffer = 0, vao = 0, queries[2] = {};
++        glGenVertexArrays(1, &vao);
++        glBindVertexArray(vao);
++        glGenBuffers(1, &buffer);
++        glBindBuffer(GL_ARRAY_BUFFER, buffer);
++        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(data.size() * 4), data.data(), GL_STATIC_DRAW);
++        glEnableVertexAttribArray(0);
++        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 12, nullptr);
++        glGenQueries(2, queries);
++        std::vector<double> ms[3];
++        for (int frame = 0; frame < 40; ++frame) {
++            const auto start = std::chrono::steady_clock::now();
++            glBeginQuery(GL_TIME_ELAPSED, queries[0]);
++            scene.startMap(kSize);
++            glUseProgram(model);
++            glUniform4f(glGetUniformLocation(model, "turn"), 1.0f - static_cast<float>(frame) * 0.001f, 0, 0, 0);
++            glBindVertexArray(vao);
++            for (int d = 0; d < kDraws; ++d) glDrawArrays(GL_TRIANGLES, d * perDraw, perDraw);
++            glEndQuery(GL_TIME_ELAPSED);
++            glBeginQuery(GL_TIME_ELAPSED, queries[1]);
++            glBindVertexArray(scene.vao);
++            scene.drawView(0.4f, 0.6f, 1.0f / kSize, kWidth, kHeight);
++            glEndQuery(GL_TIME_ELAPSED);
++            glFinish();
++            const std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
++            if (frame < 8) continue;
++            for (int q = 0; q < 2; ++q) {
++                GLuint64 ns = 0;
++                glGetQueryObjectui64v(queries[q], GL_QUERY_RESULT, &ns);
++                ms[q].push_back(static_cast<double>(ns) / 1e6);
++            }
++            ms[2].push_back(took.count());
++        }
++        for (std::vector<double>& m : ms) std::sort(m.begin(), m.end());
++        const auto median = [](const std::vector<double>& m) { return m[m.size() / 2]; };
++        std::printf("%d triangles, %dx: map %.2f ms, lookups %.2f ms, both with waits %.2f ms (medians)\n", perDraw / 3 * kDraws,
++                    scale, median(ms[0]), median(ms[1]), median(ms[2]));
++        glDeleteQueries(2, queries);
++        glDeleteBuffers(1, &buffer);
++        glDeleteVertexArrays(1, &vao);
++        CHECK_GL();
++    }
++    glDeleteProgram(model);
++}
+diff --git a/tests/gpu/shadow_scene.h b/tests/gpu/shadow_scene.h
+new file mode 100644
+index 0000000..09cba5c
+--- /dev/null
++++ b/tests/gpu/shadow_scene.h
+@@ -0,0 +1,157 @@
++// A shadow map and a view that looks it up, for shadow_map_tests.cpp and the
++// still samples' test in surface_failure_tests.mm.
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdlib>
++#include <string>
++#include <vector>
++
++#include "gpu.h"
++
++namespace shadow_scene {
++
++inline constexpr int kMap = 256, kView = 1024;
++
++struct Scale {
++    explicit Scale(int scale) { setenv("WINEMETALGL_SHADOW_MAP_SCALE", std::to_string(scale).c_str(), 1); }
++    ~Scale() { unsetenv("WINEMETALGL_SHADOW_MAP_SCALE"); }
++};
++
++// A box in the map: `lean` moves its right edge from the bottom to the top,
++// the depth goes from `left` to `right`.
++inline const char* const kCaster = R"(#version 330 core
++uniform vec4 box, shape;
++void main() {
++    vec2 c = vec2(gl_VertexID & 1, gl_VertexID >> 1), p = mix(box.xy, box.zw, c);
++    p.x += c.x * c.y * shape.x;
++    gl_Position = vec4(p, mix(shape.y, shape.z, c.x) * 2.0 - 1.0, 1.0);
++})";
++inline const char* const kNothing = "#version 330 core\nuniform vec4 paint; out vec4 o; void main() { o = paint; }";
++// SOLIDWORKS's kind of lookup: 16 projective comparisons around the point.
++inline const char* const kLookup = R"(#version 330 core
++uniform sampler2DShadow map;
++uniform vec4 look;  // the reference at the left and at the right, the lookups' distance, the view's size
++out vec4 o;
++void main() {
++    vec2 at = gl_FragCoord.xy / look.w;
++    float lit = 0.0;
++    for (float y = -1.5; y <= 1.5; y += 1.0)
++        for (float x = -1.5; x <= 1.5; x += 1.0)
++            lit += textureProj(map, vec4(at + vec2(x, y) * look.z, mix(look.x, look.y, at.x), 1.0));
++    o = vec4(lit / 16.0);
++})";
++
++struct Scene {
++    GLuint caster, lookup, vao, map, mapFb, view, viewFb;
++
++    explicit Scene(GLenum format = GL_DEPTH_COMPONENT24, int size = kMap, int width = kView, int height = kView)
++        : caster(gpu::program(kCaster, kNothing)), lookup(gpu::program(kCaster, kLookup)) {
++        glGenVertexArrays(1, &vao);
++        glBindVertexArray(vao);
++        glActiveTexture(GL_TEXTURE0);
++        glGenTextures(1, &view);
++        glBindTexture(GL_TEXTURE_2D, view);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glGenFramebuffers(1, &viewFb);
++        glBindFramebuffer(GL_FRAMEBUFFER, viewFb);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, view, 0);
++        glGenTextures(1, &map);
++        glBindTexture(GL_TEXTURE_2D, map);
++        glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), size, size, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
++        glGenFramebuffers(1, &mapFb);
++        glBindFramebuffer(GL_FRAMEBUFFER, mapFb);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, map, 0);
++        const GLenum none = GL_NONE;
++        glDrawBuffers(1, &none);
++        glReadBuffer(GL_NONE);
++        CHECK_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER), static_cast<GLenum>(GL_FRAMEBUFFER_COMPLETE));
++        glUseProgram(lookup);
++        glUniform1i(glGetUniformLocation(lookup, "map"), 0);
++        glUniform4f(glGetUniformLocation(lookup, "box"), -1, -1, 1, 1);
++        glUniform4f(glGetUniformLocation(lookup, "shape"), 0, 0, 0, 0);
++        glDepthFunc(GL_LEQUAL);
++        glClearDepth(1.0);
++    }
++    ~Scene() {
++        glBindFramebuffer(GL_FRAMEBUFFER, 0);
++        glDeleteFramebuffers(1, &mapFb);
++        glDeleteFramebuffers(1, &viewFb);
++        glDeleteTextures(1, &map);
++        glDeleteTextures(1, &view);
++        glDeleteVertexArrays(1, &vao);
++        glDeleteProgram(caster);
++        glDeleteProgram(lookup);
++        CHECK_GL();
++    }
++
++    void startMap(int size = kMap) const {
++        glBindFramebuffer(GL_FRAMEBUFFER, mapFb);
++        glViewport(0, 0, size, size);
++        glEnable(GL_DEPTH_TEST);
++        glClear(GL_DEPTH_BUFFER_BIT);
++    }
++    void cast(float x0, float y0, float x1, float y1, float depth, float lean = 0, float right = -1) const {
++        glUseProgram(caster);
++        glUniform4f(glGetUniformLocation(caster, "box"), x0, y0, x1, y1);
++        glUniform4f(glGetUniformLocation(caster, "shape"), lean, depth, right < 0 ? depth : right, 0);
++        glUniform4f(glGetUniformLocation(caster, "paint"), 1, 0, 0, 1);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    }
++    void drawView(float left, float right, float distance, int width = kView, int height = kView) const {
++        glBindFramebuffer(GL_FRAMEBUFFER, viewFb);
++        glViewport(0, 0, width, height);
++        glDisable(GL_DEPTH_TEST);
++        glUseProgram(lookup);
++        glUniform4f(glGetUniformLocation(lookup, "look"), left, right, distance, static_cast<float>(width));
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    }
++    // How lit the view is, 0 to 255 for each pixel.
++    std::vector<int> lit(float left, float right, float distance) const {
++        drawView(left, right, distance);
++        const std::vector<uint8_t> pixels = gpu::readRGBA8(0, 0, kView, kView);
++        std::vector<int> out(static_cast<size_t>(kView) * kView);
++        for (size_t i = 0; i < out.size(); ++i) out[i] = pixels[i * 4];
++        return out;
++    }
++    std::vector<float> depths(int size = kMap) const {
++        std::vector<float> out(static_cast<size_t>(size) * static_cast<size_t>(size));
++        glBindTexture(GL_TEXTURE_2D, map);
++        glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, GL_FLOAT, out.data());
++        return out;
++    }
++};
++
++// How far, in pixels, the edge between the dark left and the lit right is
++// from the line that goes through `edge` at the bottom and `edge` + `lean` at
++// the top of clip space, at most; and how many pixels are partly lit, at least.
++struct EdgeError {
++    double worst = 0;
++    int partly = kView;
++};
++inline EdgeError edgeError(const std::vector<double>& lit, float edge, float lean) {
++    EdgeError e;
++    for (int y = 8; y < kView - 8; ++y) {
++        double dark = 0;
++        int between = 0;
++        for (int x = 0; x < kView; ++x) {
++            const double v = lit[static_cast<size_t>(y * kView + x)];
++            dark += (255 - v) / 255;
++            between += v > 12 && v < 243;
++        }
++        const double at = (edge + lean * (y + 0.5) / kView + 1.0) * kView / 2;
++        e.worst = std::max(e.worst, std::fabs(dark - at));
++        e.partly = std::min(e.partly, between);
++    }
++    return e;
++}
++
++}  // namespace shadow_scene
+diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
+index 86e7ece..b7fc8ef 100644
+--- a/tests/gpu/surface_failure_tests.mm
++++ b/tests/gpu/surface_failure_tests.mm
+@@ -3,6 +3,7 @@
+ #import <objc/runtime.h>
+ 
+ #include "gpu.h"
++#include "shadow_scene.h"
+ #include "core/context.h"
+ #include <algorithm>
+ #include <atomic>
+@@ -672,6 +673,42 @@ TEST(gpu_multisample_storage_is_compressible) {
+     glDeleteRenderbuffers(1, &renderbuffer);
+ }
+ 
++// WINEMETALGL_STILL_SAMPLES: in the average of the samples the edge of a shadow is where it belongs.
++// The map of each is moved by another part of its pixel (core/shadow_map.h).
++TEST(gpu_window_still_samples_smooth_shadows) {
++    @autoreleasepool {
++        setenv("WINEMETALGL_STILL_SAMPLES", "16", 1);
++        DoubleBufferedWindow fx(1, false);
++        unsetenv("WINEMETALGL_STILL_SAMPLES");
++        CHECK(fx.ok);
++        if (!fx.ok) return;
++        const shadow_scene::Scale use(2);
++        const shadow_scene::Scene scene;
++        constexpr float edge = -0.0137f, lean = 0.0625f;
++        const auto lit = [&](int sample) {
++            wmgl_surface_still(fx.surface, sample, 16);
++            scene.startMap();
++            scene.cast(-1, -1, edge, 1, 0.25f, lean);
++            return scene.lit(0.5f, 0.5f, 0.0f);
++        };
++        const std::vector<int> own = lit(0);
++        std::vector<double> sum(own.size());
++        for (int sample = 1; sample <= 16; ++sample) {
++            const std::vector<int> one = lit(sample);
++            for (size_t i = 0; i < sum.size(); ++i) sum[i] += one[i] / 16.0;
++            if (sample == 1) CHECK(one != own);
++            if (sample == 16) CHECK(one == own);  // the last one is not shifted
++        }
++        wmgl_surface_still(fx.surface, 0, 0);
++        const shadow_scene::EdgeError before = shadow_scene::edgeError({own.begin(), own.end()}, edge, lean);
++        const shadow_scene::EdgeError after = shadow_scene::edgeError(sum, edge, lean);
++        std::printf("  the edge is at most %.2f pixels off, %.2f in the average of 16\n", before.worst, after.worst);
++        CHECK(before.worst > 0.6);
++        CHECK(after.worst < 0.3);
++        CHECK(after.partly >= 2 && after.partly <= 8);
++    }
++}
++
+ // WINEMETALGL_STILL_SAMPLES: the samples of a picture that stands still add up to the area each pixel
+ // has covered; full-screen passes stay where they are, and the program's own frames are shown as before.
+ static void stillSamplesAverage(int interval) {
+diff --git a/tests/host/shader_tests.cpp b/tests/host/shader_tests.cpp
+index 2309877..6b790c2 100644
+--- a/tests/host/shader_tests.cpp
++++ b/tests/host/shader_tests.cpp
+@@ -1054,7 +1054,13 @@ TEST(shader_recent_border_variants_match_definitions) {
+     emulated.emulate = true;
+     emulated.axes = 3;
+     emulated.border[0] = 0x3f800000;
+-    std::vector<BorderSlot> slots[] = {{shadow}, {emulated}, {shadow, emulated}};
++    BorderSlot fine;
++    fine.texture = 6;
++    fine.emulate = false;
++    fine.soft = 2;
++    BorderSlot finer = fine;
++    finer.soft = 4;
++    std::vector<BorderSlot> slots[] = {{shadow}, {emulated}, {shadow, emulated}, {fine}, {finer}};
+ 
+     for (int iteration = 0; iteration < 8; ++iteration) {
+         slots[1][0].lodBias = iteration % 2 ? -0.0f : 0.0f;
+@@ -1068,3 +1074,31 @@ TEST(shader_recent_border_variants_match_definitions) {
+             }
+     }
+ }
++
++// A comparison in a finer shadow map (core/shadow_map.h) is replaced as a
++// whole; lookups of the draw's other textures are not.
++TEST(shader_finer_shadow_map_lookup) {
++    LinkInput in;
++    in.shaders.push_back({Stage::Vertex, "#version 330 core\nin vec4 pos; out vec4 at;\n"
++                                         "void main() { at = pos; gl_Position = pos; }\n"});
++    in.shaders.push_back({Stage::Fragment, "#version 330 core\nuniform sampler2DShadow map, other; in vec4 at; out vec4 color;\n"
++                                           "void main() { color = vec4(textureProj(map, at * 0.5 + 0.5), texture(other, at.xyz), 0, 1); }\n"});
++    const LinkResult r = link(in);
++    CHECK(r.ok);
++    CHECK_EQ(r.samplers.size(), size_t{2});
++    if (r.samplers.size() != 2) return;
++    const int slot = r.samplers[0].stageTexture[static_cast<int>(Stage::Fragment)];
++    const int otherSlot = r.samplers[1].stageTexture[static_cast<int>(Stage::Fragment)];
++    CHECK(slot >= 0 && otherSlot >= 0 && slot != otherSlot);
++    BorderSlot fine;
++    fine.texture = static_cast<uint32_t>(slot);
++    fine.emulate = false;
++    fine.soft = 4;
++    const std::string msl = mslWithBorders(r.stages[static_cast<int>(Stage::Fragment)].msl, borderDefinitions({fine}, true));
++    const std::string name = "wmgl_bcs_" + std::to_string(slot), other = "wmgl_bcs_" + std::to_string(otherSlot);
++    CHECK(msl.find("#define " + name + "(r, ...) (r)") == std::string::npos);
++    CHECK(msl.find("#define " + name + "(r, t, s, c, o, lk, la, gx, gy, d) wmgl_soft_compare(t, s, wmgl_uvw(t, c).xy, "
++                                       "wmgl_off(o), 4.0, d)") != std::string::npos);
++    CHECK(msl.find("#define " + other + "(r, ...) (r)") != std::string::npos);
++    CHECK(msl.find("inline float wmgl_soft_compare(") != std::string::npos);
++}

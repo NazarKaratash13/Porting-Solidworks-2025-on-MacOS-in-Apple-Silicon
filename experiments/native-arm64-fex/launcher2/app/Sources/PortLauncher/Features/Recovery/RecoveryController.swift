@@ -40,8 +40,14 @@ final class RecoveryController {
     /// "Could not copy" is said once per session of SOLIDWORKS, not every minute.
     @ObservationIgnored private var toldFailure = false
 
-    func start() {
+    /// Returns once the files a crash left are safe in the launcher's folder; the offer comes later.
+    func start() async {
         guard watcher == nil, let model, !model.env.isPreview else { return }
+        coreRunning = await Self.anyRunning()
+        if !coreRunning, let result = await copyFiles(), result.busy > 0 {
+            try? await Task.sleep(for: Self.settle)
+            _ = await copyFiles()
+        }
         let engine = model.engine
         watcher = Task { [weak self] in
             for await value in await engine.solidworksActivity() {
@@ -52,7 +58,7 @@ final class RecoveryController {
         }
         poller = Task { [weak self] in
             while !Task.isCancelled {
-                let value = await Task.detached(priority: .utility) { (try? CoreAPI.solidworksRunning()) ?? false }.value
+                let value = await Self.anyRunning()
                 guard let self else { return }
                 self.coreRunning = value
                 self.changed()
@@ -118,6 +124,10 @@ final class RecoveryController {
             model.show(notice: model.t("recovery.copy_failed"))
         }
         return result
+    }
+
+    private nonisolated static func anyRunning() async -> Bool {
+        await Task.detached(priority: .userInitiated) { (try? CoreAPI.solidworksRunning()) ?? false }.value
     }
 
     private nonisolated static func find() async -> [RecoveryDocument] {
