@@ -1,0 +1,17 @@
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 5987aef..8a9c1af 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -1796,9 +1796,10 @@ static void fkeys_apply(void)
+                     }
+                 }
+                 /* MetalSharp: Cmd+left click toggles the cursor confinement of the window; its button up
+-                   isn't sent either */
++                   isn't sent either.  Not where Command is Ctrl (CADNATIVEUI_MAC_KEYS): there it is
++                   Ctrl+click, with which an application adds to the selection */
+                 if (process && type == NSEventTypeLeftMouseDown && !mouseCaptureWindow &&
+-                    [theEvent wine_commandKeyDown])
++                    !left_command_is_ctrl && !right_command_is_ctrl && [theEvent wine_commandKeyDown])
+                     toggleConfine = TRUE;
+                 else if (process)
+                     unmatchedMouseDowns |= NSEventMaskFromType(type);
