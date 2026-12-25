@@ -16,7 +16,9 @@ final class NativeEngine: PortEngine {
     private var launches: [UUID: AnyCancellable] = [:]
     private var products: [UUID: String] = [:]
     nonisolated let kind = "python"
-    nonisolated let capabilities = EngineCapabilities(movesFiles: true, prepares: true)
+    /// `prepare` works, but SOLIDWORKS started no faster after it (33.8 s against 33.7, 25 December 2026), so the
+    /// launcher does not offer it.
+    nonisolated let capabilities = EngineCapabilities(movesFiles: true, prepares: false)
 
     func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent> {
         let (stream, events) = AsyncStream.makeStream(of: LaunchEvent.self)
