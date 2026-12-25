@@ -1,3 +1,49 @@
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -24,6 +24,8 @@
+ #pragma makedep unix
+ #endif
+ 
++#include <stdlib.h>
++#include <string.h>
+ #include "ntgdi_private.h"
+ #include "ntuser_private.h"
+ #include "wine/server.h"
+@@ -668,6 +670,26 @@ static BOOL on_bottom_border( int hit )
+     return hit == HTBOTTOM || hit == HTBOTTOMLEFT || hit == HTBOTTOMRIGHT;
+ }
+ 
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_FRAME_EDGES=1.
++ * SOLIDWORKS releases the mouse capture while it lays out its main window for the first
++ * new size (WM_SIZE).  The sizing loop below runs on until the button goes up, but
++ * without the capture it only hears of the pointer over its own windows: a frame dragged
++ * outwards stopped after one step.  Take the capture back while the button is down.
++ * A window that has taken it for itself keeps it: its messages reach this loop too. */
++static void keep_size_capture( HWND hwnd )
++{
++    static int enabled = -1;
++
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_FRAME_EDGES" );
++        enabled = value && !strcmp( value, "1" );
++    }
++    if (!enabled || get_capture() || !(NtUserGetKeyState( VK_LBUTTON ) & 0x8000)) return;
++    TRACE( "%p lost the capture while it is sized, taking it back\n", hwnd );
++    set_capture_window( hwnd, GUI_INMOVESIZE, NULL );
++}
++
+ /***********************************************************************
+  *           sys_command_size_move
+  *
+@@ -784,6 +806,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+     {
+         int dx = 0, dy = 0;
+ 
++        if (syscommand == SC_SIZE) keep_size_capture( hwnd );
+         if (!NtUserGetMessage( &msg, 0, 0, 0 )) break;
+         if (NtUserCallMsgFilter( &msg, MSGF_SIZE )) continue;
+ 
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
 @@ -25,6 +25,8 @@

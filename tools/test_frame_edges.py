@@ -133,6 +133,13 @@ class FrameEdgeTests(unittest.TestCase):
         patch = PATCH.read_text()
         self.assertRegex(patch, r"(?s)window_from_point\( next.*\+ +if \(\(frame = frame_edge_from_point")
 
+    def test_sizing_loop_takes_a_lost_capture_back(self):
+        source = added_lines()
+        body = function(source, "keep_size_capture")
+        self.assertLess(body.index("VK_LBUTTON"), body.index("set_capture_window"))
+        self.assertIn("if (!enabled || get_capture()", body)
+        self.assertRegex(PATCH.read_text(), r"\+ +if \(syscommand == SC_SIZE\) keep_size_capture\( hwnd \);\n +if \(!NtUserGetMessage")
+
     def test_patch_is_built_and_switched_on(self):
         self.assertIn(f'"{PATCH.name}"', (UI / "build_win32u.py").read_text())
         launcher = (PORT / "launch.py").read_text()
