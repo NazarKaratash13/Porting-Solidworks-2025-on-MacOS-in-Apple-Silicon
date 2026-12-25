@@ -17,9 +17,12 @@ Highlighting that keeps up in large assemblies, finer shadows, faster Excel tabl
 - Resizing at all edges and corners, three Excel edits, panels, dragging document windows, and the menu behind an open dialog.
 - SOLIDWORKS quit normally each time.
 
-Moving was checked with small test folders on two disk images.
+Moving was checked with small test folders on two disk images, and opening several files from Finder with automatic tests only.
+
+On the finished package: the signature holds and is the same project certificate as in v0.9.1, `update.json` verifies with the key that v0.9.1 trusts, the graphics and window modules are the ones used in those SOLIDWORKS sessions, and the launcher's tests pass.
 
 **Not checked.**
+- SOLIDWORKS started from this exact package, and the update from v0.9.1 through the launcher.
 - Moving a licensed installation to another disk. SOLIDWORKS may ask for its license there; return to the old folder in Settings if it does.
 - The faster highlighting with other models and on other M chips.
 
@@ -50,9 +53,12 @@ Close SOLIDWORKS, then choose **Check for Updates** in the launcher, or download
 - Изменение размера за все края и углы, три правки из Excel, панели, перетаскивание окон документов и меню за открытым диалогом.
 - SOLIDWORKS каждый раз закрывался обычным образом.
 
-Перенос проверен на небольших тестовых папках и двух образах дисков.
+Перенос проверен на небольших тестовых папках и двух образах дисков, открытие нескольких файлов из Finder — только автоматическими тестами.
+
+В готовом пакете: подпись цела и сделана тем же сертификатом проекта, что у v0.9.1; `update.json` проходит проверку ключом, которому доверяет v0.9.1; модули графики и окон те же, что в тех запусках SOLIDWORKS; тесты лаунчера проходят.
 
 **Не проверено.**
+- Запуск SOLIDWORKS именно из этого пакета и обновление с v0.9.1 через лаунчер.
 - Перенос установки с лицензией на другой диск. SOLIDWORKS может снова запросить лицензию; тогда вернитесь к старой папке в настройках.
 - Быстрая подсветка на других моделях и других чипах M.
 
