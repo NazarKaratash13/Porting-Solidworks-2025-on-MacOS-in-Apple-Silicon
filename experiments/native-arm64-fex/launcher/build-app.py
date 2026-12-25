@@ -170,7 +170,7 @@ def build_launcher(output, staging, quicklook, objects, jobs):
     launcher = FEX / "launcher2"
     rust = Path(os.environ.get("CARGO_TARGET_DIR", staging / "rust")).resolve()
     sp.run(["cargo", "build", "--locked", "--release", "--manifest-path", launcher / "core/Cargo.toml",
-            "--target-dir", rust], check=True)
+            "--target-dir", rust], env=os.environ | {"MACOSX_DEPLOYMENT_TARGET": "14.0"}, check=True)
     env = os.environ | {"PORT_RUST_LIBRARY_DIR": str(rust / "release"), "PORT_BACKEND_DIR": str(backend),
                         "PORT_QUICKLOOK_HEADERS": str(quicklook)}
     build = ["swift", "build", "--package-path", launcher / "app", "--scratch-path", staging / "swift",
@@ -319,6 +319,8 @@ def main():
             "engine/compat: Wine builds of wbemprox and msvcp140_atomic_wait (LGPL-2.1) and the WPF shutdown "
             "helper (GCC Runtime Library Exception); glu32 (when present): Wine's glu32 (LGPL-2.1) with the NURBS "
             "renderer of Mesa GLU 9.0.3 (SGI Free Software License B 2.0, licenses/SGI-B-2.0.txt).\n"
+            "The launcher contains libgit2 (GPL-2.0 with a linking exception, licenses/libgit2-COPYING.txt) and "
+            "the zlib compressor (licenses/zlib.txt).\n"
             f"Source: {PROJECT}\n")
 
         identity = ["--sign", args.identity] if args.identity else ["--sign", "-"]

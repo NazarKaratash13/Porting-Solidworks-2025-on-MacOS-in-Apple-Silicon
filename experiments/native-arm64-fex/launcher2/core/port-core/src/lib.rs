@@ -21,6 +21,7 @@ pub mod i18n;
 pub mod kit;
 pub mod launchlog;
 pub mod legacy;
+pub mod projects;
 pub mod recents;
 pub mod redact;
 pub mod settings;

@@ -18,6 +18,9 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button(t("files.choose")) { model.chooseFile() }.shortcut(.chooseFile)
             Button(t("action.launch_without_file")) { model.modal = .launchWithoutFile }.shortcut(.launchWithoutFile)
+            Button(t("projects.new")) { model.projects.section = .projects; model.go(.files); model.modal = .newProject(nil) }.shortcut(.newProject)
+            Button(t("projects.save")) { model.projects.save() }.shortcut(.saveVersion)
+                .disabled(!model.projects.canSave || model.page != .files || model.projects.section != .projects || model.modal != nil)
             let drawing = model.files.selection.flatMap { $0.kind == "drawing" && $0.exists ? $0 : nil }
             Button(t("drawing.save_pdf")) { if let drawing { model.savePDF(of: drawing) } }.disabled(drawing == nil)
             Button(t("menu.recover")) { model.recovery.showAll() }
@@ -48,9 +51,10 @@ struct AppCommands: Commands {
             ForEach(Page.tabs, id: \.self) { page in
                 Button(t(page.titleKey)) { model.go(page) }.shortcut(Shortcut.tab(page))
             }
+            Button(t("projects.title")) { model.projects.section = .projects; model.go(.files) }.shortcut(.projects)
             Button(t("page.log")) { model.go(.log) }.shortcut(.log)
             Divider()
-            Button(t("files.find")) { model.go(.files); NotificationCenter.default.post(name: .focusSearch, object: nil) }.shortcut(.find)
+            Button(t("files.find")) { model.projects.section = .recent; model.go(.files); NotificationCenter.default.post(name: .focusSearch, object: nil) }.shortcut(.find)
             Button(t("action.toggle_theme")) { model.toggleAppearance() }.shortcut(.theme)
         }
         CommandGroup(replacing: .help) {
@@ -77,7 +81,7 @@ struct AppCommands: Commands {
 
 /// Every keyboard shortcut of the launcher, in one place.
 enum Shortcut: CaseIterable {
-    case chooseFile, find, launchWithoutFile, settings, log, theme, files, programs, integrations
+    case chooseFile, find, launchWithoutFile, settings, log, theme, files, programs, integrations, projects, newProject, saveVersion
 
     static func tab(_ page: Page) -> Shortcut {
         switch page {
@@ -98,19 +102,23 @@ enum Shortcut: CaseIterable {
         case .files: "1"
         case .programs: "2"
         case .integrations: "3"
+        case .projects: "4"
+        case .newProject: "n"
+        case .saveVersion: "s"
         }
     }
 
     var modifiers: EventModifiers {
         switch self {
         case .launchWithoutFile, .theme: [.command, .shift]
+        case .newProject: [.command, .option]
         default: .command
         }
     }
 
     /// "⌘O", "⇧⌘N".
     var display: String {
-        (modifiers.contains(.shift) ? "⇧" : "") + "⌘" + String(key.character).uppercased()
+        (modifiers.contains(.option) ? "⌥" : "") + (modifiers.contains(.shift) ? "⇧" : "") + "⌘" + String(key.character).uppercased()
     }
 }
 

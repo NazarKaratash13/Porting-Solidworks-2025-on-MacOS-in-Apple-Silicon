@@ -25,6 +25,7 @@ final class AppModel {
     let recovery = RecoveryController()
     let installer = InstallerModel()
     let mover = MoveController()
+    let projects = ProjectsModel()
 
     var products: [Product] = []
     var settings: PortSettings
@@ -82,6 +83,7 @@ final class AppModel {
         installer.model = self
         recovery.model = self
         mover.model = self
+        projects.model = self
     }
 
     static var emptySettings: PortSettings {
@@ -118,6 +120,8 @@ final class AppModel {
         await mover.refresh()
         await reloadRecents()
         updates.start()
+        await projects.reload()
+        projects.startAutosaving()
         if env.arguments.contains("--launch"), let program = defaultProgram(of: "solidworks") {
             launchWithoutFile(program)
         }

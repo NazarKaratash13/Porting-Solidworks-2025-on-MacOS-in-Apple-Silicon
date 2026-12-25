@@ -35,6 +35,8 @@ OUT="$ROOT/build"
 APP="$OUT/$NAME.app"
 
 echo "▸ core (Rust)"
+# The C code inside the core (libgit2) must run where the app does.
+export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo build --release --quiet --manifest-path "$ROOT/core/Cargo.toml"
 # A broken catalog or a missing key stops the build; untranslated keys (they fall back) only warn.
 if ! L10N="$("$ROOT/core/target/release/port-cli" l10n-check --swift "$ROOT/app/Sources")"; then
