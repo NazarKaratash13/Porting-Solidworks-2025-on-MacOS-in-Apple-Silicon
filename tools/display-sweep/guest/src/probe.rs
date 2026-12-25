@@ -136,7 +136,9 @@ pub fn run(ids: &[i32]) -> i32 {
         let before = win::visible(pid);
         let answer = run_command(id);
         std::thread::sleep(Duration::from_secs(5));
-        println!("== command {id}: returned={:?}", answer.try_recv().ok());
+        // None while the command is still busy, as with a modal dialog.
+        let returned = answer.try_recv().ok();
+        println!("== command {id}: returned={returned:?}");
         let after = win::visible(pid);
         let groups = win::new_groups(&before, &after);
         for (top, roots) in &groups {
@@ -156,8 +158,11 @@ pub fn run(ids: &[i32]) -> i32 {
         modules(pid);
         println!("== picture now, then press Enter");
         wait_for_line();
-        // Close what it opened: cancel the command, then ask each window.
-        let _ = app.call("RunCommand", &[Arg::I(-1), Arg::S("")]);
+        // Close what it opened. The command is cancelled through COM only for a panel inside the
+        // main window after the command has returned: with a dialog up, that call may not return.
+        if returned.is_some() && groups.iter().any(|(top, roots)| roots.iter().any(|root| root != top)) {
+            let _ = app.call("RunCommand", &[Arg::I(-1), Arg::S("")]);
+        }
         for step in 0..3 {
             std::thread::sleep(Duration::from_millis(600));
             for (top, roots) in &groups {
@@ -176,7 +181,14 @@ pub fn run(ids: &[i32]) -> i32 {
             }
         }
         std::thread::sleep(Duration::from_secs(1));
-        println!("== closed {id}: left_open={}", groups.iter().any(|(_, roots)| roots.iter().any(|&w| win::alive(w) && !win::only_canvas(w))));
+        let left_open = groups.iter().any(|(_, roots)| roots.iter().any(|&w| win::alive(w) && !win::only_canvas(w)));
+        let returned = returned.or_else(|| answer.recv_timeout(Duration::from_secs(8)).ok());
+        println!("== closed {id}: left_open={left_open} returned={returned:?}");
+        if left_open || returned.is_none() {
+            // Another command on top of this one could leave SOLIDWORKS stuck.
+            println!("probe: stopped; something of command {id} is still open or running");
+            return 1;
+        }
         if let Ok(sketches) = app.object("ActiveDoc", &[]).and_then(|d| d.object("SketchManager", &[])) {
             if sketches.object("ActiveSketch", &[]).is_ok() {
                 let flat = !sketches.object("ActiveSketch", &[]).ok().and_then(|s| s.call("Is3D", &[]).ok()).and_then(|v| v.bool()).unwrap_or(false);
