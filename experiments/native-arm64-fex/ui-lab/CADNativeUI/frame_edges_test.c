@@ -110,7 +110,8 @@ static void drag( POINT from, int dx, int dy )
 static void reset( void )
 {
     ShowWindow( frame, SW_RESTORE );
-    SetWindowPos( frame, HWND_TOP, 150, 120, 500, 360, SWP_SHOWWINDOW );
+    /* low enough to grow upwards by 80 pixels below the menu bar of macOS */
+    SetWindowPos( frame, HWND_TOP, 150, 240, 500, 360, SWP_SHOWWINDOW );
     Sleep( 150 );
     cursor_hit = frame_down = child_down = child_moves = sizemoves = 0;
 }
