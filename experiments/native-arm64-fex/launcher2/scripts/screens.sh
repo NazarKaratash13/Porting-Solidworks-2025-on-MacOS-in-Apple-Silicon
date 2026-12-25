@@ -32,4 +32,33 @@ PY
 export PORT_LAUNCHER_HOME="$work/launcher"
 [[ -z "${2:-}" ]] || export PORT_SNAPSHOT_ONLY="$2"
 [[ -z "${3:-}" ]] || export PORT_SNAPSHOT_LANGS="$3"
-"$ROOT/build/Port Launcher Preview.app/Contents/MacOS/PortLauncher" --snapshot "$OUT"
+touch "$work/started"
+code=0
+CFLOG_FORCE_STDERR=1 "$ROOT/build/Port Launcher Preview.app/Contents/MacOS/PortLauncher" --snapshot "$OUT" || code=$?
+[[ $code -ne 0 ]] || exit 0
+echo "The launcher died. Pictures made before that:" $(ls "$OUT" 2>/dev/null) >&2
+# macOS writes its crash report a little later; without it the log would only say that the app died.
+reports="$HOME/Library/Logs/DiagnosticReports"
+for _ in $(seq 30); do
+    report="$(find "$reports" -name 'PortLauncher*.ips' -newer "$work/started" 2>/dev/null | head -1 || true)"
+    [[ -z "$report" ]] || break
+    sleep 1
+done
+[[ -n "$report" ]] || { echo "The launcher ended with code $code, and macOS wrote no crash report" >&2; exit "$code"; }
+python3 - "$report" >&2 <<'PY'
+import json, sys
+from pathlib import Path
+report = json.loads(Path(sys.argv[1]).read_text().split("\n", 1)[1])
+print("Crash:", json.dumps({key: report.get(key) for key in ("exception", "termination", "asi")}))
+images = report["usedImages"]
+def show(title, frames):
+    print(title)
+    for frame in frames[:40]:
+        print("  ", images[frame["imageIndex"]].get("name"), frame.get("symbol", hex(frame["imageOffset"])),
+              frame.get("sourceFile", ""), frame.get("sourceLine", ""))
+if report.get("lastExceptionBacktrace"):
+    show("Exception raised at", report["lastExceptionBacktrace"])
+thread = report["threads"][report["faultingThread"]]
+show(f"Crashed thread {thread.get('queue') or thread.get('name') or ''}", thread["frames"])
+PY
+exit "$code"
