@@ -170,7 +170,7 @@ def build_launcher(output, staging, quicklook, objects, jobs):
     launcher = FEX / "launcher2"
     rust = Path(os.environ.get("CARGO_TARGET_DIR", staging / "rust")).resolve()
     sp.run(["cargo", "build", "--locked", "--release", "--manifest-path", launcher / "core/Cargo.toml",
-            "--target-dir", rust], check=True)
+            "--target-dir", rust], env=os.environ | {"MACOSX_DEPLOYMENT_TARGET": "14.0"}, check=True)
     env = os.environ | {"PORT_RUST_LIBRARY_DIR": str(rust / "release"), "PORT_BACKEND_DIR": str(backend),
                         "PORT_QUICKLOOK_HEADERS": str(quicklook)}
     build = ["swift", "build", "--package-path", launcher / "app", "--scratch-path", staging / "swift",

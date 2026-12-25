@@ -32,6 +32,8 @@ import Testing
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let body = folder.appendingPathComponent("Body.SLDPRT")
         try Data("one".utf8).write(to: body)
+        // An automatic version waits until a file has been still for a few seconds.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: body.path)
         #expect(try CoreAPI.inspectProjectFolder(folder.path).documents == 1)
 
         let project = try CoreAPI.createProject(path: folder.path, name: "Actuator", comment: "Start", author: "Me")
