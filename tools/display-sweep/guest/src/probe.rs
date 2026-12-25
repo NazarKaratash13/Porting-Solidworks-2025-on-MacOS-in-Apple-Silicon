@@ -161,10 +161,16 @@ pub fn run(ids: &[i32]) -> i32 {
         for step in 0..3 {
             std::thread::sleep(Duration::from_millis(600));
             for (top, roots) in &groups {
-                for &root in roots {
-                    if win::alive(root) {
-                        let in_frame = unsafe { GetParent(win::hwnd(root)) }.is_ok_and(|p| !p.is_invalid());
-                        win::dismiss(if in_frame { root } else { *top }, if in_frame { 2 } else { step });
+                for &root in roots.iter().filter(|w| win::alive(**w)) {
+                    // A panel inside the main window: Escape at the focus, then on the panel. A
+                    // window of its own: Cancel, Close, Escape (an owned dialog has a parent too,
+                    // so the test is whether it is its own top level).
+                    if root == *top {
+                        win::dismiss(root, step);
+                    } else if step == 0 {
+                        win::escape_at_focus(*top);
+                    } else {
+                        win::dismiss(root, 2);
                     }
                 }
             }
