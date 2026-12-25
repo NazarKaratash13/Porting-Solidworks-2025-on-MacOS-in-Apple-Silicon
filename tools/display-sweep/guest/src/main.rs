@@ -28,6 +28,8 @@ mod stress;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod policy;
 #[cfg(windows)]
+mod probe;
+#[cfg(windows)]
 mod sweep;
 #[cfg(windows)]
 mod win;
@@ -159,6 +161,10 @@ fn main() {
             "--seq-start" => options.seq_start = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),
             "--selftest-com" => std::process::exit(selftest()),
+            "--probe" => {
+                let ids: Vec<i32> = args.next().unwrap_or_default().split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                std::process::exit(probe::run(&ids));
+            }
             other => {
                 eprintln!("sw-sweep: unknown argument {other}");
                 std::process::exit(2);
