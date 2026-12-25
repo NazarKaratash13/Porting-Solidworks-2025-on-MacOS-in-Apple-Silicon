@@ -8,7 +8,8 @@
 #      (each module is built once and kept in the work folder until a patch changes),
 #   2. copies the app's CADNativeUI release package to "release-speed" in Application Support with
 #      the new modules in it and their checksums in its manifest,
-#   3. starts SOLIDWORKS once from the app's engine with a session config that names that copy.
+#   3. starts SOLIDWORKS once from the app's engine with a session config that names that copy, through this
+#      checkout's launch.py (try-launch.py): the installed one may not know the new modules.
 # The launcher keeps using its own package; quit SOLIDWORKS in the launcher first.
 #
 #   sh experiments/native-arm64-fex/try-speed-fixes.sh [launch.py options]   (default: --graphics balanced)
@@ -69,7 +70,7 @@ if [ "$mode" = control ]; then
         "$support/session.json" "$control" "${SPEED_FIXES_PREFIX:-}"
     echo "Control run: the app's own Wine modules, started the same way."
     cd "$engine"
-    exec "$python" -E -s -B launch.py --config "$control" "$@"
+    exec "$python" -E -s -B "$guide/try-launch.py" --config "$control" "$@"
 fi
 
 # 1. The patched modules, rebuilt only when their patches change.
@@ -119,4 +120,4 @@ echo "Staged $release_copy (user32.dll, windowscodecs.dll, kernelbase.dll)."
 
 echo "Starting SOLIDWORKS with the speed fixes. To undo: sh $0 --remove"
 cd "$engine"
-exec "$python" -E -s -B launch.py --config "$session" "$@"
+exec "$python" -E -s -B "$guide/try-launch.py" --config "$session" "$@"
