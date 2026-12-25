@@ -53,7 +53,7 @@ PATCHES = tuple(Path(__file__).with_name(name) for name in
 PROTOCOL_PATCH = Path(__file__).with_name("wineserver-window-tree-serial.patch")
 # The signed runtime's deployment target; without it the rebuild would ask for the build Mac's macOS.
 MIN_MACOS = "-mmacosx-version-min=15.0"
-VERSION = "cadnativeui-swcompat-v0.17"
+VERSION = "cadnativeui-swcompat-v0.19"
 
 
 def digest(path):

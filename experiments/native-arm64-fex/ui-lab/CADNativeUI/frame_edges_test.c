@@ -15,7 +15,7 @@
 #define MIN_HEIGHT 200
 
 static HWND frame, child, dialog, host, mdi, document;
-static volatile LONG cursor_hit, frame_down, child_down, child_moves, sizemoves, take_capture;
+static volatile LONG cursor_hit, frame_down, child_down, child_moves, sizemoves, take_capture, drop_capture;
 static int failed, off;
 
 static void check( const char *name, int ok )
@@ -44,6 +44,11 @@ static LRESULT CALLBACK frame_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
         return 0;
     case WM_SIZE:
         if (hwnd == frame && child) MoveWindow( child, 0, 0, LOWORD( lp ), HIWORD( lp ), TRUE );
+        if (drop_capture == 1) ReleaseCapture();  /* as SOLIDWORKS does */
+        if (drop_capture == 2) PostMessageA( hwnd, WM_APP, 0, 0 );
+        break;
+    case WM_APP:
+        ReleaseCapture();
         break;
     }
     return DefWindowProcA( hwnd, msg, wp, lp );
@@ -171,6 +176,37 @@ static DWORD WINAPI run( void *arg )
                 printf( "  expected %ld,%ld-%ld,%ld, have %ld,%ld-%ld,%ld\n", expect.left, expect.top, expect.right, expect.bottom,
                         after.left, after.top, after.right, after.bottom );
         }
+    }
+
+    for (i = 0; i < 2 * ARRAYSIZE(edges); i++)
+    {
+        int h = edges[i / 2].h, v = edges[i / 2].v;
+
+        reset();
+        GetWindowRect( frame, &before );
+        expect = before;
+        if (!off)
+        {
+            if (h < 0) expect.left -= 100;
+            if (h > 0) expect.right += 100;
+            if (v < 0) expect.top -= 80;
+            if (v > 0) expect.bottom += 80;
+        }
+        drop_capture = 1 + i % 2;
+        drag( at_edge( h, v, 0 ), 100 * h, 80 * v );
+        drop_capture = 0;
+        GetWindowRect( frame, &after );
+        sprintf( name, "%s edge outwards, capture released %s", edges[i / 2].name, i % 2 ? "by a later message" : "in WM_SIZE" );
+        check( name, same( &expect, &after ) && !GetCapture() );
+        if (!same( &expect, &after ))
+            printf( "  expected %ld,%ld-%ld,%ld, have %ld,%ld-%ld,%ld\n", expect.left, expect.top, expect.right, expect.bottom,
+                    after.left, after.top, after.right, after.bottom );
+        child_moves = 0;
+        pt = at_edge( 0, 0, 0 );
+        mouse( pt.x, pt.y, 0 );
+        GetWindowRect( frame, &before );
+        sprintf( name, "%s edge, the drag has ended", edges[i / 2].name );
+        check( name, same( &before, &after ) && child_moves );
     }
 
     reset();
