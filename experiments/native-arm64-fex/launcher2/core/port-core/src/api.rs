@@ -160,6 +160,10 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             }
             to(path)
         }
+        "autorecover.running" => {
+            let roots = state::roots()?;
+            to(autorecover::any_running(&legacy::programs(&roots, &settings::load(&roots)?).programs))
+        }
         "autorecover.dismiss" => {
             autorecover::dismiss(&state::roots()?, &arg::<Vec<String>>(args, "ids")?)?;
             to(true)

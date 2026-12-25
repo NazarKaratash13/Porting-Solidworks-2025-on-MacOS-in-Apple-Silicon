@@ -17,6 +17,8 @@ final class RecoveryController {
     private static let interval: Duration = .seconds(60)
     /// Longer than the core waits for a file to be complete (SETTLE_SECONDS).
     private static let settle: Duration = .seconds(6)
+    /// How often the core looks at every SOLIDWORKS program: the engine reports only the selected one.
+    private static let poll: Duration = .seconds(10)
 
     weak var model: AppModel?
     private(set) var documents: [RecoveryDocument] = []
@@ -28,6 +30,13 @@ final class RecoveryController {
     @ObservationIgnored private var waiting = false
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var rounds: Task<Void, Never>?
+    @ObservationIgnored private var poller: Task<Void, Never>?
+    /// Changes are applied one at a time, in order.
+    @ObservationIgnored private var changes: Task<Void, Never>?
+    /// The selected program runs (engine), any SOLIDWORKS runs (core), and what was last acted on.
+    @ObservationIgnored private var engineRunning = false
+    @ObservationIgnored private var coreRunning = false
+    @ObservationIgnored private var running: Bool?
     /// "Could not copy" is said once per session of SOLIDWORKS, not every minute.
     @ObservationIgnored private var toldFailure = false
 
@@ -35,10 +44,42 @@ final class RecoveryController {
         guard watcher == nil, let model, !model.env.isPreview else { return }
         let engine = model.engine
         watcher = Task { [weak self] in
-            for await running in await engine.solidworksActivity() {
+            for await value in await engine.solidworksActivity() {
                 guard let self else { return }
-                if running { self.keepCopying() } else { await self.finish() }
+                self.engineRunning = value
+                self.changed()
             }
+        }
+        poller = Task { [weak self] in
+            while !Task.isCancelled {
+                let value = await Task.detached(priority: .utility) { (try? CoreAPI.solidworksRunning()) ?? false }.value
+                guard let self else { return }
+                self.coreRunning = value
+                self.changed()
+                do { try await Task.sleep(for: Self.poll) } catch { return }
+            }
+        }
+    }
+
+    /// Queues one look at the state; never two at once, so two rounds of copying cannot overlap.
+    private func changed() {
+        let previous = changes
+        changes = Task { [weak self] in
+            await previous?.value
+            await self?.apply()
+        }
+    }
+
+    private func apply() async {
+        let now = engineRunning || coreRunning
+        guard now != running else { return }
+        running = now
+        if now {
+            // An offer held back behind another dialog could name a document that is open again.
+            waiting = false
+            keepCopying()
+        } else {
+            await finish()
         }
     }
 
@@ -92,7 +133,7 @@ final class RecoveryController {
     }
 
     private func presentWaiting(_ found: [RecoveryDocument]) {
-        guard waiting, let model, model.modal == nil else { return }
+        guard waiting, running == false, let model, model.modal == nil else { return }
         waiting = false
         let left = found.filter(\.leftOpen)
         guard !left.isEmpty else { return }

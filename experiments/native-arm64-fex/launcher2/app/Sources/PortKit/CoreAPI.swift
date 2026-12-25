@@ -106,6 +106,9 @@ public enum CoreAPI {
     /// Copies the auto-recover files of SOLIDWORKS to the launcher's folder.
     public static func snapshotAutorecover() throws -> AutorecoverSnapshot { try Core.call("autorecover.snapshot") }
 
+    /// Whether any SOLIDWORKS program runs now, not only the selected one (the supervisor's marker in each prefix).
+    public static func solidworksRunning() throws -> Bool { try Core.call("autorecover.running") }
+
     /// The documents that have copies, the newest first.
     public static func recoveryDocuments() throws -> [RecoveryDocument] { try Core.call("autorecover.documents") }
 

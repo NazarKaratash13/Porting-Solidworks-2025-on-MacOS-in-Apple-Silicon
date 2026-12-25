@@ -50,6 +50,7 @@ import Testing
         try CoreAPI.configure(.init(data: dir.appendingPathComponent("data"), legacy: legacy,
                                     logs: dir.appendingPathComponent("logs"), preview: true, home: nil))
 
+        #expect(try CoreAPI.solidworksRunning() == false)
         let copied = try CoreAPI.snapshotAutorecover()
         #expect(copied.saved.count == 1 && copied.busy == 0 && copied.failed.isEmpty)
         let document = try #require(try CoreAPI.recoveryDocuments().first)

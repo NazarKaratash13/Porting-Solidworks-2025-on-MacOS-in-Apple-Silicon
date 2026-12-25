@@ -416,6 +416,9 @@ pub struct Document {
     /// SOLIDWORKS left an auto-recover file newer than the original and the user has not answered yet. A normal
     /// close deletes that file, so while SOLIDWORKS is not running this means the document was not closed.
     pub left_open: bool,
+    /// Its program runs now (any SOLIDWORKS, not only the selected one): its documents may be open, so
+    /// nothing is offered for it (`left_open` is false) until it has gone.
+    pub running: bool,
     /// What `autorecover.dismiss` takes to stop offering the document. Its copies stay in the list.
     pub offer_ids: Vec<String>,
     /// Newest first. A file SOLIDWORKS left and the launcher's copy of it are one entry, the launcher's:
@@ -430,6 +433,11 @@ pub fn documents(
     drives: &BTreeMap<String, PathBuf>,
     recent: &[String],
 ) -> Vec<Document> {
+    let running: BTreeSet<String> = programs
+        .iter()
+        .filter(|p| p.product == "solidworks" && p.prefix.as_deref().is_some_and(|d| is_running(Path::new(d))))
+        .map(|p| p.id.clone())
+        .collect();
     let mut out: Vec<Document> = Vec::new();
     for c in all_copies(roots, programs, drives, recent) {
         let found = out.iter().position(|d| {
@@ -442,13 +450,14 @@ pub fn documents(
                 program: c.program.clone(),
                 original: c.original.clone(),
                 left_open: false,
+                running: running.contains(&c.program),
                 offer_ids: Vec::new(),
                 copies: Vec::new(),
             });
             out.len() - 1
         });
         let doc = &mut out[i];
-        if c.source == "autorecover" && c.newer_than_original && !c.dismissed {
+        if c.source == "autorecover" && c.newer_than_original && !c.dismissed && !doc.running {
             doc.left_open = true;
             doc.offer_ids.push(c.id.clone());
         }
@@ -463,6 +472,58 @@ pub fn documents(
         }
     }
     out
+}
+
+/// The marker the port's supervisor (launch.py) writes into a prefix while SOLIDWORKS of that prefix runs.
+pub const SESSION_MARKER: &str = ".swv3-fex-session.json";
+
+#[derive(Deserialize)]
+struct SessionMarker {
+    owner: i32,
+    pid: i32,
+    #[allow(dead_code)]
+    started: f64,
+}
+
+/// Whether SOLIDWORKS of this prefix runs now: the supervisor's marker names a live process whose parent is
+/// the supervisor (the same test as the launcher's `CADSession.isLive`, so a stale marker or a reused process
+/// id does not count).
+pub fn is_running(prefix: &Path) -> bool {
+    let Ok(data) = std::fs::read(prefix.join(SESSION_MARKER)) else { return false };
+    let Ok(m) = serde_json::from_slice::<SessionMarker>(&data) else { return false };
+    m.owner > 1 && m.pid > 1 && process_is(m.pid, m.owner, m.started)
+}
+
+/// Any SOLIDWORKS program runs.
+pub fn any_running(programs: &[Program]) -> bool {
+    programs
+        .iter()
+        .filter(|p| p.product == "solidworks")
+        .any(|p| p.prefix.as_deref().is_some_and(|d| is_running(Path::new(d))))
+}
+
+#[cfg(target_os = "macos")]
+fn process_is(pid: i32, parent: i32, started: f64) -> bool {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: proc_pidinfo writes at most `size` bytes into `info`.
+    let got = unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size)
+    };
+    if got != size || info.pbi_ppid != parent as u32 || info.pbi_uid != unsafe { libc::getuid() } {
+        return false;
+    }
+    let birth = info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1e6;
+    (started - birth).abs() < 10.0
+}
+
+/// Elsewhere (Linux CI): the process exists and its parent is the supervisor; no birth time check.
+#[cfg(not(target_os = "macos"))]
+fn process_is(pid: i32, parent: i32, _started: f64) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    // "pid (name) state ppid …": the name may hold spaces and parentheses, so read after the last ')'.
+    let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else { return false };
+    rest.split_whitespace().nth(1).and_then(|p| p.parse::<i32>().ok()) == Some(parent)
 }
 
 /// Stops offering these files (until they change). Never touches the files themselves.
@@ -1324,6 +1385,51 @@ mod tests {
         let v = registry_settings(reg, 2025);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].value, "C:\\Backups");
+    }
+
+    #[test]
+    fn running_programs_are_not_offered() {
+        let dir = temp("running");
+        let base = now() as i64 - 7_200;
+        let prefix = dir.join("prefix");
+        let auto = prefix.join("drive_c/users/me/AppData/Local/Temp/SWBackupDirectory/swxauto");
+        std::fs::create_dir_all(&auto).unwrap();
+        let original = dir.join("Shaft.SLDPRT");
+        std::fs::write(&original, b"old").unwrap();
+        set_mtime(&original, base);
+        let swar = auto.join("AutoRecover of Shaft.SLDPRT.swar");
+        std::fs::write(&swar, b"newer").unwrap();
+        set_mtime(&swar, base + 600);
+        let roots = Roots { data: dir.join("data"), legacy: None, logs: dir.join("logs"), preview: false, home: None };
+        let programs = vec![program(&prefix)];
+        let recent = vec![original.to_string_lossy().to_string()];
+        let docs = || documents(&roots, &programs, &BTreeMap::new(), &recent).remove(0);
+        assert!(!is_running(&prefix) && !any_running(&programs));
+        assert!(docs().left_open && !docs().running);
+
+        // A live process whose parent is the named supervisor: this test process and its parent.
+        let me = std::process::id() as i32;
+        let parent = std::os::unix::process::parent_id() as i32;
+        let marker = |owner: i32, pid: i32| {
+            std::fs::write(prefix.join(SESSION_MARKER), format!("{{\"owner\":{owner},\"pid\":{pid},\"started\":{}}}", now()))
+                .unwrap()
+        };
+        marker(parent, me);
+        if cfg!(not(target_os = "macos")) {
+            assert!(is_running(&prefix) && any_running(&programs));
+            let d = docs();
+            assert!(d.running && !d.left_open && d.offer_ids.is_empty());
+            assert_eq!(d.copies.len(), 1);
+        }
+        // Stale markers: another parent, a process that does not exist, a damaged file.
+        marker(parent + 1, me);
+        assert!(!is_running(&prefix));
+        marker(parent, i32::MAX - 1);
+        assert!(!is_running(&prefix));
+        std::fs::write(prefix.join(SESSION_MARKER), b"{").unwrap();
+        assert!(!is_running(&prefix));
+        assert!(docs().left_open);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
