@@ -2,7 +2,7 @@
  * by all its edges and corners, and everything that must not change: the inside of the window, a drag
  * that began inside, mouse capture, a disabled or maximized frame, fixed and ordinary windows.
  * Also the documents (MDI) inside a window.
- * Moves the real pointer with SendInput: leave the mouse alone while it runs (about 40 s).
+ * Moves the real pointer with SendInput: leave the mouse alone while it runs (about 80 s).
  * Exit code: number of failed checks.  Expected with the patched win32u.so: 0 with
  * CADNATIVEUI_FRAME_EDGES=1; with "off" as argument and without the variable also 0 (as before the patch).
  *   x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror frame_edges_test.c -o frame_edges_test.exe -luser32 -lgdi32 */
@@ -44,7 +44,8 @@ static LRESULT CALLBACK frame_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
         return 0;
     case WM_SIZE:
         if (hwnd == frame && child) MoveWindow( child, 0, 0, LOWORD( lp ), HIWORD( lp ), TRUE );
-        if (drop_capture == 1) ReleaseCapture();  /* as SOLIDWORKS does */
+        if (drop_capture == 1 || drop_capture == 3) ReleaseCapture();  /* as SOLIDWORKS does */
+        if (drop_capture == 3) Sleep( 250 );  /* a slow layout: the pointer goes on without the capture */
         if (drop_capture == 2) PostMessageA( hwnd, WM_APP, 0, 0 );
         break;
     case WM_APP:
@@ -110,7 +111,8 @@ static void drag( POINT from, int dx, int dy )
 static void reset( void )
 {
     ShowWindow( frame, SW_RESTORE );
-    SetWindowPos( frame, HWND_TOP, 150, 120, 500, 360, SWP_SHOWWINDOW );
+    /* low enough to grow upwards by 80 pixels below the menu bar of macOS */
+    SetWindowPos( frame, HWND_TOP, 150, 240, 500, 360, SWP_SHOWWINDOW );
     Sleep( 150 );
     cursor_hit = frame_down = child_down = child_moves = sizemoves = 0;
 }
@@ -207,6 +209,46 @@ static DWORD WINAPI run( void *arg )
         GetWindowRect( frame, &before );
         sprintf( name, "%s edge, the drag has ended", edges[i / 2].name );
         check( name, same( &before, &after ) && child_moves );
+    }
+
+    /* The rest of the drag, the button up included, comes while the layout runs without the capture. */
+    for (i = 0; i < ARRAYSIZE(edges); i++)
+    {
+        int h = edges[i].h, v = edges[i].v;
+
+        reset();
+        GetWindowRect( frame, &before );
+        expect = before;
+        if (!off)
+        {
+            if (h < 0) expect.left -= 100;
+            if (h > 0) expect.right += 100;
+            if (v < 0) expect.top -= 80;
+            if (v > 0) expect.bottom += 80;
+        }
+        pt = at_edge( h, v, 0 );
+        mouse( pt.x, pt.y, 0 );
+        mouse( pt.x, pt.y, MOUSEEVENTF_LEFTDOWN );
+        drop_capture = 3;
+        mouse( pt.x + 20 * h, pt.y + 20 * v, 0 );
+        mouse( pt.x + 100 * h, pt.y + 80 * v, 0 );
+        mouse( pt.x + 100 * h, pt.y + 80 * v, MOUSEEVENTF_LEFTUP );
+        Sleep( 900 );
+        drop_capture = 0;
+        GetWindowRect( frame, &after );
+        sprintf( name, "%s edge outwards, released during a slow layout", edges[i].name );
+        check( name, same( &expect, &after ) );
+        if (!same( &expect, &after ))
+            printf( "  expected %ld,%ld-%ld,%ld, have %ld,%ld-%ld,%ld\n", expect.left, expect.top, expect.right, expect.bottom,
+                    after.left, after.top, after.right, after.bottom );
+        child_moves = 0;
+        pt = at_edge( 0, 0, 0 );
+        mouse( pt.x, pt.y, 0 );
+        Sleep( 300 );
+        GetWindowRect( frame, &before );
+        sprintf( name, "%s edge, not sized after the button is up", edges[i].name );
+        check( name, same( &before, &after ) && child_moves );
+        mouse( pt.x, pt.y, MOUSEEVENTF_LEFTUP );  /* ends a loop that hangs */
     }
 
     reset();
