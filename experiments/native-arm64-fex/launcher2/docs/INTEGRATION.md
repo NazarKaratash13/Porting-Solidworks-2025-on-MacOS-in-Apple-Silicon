@@ -34,7 +34,7 @@ protocol PortEngine: Sendable {
 
 Имена аргументов совпадают с `launch.py` 0.7.x. Значения `auto`/`template` не передаются. Для языка `auto` движок, как и 0.7.x, сам добавляет `--preferred-languages <системные языки>`.
 
-`LaunchEvent` — шаги журнала запуска: `file_check`, `environment`, `start`, `wait_window`, `open_document`, `ready`. Затем `ready`, `failed(code:)` или `exited`. Коды ошибок (`timeout`, `crashed`, `handover_failed`…) превращаются в тексты и советы через `launch.failed.<code>` и `log.advice.<code>.*`. Новый код ошибки = новая пара строк в каталогах.
+`LaunchEvent` — шаги журнала запуска: `file_check`, `environment`, `start`, `wait_window`, `open_document`, `ready`. Затем `ready`, `failed(code:)` или `exited`. Коды ошибок (`timeout`, `crashed` — не запустилась, `stopped` — завершилась с ошибкой уже после запуска, `handover_failed`…) превращаются в тексты и советы через `launch.failed.<code>` и `log.advice.<code>.*`. Новый код ошибки = новая пара строк в каталогах.
 
 ## PythonEngine: перенос из 0.7.x
 

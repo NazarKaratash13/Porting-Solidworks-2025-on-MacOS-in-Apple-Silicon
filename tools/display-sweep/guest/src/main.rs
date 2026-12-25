@@ -10,7 +10,8 @@
 //!                [--tlb PATH] [--host] [--use-open-document]
 //!                [--skip FILE] [--wait-com SECONDS] [--seq-start N]   (continuing a run)
 //!                [--command-seconds S] [--drop-context NAME]
-//!                [--order FILE] [--late-ms MS]
+//!                [--order FILE] [--late-ms MS] [--stress] [--deep] [--careful]
+//!                contexts also: assembly, drawing, functions (model tests with expected numbers)
 //!   sw-sweep.exe --reference [--limit N] [--contexts …]   on an ordinary Windows computer: a
 //!                reference run, pictures by PrintWindow, one folder and one zip beside the exe
 //!   sw-sweep.exe --inspect-pid PID [--host]     windows of one process, no COM
@@ -20,6 +21,12 @@
 
 #[cfg(windows)]
 mod com;
+#[cfg(windows)]
+mod control;
+#[cfg(windows)]
+mod selftest_stress;
+#[cfg(windows)]
+mod stress;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod policy;
 #[cfg(windows)]
@@ -81,7 +88,7 @@ fn main() {
     // args_os: a path argument may hold bytes that are not UTF-8.
     let mut args = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
     let mut options = sweep::Options {
-        contexts: vec!["none".into(), "part".into(), "sketch".into()],
+        contexts: Vec::new(),
         limit: 0,
         only: vec![],
         deny: vec![],
@@ -100,6 +107,9 @@ fn main() {
         select: true,
         order: Default::default(),
         late_ms: 1500,
+        stress: false,
+        deep: false,
+        careful: false,
     };
     let mut reference = false;
     let mut dropped: Vec<String> = Vec::new();
@@ -151,6 +161,13 @@ fn main() {
             "--drop-context" => dropped.push(args.next().unwrap_or_default()),
             "--reference" => reference = true,
             "--no-select" => options.select = false,
+            "--stress" => {
+                options.stress = true;
+                options.deep = true;
+            }
+            "--deep" => options.deep = true,
+            "--careful" => options.careful = true,
+            "--selftest-stress" => std::process::exit(selftest_stress::run()),
             "--seq-start" => options.seq_start = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             "--inspect-pid" => inspect_pid = args.next().and_then(|v| v.parse::<u32>().ok()),
             "--selftest-com" => std::process::exit(selftest()),
@@ -168,6 +185,14 @@ fn main() {
     }
     if speed_exit {
         std::process::exit(speed::exit_app());
+    }
+    if options.contexts.is_empty() {
+        let mut contexts = vec!["none", "part", "sketch"];
+        // The tester goes everywhere: many commands exist only in an assembly or a drawing.
+        if options.stress {
+            contexts.extend(["assembly", "drawing"]);
+        }
+        options.contexts = contexts.into_iter().map(String::from).collect();
     }
     if !dropped.is_empty() {
         options.contexts.retain(|c| !dropped.contains(c));

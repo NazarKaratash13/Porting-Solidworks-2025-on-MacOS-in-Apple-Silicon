@@ -6,6 +6,11 @@
 //!                       [--hang-seconds S] [--launcher-app APP] [--restart-command SH] [--no-restart]
 //!                       [--resume RUN_DIR] [--no-shots] [--shots-max-mb MB] [--retry-no-ui] [--max-gb GB] [--budget-hours H] [--all-commands]
 //!                       [-- GUEST ARGS...]
+//!   display-sweep night --full   everything at once: all contexts with the tester, every tab and
+//!                       the function tests (12 hours unless --max-hours says otherwise)
+//!   display-sweep night --careful [--full|--quick] [--detach]   on the installation the user works
+//!                in: no restarts, nothing stopped by force, the first hang or licence window ends it
+//!   display-sweep pause | resume | stop [--config FILE]
 //!   display-sweep analyze --run DIR [--baseline report.json]
 //!   display-sweep reference --zip sw-reference-….zip --run DIR   compare with a Windows reference
 //!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
@@ -20,6 +25,8 @@ mod analyze;
 #[cfg(test)]
 mod audit_tests;
 mod checks;
+mod control;
+mod diag;
 mod knowledge;
 mod night;
 mod profile;
@@ -92,6 +99,14 @@ pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn default_out() -> PathBuf {
+    home().join("Library/Logs/SOLIDWORKS-ARM64/display-sweep")
+}
+
+fn default_config() -> PathBuf {
+    home().join("Library/Application Support/SOLIDWORKS ARM64/config.json")
+}
+
 /// Build ReplayHost from the repository once and keep it beside the runs.
 fn replay_host(out: &Path) -> Result<PathBuf, String> {
     let binary = out.join(".bin/ReplayHost");
@@ -115,8 +130,8 @@ fn night(mut args: Args) -> Result<i32, String> {
     };
     let quick = args.flag("--quick");
     let open_document = args.flag("--use-open-document");
-    let out = args.path("--out").unwrap_or_else(|| home().join("Library/Logs/SOLIDWORKS-ARM64/display-sweep"));
-    let config = args.path("--config").unwrap_or_else(|| home().join("Library/Application Support/SOLIDWORKS ARM64/config.json"));
+    let out = args.path("--out").unwrap_or_else(default_out);
+    let config = args.path("--config").unwrap_or_else(default_config);
     let default_guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/x86_64-pc-windows-gnullvm/release/sw-sweep.exe");
     let guest = args.path("--guest").unwrap_or(default_guest);
     let replay = match args.path("--replay-host") {
@@ -132,9 +147,26 @@ fn night(mut args: Args) -> Result<i32, String> {
     if open_document {
         guest_args.push("--use-open-document".into());
     }
-    let no_restart = args.flag("--no-restart");
+    let careful = args.flag("--careful");
+    let full = args.flag("--full");
+    if full {
+        guest_args.extend(["--contexts", "none,part,sketch,assembly,drawing,functions"].map(OsString::from));
+    }
+    let stress = args.flag("--stress") || full;
+    if stress {
+        guest_args.push("--stress".into());
+    }
+    let restart_command = args.take("--restart-command");
+    if careful {
+        if open_document || restart_command.is_some() || guest_args.iter().any(|a| a == "--allow") {
+            return Err("--careful не сочетается с --use-open-document, --restart-command и --allow".into());
+        }
+        guest_args.push("--careful".into());
+    }
+    let no_restart = args.flag("--no-restart") || careful;
     let budget: Option<f64> = args.number("--budget-hours");
     let options = night::Options {
+        careful,
         config,
         out: out.clone(),
         guest,
@@ -145,15 +177,15 @@ fn night(mut args: Args) -> Result<i32, String> {
         wine_source: args.path("--wine-src"),
         register,
         baseline: args.path("--baseline"),
-        max_hours: budget.or(args.number("--max-hours")).unwrap_or(if quick { 0.25 } else { 6.0 }),
+        max_hours: budget.or(args.number("--max-hours")).unwrap_or(if quick { 0.25 } else if full { 12.0 } else { 6.0 }),
         budget_hours: budget,
         all_commands: args.flag("--all-commands"),
-        guest_args_given: explicit || quick || open_document,
+        guest_args_given: explicit || quick || open_document || stress || careful,
         resume: args.path("--resume"),
         max_restarts: if no_restart { 0 } else { args.number("--max-restarts").unwrap_or(60) },
         hang_seconds: args.number("--hang-seconds").unwrap_or(180),
         launcher_app: args.path("--launcher-app"),
-        restart_command: args.take("--restart-command"),
+        restart_command,
         shots: !args.flag("--no-shots"),
         shots_mb: args.number("--shots-max-mb").unwrap_or(2000),
         keep_captures: args.flag("--keep-captures"),
@@ -266,7 +298,23 @@ fn run(mut all: Vec<OsString>) -> Result<i32, String> {
     let action = all.remove(0);
     let mut args = Args(all);
     match action.to_str() {
+        Some("night") if args.flag("--detach") => {
+            let mut again = vec![OsString::from("night")];
+            again.extend(args.0.iter().cloned());
+            let out = args.path("--out").unwrap_or_else(default_out);
+            let log = out.join("detached.log");
+            let pid = control::detach(&again, &log)?;
+            println!("Прогон идёт отдельно от этого окна: процесс {pid}, журнал {}", log.display());
+            Ok(0)
+        }
         Some("night") => night(args),
+        Some(ask @ ("pause" | "resume" | "stop")) => {
+            let config = args.path("--config").unwrap_or_else(default_config);
+            args.done()?;
+            let prefix = night::prefix_of(&config)?;
+            println!("{}", control::ask(&control::root(&prefix), ask, std::time::Duration::from_secs(120))?);
+            Ok(0)
+        }
         Some("reference") => {
             let zip = args.need("--zip")?;
             let run = args.need("--run")?;

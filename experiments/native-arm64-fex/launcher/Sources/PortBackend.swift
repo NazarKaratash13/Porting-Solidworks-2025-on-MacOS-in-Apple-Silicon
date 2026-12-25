@@ -150,6 +150,67 @@ public final class PortBackend {
         }
     }
 
+    // MARK: Moving the port's files
+
+    public enum MoveEnd: Equatable, Sendable {
+        /// `path` is the folder in use now, `left` the one that remains at the other place.
+        case done(path: String?, left: String?)
+        case cancelled
+        case failed(String)
+    }
+
+    /// Moves one folder of the installation (programs.py move): on the same disk it is renamed, to another disk
+    /// it is copied and compared and the old one stays. `progress` gets the stage ("copy", "verify") and its part.
+    public func move(_ path: String, to folder: URL, name: String,
+                     progress: @escaping (String, Double?) -> Void) async -> MoveEnd {
+        end(await engine.manager.moveKeeping(path, to: folder, name: name, progress: progress))
+    }
+
+    public enum PrepareEnd: Equatable, Sendable {
+        case done(Int), cancelled, failed(String)
+    }
+
+    /// Compiles the .NET parts of the SOLIDWORKS in a prefix ahead of its next starts; SOLIDWORKS must be closed.
+    public func prepare(prefix: String, progress: @escaping (Double?) -> Void) async -> PrepareEnd {
+        switch await engine.manager.prepare(prefix: prefix, progress: progress) {
+        case .done(let count): .done(count)
+        case .cancelled: .cancelled
+        case .failed(let reason): .failed(reason)
+        }
+    }
+
+    /// Stops after the part being compiled.
+    public func cancelPrepare() {
+        if case .preparing = engine.manager.work { engine.manager.cancel() }
+    }
+
+    public func cancelMove() {
+        if case .moving = engine.manager.work { engine.manager.cancel() }
+    }
+
+    /// Folders that moves have left at their old places, with where the files are now.
+    public var keptFolders: [(old: String, current: String)] {
+        engine.manager.keptFolders.map { ($0.old, $0.current) }
+    }
+
+    public func restoreFolder(old: String) async -> MoveEnd {
+        guard let kept = engine.manager.keptFolders.first(where: { $0.old == old }) else { return .failed(engine.t(.problemMissing)) }
+        return end(await engine.manager.restore(kept))
+    }
+
+    public func discardFolder(old: String) async -> MoveEnd {
+        guard let kept = engine.manager.keptFolders.first(where: { $0.old == old }) else { return .failed(engine.t(.problemMissing)) }
+        return end(await engine.manager.discard(kept))
+    }
+
+    private func end(_ result: ProgramManager.MoveEnd) -> MoveEnd {
+        switch result {
+        case .done(let path, let left): .done(path: path, left: left)
+        case .cancelled: .cancelled
+        case .failed(let reason): .failed(reason)
+        }
+    }
+
     public func showSolidworks() { engine.showSolidworks() }
 
     public func requestQuit() {

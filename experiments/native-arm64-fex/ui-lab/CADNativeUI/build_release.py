@@ -10,8 +10,9 @@ modules (up to nine with the optional ones) are rebuilt from verified laboratory
 - win32u.so from build_win32u.py: SOLIDWORKS PropertyManager compatibility
   (CADNATIVEUI_SW_COMPAT=1; since task 03 also the PropertyManager check boxes,
   win32u-solidworks-releasedc.patch, built from cadnativeui-swcompat-v0.12 on),
-  rotated glyph metrics (drawing dimensions) and the window tree cache
-  (CADNATIVEUI_WINDOW_TREE_CACHE=1);
+  rotated glyph metrics (drawing dimensions), the window tree cache
+  (CADNATIVEUI_WINDOW_TREE_CACHE=1) and sizing the main window by all its edges
+  (CADNATIVEUI_FRAME_EDGES=1);
 - wineserver from build_wineserver.py: the window tree count that cache checks;
 - ntdll.so from build_ntdll.py: memory figures that follow macOS memory
   management (CADNATIVEUI_MAC_COMMIT=1);
@@ -141,7 +142,8 @@ def main():
         "bridge_sha256": digest(version / "cadnativeui_bridge.exe"),
         "com_bridge_sha256": digest(version / "SwBridge.exe"),
         "winemac_patches": ["winemac-native-ui.patch", "winemac-foreground.patch", "winemac-partial-flush.patch",
-                            "winemac-native-menu.patch", "winemac-documents.patch"] + (
+                            "winemac-native-menu.patch", "winemac-native-menu-close.patch",
+                            "winemac-documents.patch", "winemac-native-menu-target.patch"] + (
                                ["winemac-flush-lock-order.patch"] if flush_trylock else []),
         "win32u_patches": sorted(win32u_manifest.get("patches") or [win32u_manifest["patch"]]),
         "wineserver_patches": sorted(server_manifest["patches"]),
@@ -153,6 +155,8 @@ def main():
     }
     if flush_trylock:
         manifest["opt_in"].append("CADNATIVEUI_FLUSH_TRYLOCK=1")
+    if b"CADNATIVEUI_FRAME_EDGES" in win32u.read_bytes():
+        manifest["opt_in"].append("CADNATIVEUI_FRAME_EDGES=1")
     if ntdll_pe:
         manifest.update(stock_ntdll_pe_sha256=digest(stock / WINE_LIB / "aarch64-windows/ntdll.dll"),
                         ntdll_pe_sha256=digest(app / WINE_LIB / "aarch64-windows/ntdll.dll"),

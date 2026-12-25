@@ -1,0 +1,95 @@
+diff --git a/include/winemetalgl/driver.h b/include/winemetalgl/driver.h
+index 9e0a9e4..57e6a40 100644
+--- a/include/winemetalgl/driver.h
++++ b/include/winemetalgl/driver.h
+@@ -80,7 +80,8 @@ int wmgl_surface_swap(wmgl_surface *surface);
+  * sample 1..count: the next frame drawn and swapped is this one of them, in
+  * order; 0: the next frames are the program's own. Returns how many are wanted
+  * after the last frame swapped: 0 when there is nothing to gain from it, or
+- * the last sample did not fit the ones before it. Optional for older cores. */
++ * the last sample did not fit the ones before it; and 0 when this one would
++ * not (the next frames are the program's own then). Optional for older cores. */
+ int wmgl_surface_still(wmgl_surface *surface, int sample, int count);
+ /* The size a window surface is shown at, in device pixels (0, 0: its own):
+  * the back buffer is scaled up to it (MetalFX spatial) when it is larger. */
+diff --git a/src/core/surface.mm b/src/core/surface.mm
+index a3e302d..52a7c1b 100644
+--- a/src/core/surface.mm
++++ b/src/core/surface.mm
+@@ -684,6 +684,11 @@ int Surface::still(int sample, int count) {
+     std::lock_guard<std::mutex> lock(mutex_);
+     stillSample_ = stillWanted_ ? std::clamp(sample, 0, kStillMost) : 0;
+     stillCount_ = std::clamp(count, 0, kStillMost);
++    if (stillSample_ > 1 && stillSample_ != stillSummed_ + 1) {
++        // The program has drawn since: a highlight in the front buffer, which no swap ends.
++        stillSample_ = 0;
++        return 0;
++    }
+     return stillAnswer_;
+ }
+ 
+diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
+index b7fc8ef..c1e4889 100644
+--- a/tests/gpu/surface_failure_tests.mm
++++ b/tests/gpu/surface_failure_tests.mm
+@@ -677,11 +677,19 @@ TEST(gpu_multisample_storage_is_compressible) {
+ // The map of each is moved by another part of its pixel (core/shadow_map.h).
+ TEST(gpu_window_still_samples_smooth_shadows) {
+     @autoreleasepool {
++        id<MTLCommandBuffer> buffer = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
++        CHECK(buffer != nil);
++        if (!buffer) return;
++        ReplaceMethod present(buffer, @selector(presentDrawable:), reinterpret_cast<IMP>(recordPresent));
++        CHECK(present.old != nullptr);
++        if (!present.old) return;
+         setenv("WINEMETALGL_STILL_SAMPLES", "16", 1);
+         DoubleBufferedWindow fx(1, false);
+         unsetenv("WINEMETALGL_STILL_SAMPLES");
+         CHECK(fx.ok);
+         if (!fx.ok) return;
++        wmgl_surface_flush(fx.surface, WMGL_FLUSH_INTERVAL, 0, 0, 1);
++        fx.layer.provideDrawable = true;
+         const shadow_scene::Scale use(2);
+         const shadow_scene::Scene scene;
+         constexpr float edge = -0.0137f, lean = 0.0625f;
+@@ -695,6 +703,14 @@ TEST(gpu_window_still_samples_smooth_shadows) {
+         std::vector<double> sum(own.size());
+         for (int sample = 1; sample <= 16; ++sample) {
+             const std::vector<int> one = lit(sample);
++            // The program shows each of them: without that the next one is refused.
++            glBindFramebuffer(GL_FRAMEBUFFER, 0);
++            glViewport(0, 0, 16, 16);
++            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++            glEnable(GL_DEPTH_TEST);
++            scene.cast(-1, -1, edge, 1, 0.25f, lean);
++            CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++            CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 16);
+             for (size_t i = 0; i < sum.size(); ++i) sum[i] += one[i] / 16.0;
+             if (sample == 1) CHECK(one != own);
+             if (sample == 16) CHECK(one == own);  // the last one is not shifted
+@@ -819,11 +835,22 @@ static void stillSamplesAverage(int interval) {
+                 if (x >= 11) CHECK(std::abs(shownGreen[at] - layer) <= 2);
+             }
+         CHECK(between >= 14);
+-        // A sample out of order, and a frame without a scene, end it.
+-        wmgl_surface_still(fx.surface, 5, 16);
++        // A sample out of order is refused before it is drawn, and so is the next one after a picture
++        // in the front buffer. The frame after that is the program's own.
++        CHECK_EQ(wmgl_surface_still(fx.surface, 5, 16), 0);
++        for (int sample = 1; sample <= 2; ++sample) {
++            CHECK_EQ(wmgl_surface_still(fx.surface, sample, 16), 16);
++            draw();
++            CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
++        }
++        chooseColor(GL_FRONT);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glFlush();
++        CHECK_EQ(wmgl_surface_still(fx.surface, 3, 16), 0);
+         draw();
+         CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
+-        CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 0);
++        CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 16);
++        // A frame without a scene ends it.
+         glClear(GL_COLOR_BUFFER_BIT);
+         CHECK_EQ(wmgl_surface_swap(fx.surface), 1);
+         CHECK_EQ(wmgl_surface_still(fx.surface, 0, 0), 0);

@@ -67,6 +67,11 @@ public enum CoreAPI {
         let _: Bool = try Core.call("programs.remove_custom", ["program": program])
     }
 
+    /// The programs the user added and the recent documents follow a folder of the port that has moved.
+    public static func programsMoved(from: String, to: String) throws {
+        let _: Bool = try Core.call("programs.moved", ["from": from, "to": to])
+    }
+
     public static func installedLanguages(program: String) -> [String] {
         (try? Core.call("programs.languages", ["program": program], as: [String].self)) ?? []
     }
@@ -117,6 +122,16 @@ public enum CoreAPI {
     }
 
     public static func previousVersions() -> [String] { (try? Core.call("updates.previous")) ?? [] }
+
+    // MARK: Drawings
+
+    /// *slow*: saves every sheet of a drawing as a page of one PDF, without SOLIDWORKS. Without `output` the file
+    /// goes beside the drawing under a free name. `fonts`: folders with the fonts of the program.
+    public static func saveDrawingPDF(_ drawing: URL, to output: URL?, fonts: [URL]) throws -> SavedDrawing {
+        var args: [String: Any] = ["input": drawing.path, "fonts": fonts.map(\.path)]
+        if let output { args["output"] = output.path }
+        return try Core.call("drawing.save_pdf", dictionary: args)
+    }
 
     // MARK: Files
 

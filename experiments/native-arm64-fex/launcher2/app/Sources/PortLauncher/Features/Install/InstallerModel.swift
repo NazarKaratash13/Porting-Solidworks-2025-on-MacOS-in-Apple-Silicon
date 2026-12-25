@@ -35,6 +35,9 @@ final class InstallerModel {
     private(set) var started: Date?
     var confirmingCancel = false
     var prepared = false
+    /// The share compiled while a preparation runs.
+    var preparing: Double?
+    var prepareFailure: String?
 
     @ObservationIgnored private var mountPoint: URL?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -152,6 +155,8 @@ final class InstallerModel {
         progress = .notStarted
         started = nil
         prepared = false
+        preparing = nil
+        prepareFailure = nil
     }
 
     /// Detaches the mounted image, taking it from `mountPoint` now so a new mount is never the one detached.

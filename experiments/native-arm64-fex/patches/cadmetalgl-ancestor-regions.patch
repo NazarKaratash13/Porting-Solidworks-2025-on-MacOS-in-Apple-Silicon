@@ -1,0 +1,51 @@
+diff --git a/src/wine/pe/winemetalgl.c b/src/wine/pe/winemetalgl.c
+index 07b215c..f70dc70 100644
+--- a/src/wine/pe/winemetalgl.c
++++ b/src/wine/pe/winemetalgl.c
+@@ -722,6 +722,34 @@ static BOOL union_window_rect( HRGN holes, HRGN temporary, HWND window, HWND roo
+     return CombineRgn( holes, holes, temporary, RGN_OR ) != ERROR;
+ }
+ 
++/* What the window region (SetWindowRgn) of the drawable's window or of one of
++ * its ancestors hides of the drawable: a window is clipped by its parents'
++ * regions as by its own. A pinned Task Pane of SOLIDWORKS is a sibling of the
++ * document area (swMdiClient): where that area's region leaves room for the
++ * pane's tabs, no window above the drawable makes the hole. */
++static BOOL union_hidden_by_region( HRGN holes, HRGN temporary, HWND window, HWND root, const RECT *clip )
++{
++    RECT rect;
++    HRGN shape = CreateRectRgn( 0, 0, 0, 0 );
++    BOOL ok = TRUE;
++
++    if (!shape) return FALSE;
++    if (GetWindowRgn( window, shape ) != ERROR)
++    {
++        ok = GetWindowRect( window, &rect );
++        if (ok)
++        {
++            MapWindowPoints( HWND_DESKTOP, root, (POINT *)&rect, 2 );
++            ok = OffsetRgn( shape, rect.left, rect.top ) != ERROR &&
++                 SetRectRgn( temporary, clip->left, clip->top, clip->right, clip->bottom ) &&
++                 CombineRgn( temporary, temporary, shape, RGN_DIFF ) != ERROR &&
++                 CombineRgn( holes, holes, temporary, RGN_OR ) != ERROR;
++        }
++    }
++    DeleteObject( shape );
++    return ok;
++}
++
+ static BOOL union_holes( HRGN holes, HRGN temporary, HWND hwnd, HWND root, HWND gone, const RECT *clip,
+                          BOOL shaped )
+ {
+@@ -732,8 +760,11 @@ static BOOL union_holes( HRGN holes, HRGN temporary, HWND hwnd, HWND root, HWND
+         if (!is_tracked( other ) && !union_window_rect( holes, temporary, other, root, gone, clip, shaped ))
+             return FALSE;
+     for (win = hwnd; win && win != root; win = GetAncestor( win, GA_PARENT ))
++    {
++        if (shaped && !union_hidden_by_region( holes, temporary, win, root, clip )) return FALSE;
+         for (other = GetWindow( win, GW_HWNDPREV ); other; other = GetWindow( other, GW_HWNDPREV ))
+             if (!union_window_rect( holes, temporary, other, root, gone, clip, shaped )) return FALSE;
++    }
+     return TRUE;
+ }
+ 

@@ -1,0 +1,183 @@
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -24,6 +24,8 @@
+ #pragma makedep unix
+ #endif
+ 
++#include <stdlib.h>
++#include <string.h>
+ #include "ntgdi_private.h"
+ #include "ntuser_private.h"
+ #include "wine/server.h"
+@@ -668,6 +670,26 @@ static BOOL on_bottom_border( int hit )
+     return hit == HTBOTTOM || hit == HTBOTTOMLEFT || hit == HTBOTTOMRIGHT;
+ }
+ 
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_FRAME_EDGES=1.
++ * SOLIDWORKS releases the mouse capture while it lays out its main window for the first
++ * new size (WM_SIZE).  The sizing loop below runs on until the button goes up, but
++ * without the capture it only hears of the pointer over its own windows: a frame dragged
++ * outwards stopped after one step.  Take the capture back while the button is down.
++ * A window that has taken it for itself keeps it: its messages reach this loop too. */
++static void keep_size_capture( HWND hwnd )
++{
++    static int enabled = -1;
++
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_FRAME_EDGES" );
++        enabled = value && !strcmp( value, "1" );
++    }
++    if (!enabled || get_capture() || !(NtUserGetKeyState( VK_LBUTTON ) & 0x8000)) return;
++    TRACE( "%p lost the capture while it is sized, taking it back\n", hwnd );
++    set_capture_window( hwnd, GUI_INMOVESIZE, NULL );
++}
++
+ /***********************************************************************
+  *           sys_command_size_move
+  *
+@@ -784,6 +806,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+     {
+         int dx = 0, dy = 0;
+ 
++        if (syscommand == SC_SIZE) keep_size_capture( hwnd );
+         if (!NtUserGetMessage( &msg, 0, 0, 0 )) break;
+         if (NtUserCallMsgFilter( &msg, MSGF_SIZE )) continue;
+ 
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -25,6 +25,8 @@
+ #endif
+ 
+ #include <assert.h>
++#include <stdlib.h>
++#include <string.h>
+ #include "ntstatus.h"
+ #include "winternl.h"
+ #include "ddk/wdm.h"
+@@ -2603,6 +2605,108 @@ static WORD pointer_buttons_from_mouse_buttons( WORD mouse_flags )
+     return pointer_flags;
+ }
+ 
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_FRAME_EDGES=1.
++ * The SOLIDWORKS main frame has WS_THICKFRAME without WS_CAPTION: it draws its own
++ * title bar, so its Mac window has no frame of macOS that could be dragged.  The
++ * driver leaves the sizing border out of the Mac window (get_visible_rect), and one
++ * pixel of the border stays under the pointer.  Such a frame can be grabbed in a band
++ * inside its visible edges; the rest is the ordinary Win32 path: WM_SETCURSOR and
++ * WM_NCLBUTTONDOWN with the edge, then the SC_SIZE loop, limited by WM_GETMINMAXINFO.
++ * Document windows (MDI) show their whole sizing border, but it is only 2.5 points at
++ * 192 DPI; theirs reaches a little further inside.
++ * The band is no deeper because controls stand at the edges of the main window: Task Pane
++ * tabs of 25 points, a status bar of 18.  Longer corners take nothing more from them. */
++#define FRAME_EDGE_BAND    7   /* depth of the band, in pixels at 96 DPI (points of macOS) */
++#define FRAME_EDGE_MDI     5   /* the same for a document window, its border included */
++#define FRAME_EDGE_CORNER 28   /* length of a corner along both of its edges */
++
++static INT frame_edge_hittest( const RECT *visible, POINT pt, INT depth, UINT dpi )
++{
++    INT band = muldiv( depth, dpi, 96 ), corner = muldiv( FRAME_EDGE_CORNER, dpi, 96 );
++    BOOL left, right, top, bottom;
++
++    /* a very small frame keeps its middle */
++    if (visible->right - visible->left < 3 * corner || visible->bottom - visible->top < 3 * corner) return HTNOWHERE;
++    if (pt.x < visible->left || pt.x >= visible->right || pt.y < visible->top || pt.y >= visible->bottom)
++        return HTNOWHERE;
++    if (pt.x >= visible->left + band && pt.x < visible->right - band &&
++        pt.y >= visible->top + band && pt.y < visible->bottom - band) return HTNOWHERE;
++
++    left   = pt.x < visible->left + corner;
++    right  = pt.x >= visible->right - corner;
++    top    = pt.y < visible->top + corner;
++    bottom = pt.y >= visible->bottom - corner;
++    if (top) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
++    if (bottom) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
++    return left ? HTLEFT : HTRIGHT;
++}
++
++static BOOL is_sizable_custom_frame( DWORD style, DWORD ex_style )
++{
++    static const DWORD needed = WS_VISIBLE | WS_THICKFRAME | WS_SYSMENU | WS_MAXIMIZEBOX;
++
++    return (style & needed) == needed && (style & WS_CAPTION) != WS_CAPTION &&
++           !(style & (WS_CHILD | WS_DISABLED | WS_MINIMIZE | WS_MAXIMIZE)) &&
++           !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED));
++}
++
++static BOOL is_sizable_document( DWORD style, DWORD ex_style )
++{
++    static const DWORD needed = WS_CHILD | WS_VISIBLE | WS_THICKFRAME;
++
++    return (ex_style & WS_EX_MDICHILD) && (style & needed) == needed &&
++           !(style & (WS_DISABLED | WS_MINIMIZE | WS_MAXIMIZE));
++}
++
++/* The frame of the window under the pointer, if the message belongs to one of its edges. */
++static HWND frame_edge_from_point( HWND hwnd, const MSG *msg, INT *hittest )
++{
++    static int enabled = -1;
++    struct window_rects rects;
++    HWND frame, document;
++    INT edge;
++
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_FRAME_EDGES" );
++        enabled = value && !strcmp( value, "1" );
++    }
++    if (!enabled || !hwnd) return 0;
++
++    /* A drag that began inside the window goes on to its window; so do the other buttons and the wheel. */
++    if (msg->message == WM_MOUSEMOVE)
++    {
++        if (msg->wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2)) return 0;
++    }
++    else if (msg->message != WM_LBUTTONDOWN) return 0;
++
++    frame = NtUserGetAncestor( hwnd, GA_ROOT );
++    if (!frame || !is_current_thread_window( frame )) return 0;
++    if (is_sizable_custom_frame( get_window_long( frame, GWL_STYLE ), get_window_long( frame, GWL_EXSTYLE )) &&
++        !get_window_relative( frame, GW_OWNER ) &&
++        get_window_rects( frame, COORDS_SCREEN, &rects, get_dpi_for_window( frame )) &&
++        (edge = frame_edge_hittest( &rects.visible, point_phys_to_win_dpi( frame, msg->pt ), FRAME_EDGE_BAND,
++                                    round_dpi( get_dpi_for_window( frame )))) != HTNOWHERE)
++    {
++        *hittest = edge;
++        return frame;
++    }
++
++    /* The window under the pointer is in the document (or is it), so no other document covers this edge.
++     * Its own answer for the title bar, its buttons and the visible border stays. */
++    if (*hittest != HTCLIENT || !is_window_enabled( frame )) return 0;
++    for (document = hwnd; document && document != frame; document = NtUserGetAncestor( document, GA_PARENT ))
++        if (get_window_long( document, GWL_EXSTYLE ) & WS_EX_MDICHILD) break;
++    if (!document || document == frame || !is_current_thread_window( document )) return 0;
++    if (!is_sizable_document( get_window_long( document, GWL_STYLE ), get_window_long( document, GWL_EXSTYLE ))) return 0;
++    if (!get_window_rects( document, COORDS_SCREEN, &rects, get_dpi_for_window( document ))) return 0;
++    edge = frame_edge_hittest( &rects.window, point_phys_to_win_dpi( document, msg->pt ), FRAME_EDGE_MDI,
++                               round_dpi( get_dpi_for_window( document )));
++    if (edge == HTNOWHERE) return 0;
++    *hittest = edge;
++    return document;
++}
++
+ /***********************************************************************
+  *          process_mouse_message
+  *
+@@ -2633,7 +2737,7 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
+     }
+     else
+     {
+-        HWND orig = msg->hwnd;
++        HWND orig = msg->hwnd, frame;
+ 
+         msg->hwnd = window_from_point( msg->hwnd, msg->pt, &hittest, TRUE );
+         if (!msg->hwnd) /* As a heuristic, try the next window if it's the owner of orig */
+@@ -2644,6 +2748,7 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
+                 is_current_thread_window( next ))
+                 msg->hwnd = window_from_point( next, msg->pt, &hittest, TRUE );
+         }
++        if ((frame = frame_edge_from_point( msg->hwnd, msg, &hittest ))) msg->hwnd = frame;
+     }
+ 
+     if (!msg->hwnd || !is_current_thread_window( msg->hwnd ))
