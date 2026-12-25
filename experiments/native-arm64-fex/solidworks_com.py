@@ -8,6 +8,7 @@ import json
 import queue
 import subprocess as sp
 from threading import Lock, Thread
+import time
 
 
 class ComError(Exception):
@@ -56,6 +57,7 @@ class Bridge:
         self.identifiers = itertools.count(1)
         self.answers = queue.Queue()
         self.handles, self.lock = set(), Lock()
+        self.wanted = lambda: True  # asked while an answer is awaited; when false, the wait ends as "gone"
         Thread(target=self.read, daemon=True, name="SwBridge").start()
         self.application = Object(self, 1)
 
@@ -86,8 +88,16 @@ class Bridge:
         try:
             self.process.stdin.write(line.encode())
             self.process.stdin.flush()
+            until = time.monotonic() + timeout
             while True:
-                message = self.answers.get(timeout=timeout)
+                try:
+                    message = self.answers.get(timeout=max(0.01, min(0.5, until - time.monotonic())))
+                except queue.Empty:
+                    if not self.wanted():
+                        raise ComError("bridge_exited", "The session has ended") from None
+                    if time.monotonic() >= until:
+                        raise
+                    continue
                 if message is None:
                     self.answers.put(None)
                     raise ComError("bridge_exited", "SOLIDWORKS has closed")
@@ -123,7 +133,7 @@ class Bridge:
         return [self.value(item) for item in value] if isinstance(value, list) else value
 
     def release(self):
-        """Let go of every object but the application."""
+        """Let go of every object but the application. After a timeout the bridge is still busy with the call."""
         handles = sorted(self.handles - {self.application.handle})
         self.handles.clear()
         if handles:
@@ -131,7 +141,9 @@ class Bridge:
 
     def close(self):
         try:
-            self.process.stdin.close()  # the bridge quits at the end of its input
+            # The bridge lets go of SOLIDWORKS and quits at the end of its input, even in the middle of a call.
+            # Killing it instead would leave SOLIDWORKS with references that nobody releases.
+            self.process.stdin.close()
         except OSError:
             pass
         try:

@@ -516,12 +516,58 @@ class ServiceTests(unittest.TestCase):
         self.document.answers["GetTitle"] = "Part1"
         FakeExcel.opened = []
         self.request()
-        self.assertIn(("RunCommand", dt.SAVE_COMMAND, ""), self.application.log)
+        self.assertEqual(self.asked(), [WORDS.texts["save_first"]])
+        self.assertNotIn("RunCommand", [entry[0] for entry in self.application.log])  # it may never come back
         self.service.step()
         self.assertEqual(FakeExcel.opened, [])
         self.document.answers.update(GetPathName=MODEL, GetTitle="plate.SLDPRT")
         self.service.step()
         self.assertEqual(FakeExcel.opened, [self.path])
+
+    def run_service(self, errors, session=None):
+        """Runs the loop until `errors` are used up; returns how often a bridge was started and closed."""
+        started, closed, errors = [], [], iter(errors)
+        stopped = dt.Event()
+
+        def bridge():
+            started.append(FakeCalls())
+            started[-1].application, started[-1].release = self.application, lambda: None
+            started[-1].close = lambda: closed.append(1)
+
+            def ready():
+                error = next(errors, None)
+                if error is None:
+                    stopped.set()
+                    return False
+                raise error
+
+            started[-1].ready = ready
+            return started[-1]
+
+        self.service.start_bridge, self.service.bridge = bridge, None
+        self.service.rest = lambda stopped: stopped.is_set()
+        with patch.object(dt, "AFTER_TIMEOUTS", 0):
+            self.service.run(stopped)
+        return len(started), len(closed)
+
+    def test_solidworks_is_let_go_when_it_stops_answering(self):
+        late = dt.ComError("timeout", "SOLIDWORKS did not answer within 30 s")
+        self.assertEqual(self.run_service([late, late]), (2, 2))  # and tried again later
+        self.assertEqual(self.run_service([late]), (1, 1))  # one late answer is no reason; closed at the end
+        busy = dt.ComError("busy", "busy")
+        self.assertEqual(self.run_service([late, busy, late, busy]), (1, 1))
+
+    def test_the_first_error_is_the_one_reported(self):
+        late, released = dt.ComError("timeout", "first"), []
+        self.service.bridge.release = lambda: released.append(1)
+        self.service.find_documents = lambda: (_ for _ in ()).throw(late)
+        with self.assertRaises(dt.ComError) as caught:
+            self.service.step()
+        self.assertEqual((caught.exception, released), (late, []))
+        self.service.find_documents = lambda: (_ for _ in ()).throw(ValueError("other"))
+        with self.assertRaises(ValueError):
+            self.service.step()
+        self.assertEqual(released, [1])
 
     def test_a_drawing_has_no_design_table(self):
         self.document.answers["GetType"] = 3
