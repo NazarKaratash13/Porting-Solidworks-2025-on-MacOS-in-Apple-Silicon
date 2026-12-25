@@ -1,0 +1,16 @@
+{
+  "en": "The 3D view has smooth edges and gets sharper once it stands still. Faces, edges and vertices light up under the pointer again. The tabs of the right-hand panel are visible with a document open.",
+  "ru": "Края в 3D-виде сглажены, а после остановки вида картинка становится ещё чётче. Грани, рёбра и вершины снова подсвечиваются под курсором. Вкладки правой панели видны и при открытом документе.",
+  "uk": "Краї у 3D-вигляді згладжені, а після зупинки вигляду картинка стає ще чіткішою. Грані, ребра та вершини знову підсвічуються під курсором. Вкладки правої панелі видно й тоді, коли відкрито документ.",
+  "de": "Die 3D-Ansicht hat glatte Kanten und wird im Stillstand noch schärfer. Flächen, Kanten und Eckpunkte leuchten unter dem Mauszeiger wieder auf. Die Registerkarten des rechten Fensterbereichs sind auch bei geöffnetem Dokument sichtbar.",
+  "fr": "Les arêtes de la vue 3D sont lissées et l’image s’affine dès que la vue s’arrête. Faces, arêtes et sommets s’illuminent de nouveau sous le pointeur. Les onglets du volet de droite restent visibles quand un document est ouvert.",
+  "es": "La vista 3D tiene bordes suaves y gana nitidez al detenerse. Las caras, aristas y vértices vuelven a iluminarse bajo el puntero. Las pestañas del panel derecho se ven también con un documento abierto.",
+  "it": "La vista 3D ha bordi uniformi e diventa più nitida quando si ferma. Facce, bordi e vertici si illuminano di nuovo sotto il puntatore. Le schede del pannello destro sono visibili anche con un documento aperto.",
+  "pt-BR": "A vista 3D tem bordas suaves e fica mais nítida quando para. Faces, arestas e vértices voltam a se iluminar sob o ponteiro. As guias do painel direito ficam visíveis também com um documento aberto.",
+  "pl": "Widok 3D ma wygładzone krawędzie, a po zatrzymaniu obraz staje się jeszcze ostrzejszy. Ściany, krawędzie i wierzchołki znów podświetlają się pod wskaźnikiem. Karty prawego panelu są widoczne także przy otwartym dokumencie.",
+  "fi": "3D-näkymän reunat ovat sileät, ja kuva tarkentuu näkymän pysähtyessä. Pinnat, reunat ja kärkipisteet korostuvat taas osoittimen alla. Oikean paneelin välilehdet näkyvät myös asiakirjan ollessa auki.",
+  "ja": "3D ビューのエッジが滑らかになり、ビューが止まるとさらに鮮明になります。面、エッジ、頂点がポインタの下で再びハイライトされます。ドキュメントを開いていても右側パネルのタブが表示されます。",
+  "ko": "3D 뷰의 모서리가 매끄러워지고 뷰가 멈추면 더 선명해집니다. 면, 모서리, 꼭짓점이 포인터 아래에서 다시 강조 표시됩니다. 문서가 열려 있어도 오른쪽 패널의 탭이 보입니다.",
+  "zh-Hans": "三维视图边缘平滑，视图静止后画面更加清晰。面、边线和顶点在指针下重新高亮显示。打开文档时，右侧面板的选项卡也可见。",
+  "zh-Hant": "3D 視圖邊緣平滑，視圖靜止後畫面更加清晰。面、邊線和頂點在指標下重新強調顯示。開啟文件時，右側面板的標籤也可見。"
+}

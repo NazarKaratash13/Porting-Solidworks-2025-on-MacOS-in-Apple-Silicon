@@ -24,8 +24,9 @@ enum LaunchEvent: Sendable {
 }
 
 enum PrepareEvent: Sendable {
-    case progress(String)
-    case finished
+    case progress(Double)
+    /// How many parts were compiled; 0 when there was nothing left to do.
+    case finished(Int)
     case failed(String)
 }
 
@@ -45,6 +46,29 @@ enum InstallEvent: Sendable {
     case failed(code: String)
 }
 
+/// A folder of the port to move, with the name it gets in the new place.
+struct MoveItem: Sendable, Equatable {
+    let path: String
+    let name: String
+}
+
+enum MoveEvent: Sendable {
+    /// "copy" or "verify" of the folder at `path`, with the finished part when it is known.
+    case progress(path: String, stage: String, fraction: Double?)
+    /// A folder works from its new place; `kept` when the old one is still there.
+    case moved(from: String, to: String, kept: Bool)
+    case finished
+    case cancelled
+    case failed(String)
+}
+
+/// A folder that a move to another disk has left at its old place.
+struct KeptFolder: Sendable, Equatable, Identifiable {
+    let old: String
+    let current: String
+    var id: String { old }
+}
+
 /// What an engine can do; the UI hides or explains what it cannot.
 struct EngineCapabilities: Sendable {
     var launches = true
@@ -59,11 +83,29 @@ protocol PortEngine: Sendable {
     var kind: String { get }
     var capabilities: EngineCapabilities { get }
 
-    func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent>
+    @MainActor func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent>
     func stop(_ request: UUID) async
     func bringToFront(_ program: Program) async
     func prepare(_ program: Program) -> AsyncStream<PrepareEvent>
     func install(_ plan: InstallPlan) -> AsyncStream<InstallEvent>
     func showInstallerWizard() async
     func cancelInstall() async
+
+    /// Moves folders of the port one after another; the first problem stops the rest.
+    func move(_ items: [MoveItem], to folder: URL) -> AsyncStream<MoveEvent>
+    func cancelMove() async
+    func keptFolders() async -> [KeptFolder]
+    /// Works from the old folder again. nil when it did, else the text to show.
+    func restore(_ kept: KeptFolder) async -> String?
+    /// Deletes the old folder, which the user has confirmed. nil when it is gone, else the text to show.
+    func discard(_ kept: KeptFolder) async -> String?
+}
+
+/// Engines that move nothing (`movesFiles` is false) need none of it.
+extension PortEngine {
+    func move(_ items: [MoveItem], to folder: URL) -> AsyncStream<MoveEvent> { AsyncStream { $0.finish() } }
+    func cancelMove() async {}
+    func keptFolders() async -> [KeptFolder] { [] }
+    func restore(_ kept: KeptFolder) async -> String? { nil }
+    func discard(_ kept: KeptFolder) async -> String? { nil }
 }

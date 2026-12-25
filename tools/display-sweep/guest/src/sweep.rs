@@ -7,12 +7,12 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use sweep_core::protocol::{CommandRecord, Event, Rect, ViewRecord, WindowRecord};
-use windows::core::PWSTR;
+use windows::core::{w, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_VALUE_TYPE,
+    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_VALUE_TYPE, RRF_RT_REG_DWORD,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -23,7 +23,11 @@ use windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow;
 use crate::com::{self, Arg, Disp};
 use crate::win;
 
+#[path = "functions.rs"]
+mod functions;
+
 pub use crate::policy::{allowed, fits, Options};
+use crate::policy::{changed, rewritten};
 
 /// Ctrl+C in reference mode: finish the current command, restore the settings, pack what is there.
 pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -61,6 +65,30 @@ pub fn emit(event: &Event) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();
+}
+
+/// One record per broken element, with how to see it again.
+fn report_defects(place: &str, window: &str, defects: &[(&str, sweep_core::stress::Defect)]) {
+    let command = place.split_once(" / ").map_or(place, |(_, c)| c);
+    let context = place.split_once(" / ").map_or("part", |(c, _)| c);
+    // The pages of one window share its frame: a defect of the window is told once, not per page.
+    static TOLD: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    for (what, d) in defects {
+        // "Document Properties - Balloons [страница 3]": the part before " - " is the window itself.
+        let shifted = d.kind == "STRESS_LAYOUT_SHIFTED";
+        let same = if shifted { window.split(" - ").next().unwrap_or(window) } else { window };
+        let key = format!("{place}\n{same}\n{}\n{}", d.kind, d.control);
+        if !TOLD.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            continue;
+        }
+        let again = if command == "главное окно" { String::new() } else { format!(" --only ={command}") };
+        problem(
+            d.kind,
+            d.severity,
+            format!("{place} → «{window}» → {}", d.control),
+            format!("{}; после: {what}; повторить: display-sweep night --no-restart -- --stress --contexts {context}{again}", d.detail),
+        );
+    }
 }
 
 fn problem(kind: &str, severity: &str, subject: impl Into<String>, detail: impl Into<String>) {
@@ -264,6 +292,16 @@ fn settings() -> BTreeMap<(String, String), Value> {
     out
 }
 
+/// Pixels per unit of the walker's coordinates: the prefix's LogPixels over 96 (2 in Retina mode).
+fn pixel_scale() -> i32 {
+    let mut value = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, w!("Control Panel\\Desktop"), w!("LogPixels"), RRF_RT_REG_DWORD, None, Some((&mut value as *mut u32).cast()), Some(&mut size))
+    };
+    if status.0 == 0 { (value as i32 / 96).clamp(1, 3) } else { 1 }
+}
+
 fn sweep_parent(out_dir: &str) -> String {
     match out_dir.trim_end_matches('\\').rfind('\\') {
         Some(cut) => out_dir[..cut].to_string(),
@@ -273,8 +311,8 @@ fn sweep_parent(out_dir: &str) -> String {
 
 /// A copy of the SOLIDWORKS settings before the first walk (reg export), kept beside the run
 /// folder and never overwritten, so they can be put back by hand whatever happens later.
-fn backup_settings(dir: &str) -> Option<String> {
-    let path = format!("{}\\SOLIDWORKS-settings-before.reg", dir.trim_end_matches('\\'));
+fn backup_settings(dir: &str, tag: &str) -> Option<String> {
+    let path = format!("{}\\SOLIDWORKS-settings-before{tag}.reg", dir.trim_end_matches('\\'));
     if std::path::Path::new(&path).exists() {
         return Some(path);
     }
@@ -287,15 +325,10 @@ fn backup_settings(dir: &str) -> Option<String> {
     ok.then_some(path)
 }
 
-fn changed(before: &BTreeMap<(String, String), Value>, after: &BTreeMap<(String, String), Value>) -> Vec<(String, String)> {
-    let keys: BTreeSet<&(String, String)> = before.keys().chain(after.keys()).collect();
-    keys.into_iter().filter(|k| before.get(*k) != after.get(*k)).cloned().collect()
-}
-
 /// Put back the values the run changed: old values rewritten, new ones deleted. Returns the
 /// ones that could not be restored. SOLIDWORKS keeps some settings in memory and writes them
 /// when it quits, so a later write by SOLIDWORKS itself cannot be undone from here.
-fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)]) -> Vec<String> {
+fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)], quit: bool) -> Vec<String> {
     let mut failed = Vec::new();
     for (path, name) in keys {
         let full = if path.is_empty() { SETTINGS_ROOT.to_string() } else { format!("{SETTINGS_ROOT}\\{path}") };
@@ -304,6 +337,11 @@ fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)]
             RegOpenKeyExW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(full.as_str()), None, KEY_WRITE, &mut key)
         };
         if opened.0 != 0 {
+            // The key is not there: nothing to delete. And after SOLIDWORKS has quit, keys it
+            // had made for the session alone are gone with it.
+            if quit || !before.contains_key(&(path.clone(), name.clone())) {
+                continue;
+            }
             failed.push(format!("{path}\\{name}"));
             continue;
         }
@@ -312,7 +350,8 @@ fn restore(before: &BTreeMap<(String, String), Value>, keys: &[(String, String)]
             Some((kind, data)) => unsafe { RegSetValueExW(key, &value_name, None, REG_VALUE_TYPE(*kind), Some(data)) },
             None => unsafe { RegDeleteValueW(key, &value_name) },
         };
-        if status.0 != 0 {
+        // 2 = ERROR_FILE_NOT_FOUND: the value to delete is gone already.
+        if status.0 != 0 && !(status.0 == 2 && !before.contains_key(&(path.clone(), name.clone()))) {
             failed.push(format!("{path}\\{name}"));
         }
         unsafe {
@@ -366,6 +405,11 @@ fn end_sketch(model: &Disp) -> com::Result<()> {
 }
 
 fn extrude(model: &Disp) -> com::Result<()> {
+    extrude_by(model, 0.01)
+}
+
+/// A blind boss of `depth` metres from the last sketch.
+fn extrude_by(model: &Disp, depth: f64) -> com::Result<()> {
     model.object("FeatureByPositionReverse", &[Arg::I(0)])?.call("Select2", &[Arg::B(false), Arg::I(0)])?;
     let features = model.object("FeatureManager", &[])?;
     // The call a recorded macro makes for a 10 mm blind boss.
@@ -373,7 +417,7 @@ fn extrude(model: &Disp) -> com::Result<()> {
     let result = features.call(
         "FeatureExtrusion2",
         &[
-            Arg::B(true), Arg::B(false), Arg::B(false), Arg::I(0), Arg::I(0), Arg::F(0.01), Arg::F(0.01),
+            Arg::B(true), Arg::B(false), Arg::B(false), Arg::I(0), Arg::I(0), Arg::F(depth), Arg::F(depth),
             Arg::B(false), Arg::B(false), Arg::B(false), Arg::B(false), angle, Arg::F(0.0174533),
             Arg::B(false), Arg::B(false), Arg::B(false), Arg::B(false), Arg::B(true), Arg::B(true), Arg::B(true),
             Arg::I(0), Arg::F(0.0), Arg::B(false),
@@ -389,6 +433,13 @@ pub struct Sweep {
     process: Option<Process>,
     options: Options,
     host: Host,
+    /// When to stop walking the pages of the window now recorded.
+    pages_until: Option<std::time::Instant>,
+    /// SOLIDWORKS settings as they were before the walk, put back at its end.
+    registry_before: BTreeMap<(String, String), Value>,
+    /// Titles of the unsaved documents the walk made, and of the one of the assembly or drawing context.
+    own: BTreeSet<String>,
+    context_title: String,
     commands: Vec<(String, i32)>,
     view_count: u32,
     stuck_in_a_row: u32,
@@ -412,6 +463,8 @@ pub struct Sweep {
     /// between two commands came late from the previous one.
     after_last: BTreeSet<u64>,
     last_place: String,
+    /// The command now running, as the tester names it in what it records.
+    place: String,
 }
 
 enum Next {
@@ -499,7 +552,7 @@ impl Sweep {
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        groups.iter().all(|(_, roots)| roots.iter().all(|w| !win::alive(*w)))
+        groups.iter().all(|(top, roots)| roots.iter().all(|w| !win::alive(*w) || (Some(*top) == frame && win::only_canvas(*w))))
     }
 
     /// Run the command once: what it opened (closed again), whether it returned, how.
@@ -515,6 +568,12 @@ impl Sweep {
                 record.capture = self.host.capture(*top, record.frame, &record.title);
             }
             windows.push(record);
+        }
+        if self.options.deep {
+            self.walk_tabs(&groups, view, &mut windows);
+        }
+        if self.options.stress {
+            self.stress_windows(&groups, frame, view, &mut windows);
         }
         // A PropertyManager page (new windows inside the main frame) keeps its command running
         // until cancelled: ask SOLIDWORKS first, then press Escape where the keyboard focus is.
@@ -538,10 +597,24 @@ impl Sweep {
             let limit = if interactive { 8 } else { self.options.command_seconds };
             let until = Instant::now() + Duration::from_secs(limit);
             let mut next_cancel = Instant::now() + Duration::from_secs(if interactive { 1 } else { 8 });
+            // Seen on the Mac: the call never comes back while the main thread of SOLIDWORKS sits
+            // waiting for messages. An empty one wakes it, if a wake-up is all that was lost.
+            let mut next_nudge = Instant::now() + Duration::from_secs(10);
+            let mut nudged = None;
             while answer.is_none() && Instant::now() < until {
                 if let Ok(result) = worker.recv_timeout(Duration::from_millis(700)) {
                     answer = Some(result);
+                    if nudged.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(2)) {
+                        problem("RETURNED_AFTER_NUDGE", "medium", self.place.clone(), "команда долго не возвращалась и вернулась сразу после пустого сообщения главному окну");
+                    }
                     break;
+                }
+                if let (Some(f), false) = (frame, interactive) {
+                    if Instant::now() >= next_nudge {
+                        win::nudge(f);
+                        nudged = Some(Instant::now());
+                        next_nudge = Instant::now() + Duration::from_secs(10);
+                    }
                 }
                 if self.process.as_ref().is_some_and(|p| p.exited()) {
                     break;
@@ -713,6 +786,7 @@ impl Sweep {
         self.options.views = false;
         if let Some(fresh) = self.scratch() {
             self.part = Some(fresh.model);
+            self.own.insert(fresh.title.clone());
             self.part_title = fresh.title;
             self.take_baseline();
         }
@@ -746,10 +820,172 @@ impl Sweep {
         self.late_ms = (self.late_ms + 500).min(3000);
     }
 
+    /// Every other tab and page of the windows just opened, described and pictured like a window
+    /// of its own; what was selected is selected again, and the window is still closed by Cancel.
+    fn walk_tabs(&mut self, groups: &[(u64, Vec<u64>)], view: Option<Rect>, windows: &mut Vec<WindowRecord>) {
+        for (top, roots) in groups {
+            self.pages_until = Some(std::time::Instant::now() + Duration::from_secs(360));
+            self.walk_pages(*top, roots, view, "", windows);
+            for (control, count, selected) in win::tab_controls(roots) {
+                for index in (0..count).filter(|i| *i != selected) {
+                    if !win::alive(control) {
+                        break;
+                    }
+                    if crate::control::cut() {
+                        break;
+                    }
+                    win::select_tab(control, index);
+                    let label = format!("вкладка {}", index + 1);
+                    self.record_page(*top, roots, view, &label, windows);
+                    self.walk_pages(*top, roots, view, &format!("{label}, "), windows);
+                }
+                if win::alive(control) {
+                    win::select_tab(control, selected);
+                }
+            }
+        }
+    }
+
+    /// The pages a dialog lists in a tree (Options). Only windows of their own: the trees inside
+    /// the main window hold features, and selecting those would change what a command works on.
+    fn walk_pages(&mut self, top: u64, roots: &[u64], view: Option<Rect>, label: &str, windows: &mut Vec<WindowRecord>) {
+        if roots != [top] {
+            return;
+        }
+        for (control, selected, items) in win::page_trees(top) {
+            let mut seen = vec![win::page_layout(top, control)];
+            let mut stale = 0;
+            for (number, item) in items.into_iter().enumerate() {
+                if !win::alive(control) {
+                    return;
+                }
+                // Three rows in a row with nothing new beside the tree: a list of data (materials),
+                // not of pages. The time limit is for a window that keeps changing.
+                if crate::control::cut() || stale == 3 || self.pages_until.is_some_and(|t| std::time::Instant::now() > t) {
+                    break;
+                }
+                win::select_page(control, item);
+                self.record_page(top, roots, view, &format!("{label}страница {}", number + 2), windows);
+                let now = win::page_layout(top, control);
+                if seen.contains(&now) {
+                    stale += 1;
+                } else {
+                    stale = 0;
+                    seen.push(now);
+                }
+            }
+            if win::alive(control) {
+                win::select_page(control, selected);
+            }
+        }
+    }
+
+    fn record_page(&mut self, top: u64, roots: &[u64], view: Option<Rect>, label: &str, windows: &mut Vec<WindowRecord>) {
+        std::thread::sleep(Duration::from_millis(600));
+        let mut record = win::describe(top, roots, view);
+        if self.private(&mut record) {
+            record.capture = self.host.capture(top, record.frame, &record.title);
+        }
+        record.title = format!("{} [{label}]", record.title);
+        windows.push(record);
+    }
+
+    /// The tester on the windows just opened (they are still open).
+    fn stress_windows(&mut self, groups: &[(u64, Vec<u64>)], frame: Option<u64>, view: Option<Rect>, windows: &mut Vec<WindowRecord>) {
+        let place = self.place.clone();
+        for (top, roots) in groups {
+            if !win::alive(*top) {
+                continue;
+            }
+            let baseline = win::describe(*top, roots, view);
+            let outcome = crate::stress::torture(&baseline, *top, roots, frame, view, |record| {
+                if self.private(record) {
+                    record.capture = self.host.capture(*top, record.frame, &record.title);
+                }
+            });
+            report_defects(&place, &baseline.title, &outcome.defects);
+            windows.extend(outcome.windows);
+        }
+    }
+
+    /// Open the command a second time: what was there the first time must be there again.
+    fn reopen(&mut self, context: &str, id: i32, frame: Option<u64>, view: Option<Rect>, tried: &[String], first: &mut Attempt) {
+        if let Some(what) = tried.last() {
+            if !self.select(what) {
+                return;
+            }
+        }
+        // The provocations have had their turn: the second opening is only read.
+        self.options.stress = false;
+        let again = self.attempt(id, frame, view, false);
+        self.options.stress = true;
+        if context == "part" {
+            if let Some(model) = self.part.as_ref() {
+                let _ = model.call("ClearSelection2", &[Arg::B(true)]);
+            }
+        }
+        first.stuck |= again.stuck;
+        first.lost |= again.lost;
+        if again.lost || matches!(again.status, "TIMEOUT" | "NO_RETURN") {
+            first.status = again.status;
+            return;
+        }
+        // The same window of the first opening, by class and title (the handle is a new one).
+        for a in first.windows.iter().filter(|w| !w.title.contains(" [после: ")) {
+            let defects: Vec<_> = match again.windows.iter().find(|b| b.class == a.class && b.title == a.title) {
+                Some(b) => sweep_core::stress::compare(a, b).into_iter().map(|d| ("reopen", d)).collect(),
+                None => vec![(
+                    "reopen",
+                    sweep_core::stress::Defect { kind: "STRESS_WINDOW_GONE", severity: "high", control: "окно".into(), detail: "при втором открытии окно не появилось".into() },
+                )],
+            };
+            report_defects(&self.place, &a.title, &defects);
+        }
+    }
+
+    /// The main window itself (ribbon, trees, panels, Task Pane) under the same provocations.
+    fn stress_frame(&mut self, context: &str, frame: Option<u64>, view: Option<Rect>) {
+        let Some(f) = frame.filter(|_| self.options.stress) else { return };
+        self.place = format!("{context} / главное окно");
+        let mut windows = Vec::new();
+        self.stress_windows(&[(f, vec![f])], frame, view, &mut windows);
+        emit(&Event::Command(CommandRecord {
+            context: "inspect".into(),
+            name: format!("{context}: главное окно"),
+            id: 0,
+            status: "OPENED_UI".into(),
+            seconds: 0.0,
+            windows,
+            stuck: false,
+            lost: Vec::new(),
+            tried: Vec::new(),
+            late_ms: None,
+        }));
+    }
+
+    /// An empty assembly or drawing from the default template, for the commands that need one.
+    fn scratch_document(&mut self, context: &str) -> Option<String> {
+        // swUserPreferenceStringValue_e: default template of an assembly (9) and of a drawing (10).
+        let preference = if context == "assembly" { 9 } else { 10 };
+        let template = self.app.call("GetUserPreferenceStringValue", &[Arg::I(preference)]).ok().and_then(|v| v.string()).unwrap_or_default();
+        if template.is_empty() {
+            problem("SETUP", "medium", format!("шаблон ({context})"), "в настройках SOLIDWORKS не задан шаблон по умолчанию: контекст пропущен");
+            return None;
+        }
+        match self.app.object("NewDocument", &[Arg::S(&template), Arg::I(0), Arg::F(0.0), Arg::F(0.0)]) {
+            Ok(model) => Some(model.call("GetTitle", &[]).ok().and_then(|v| v.string()).unwrap_or_default()),
+            Err(e) => {
+                problem("SETUP", "medium", format!("новый документ ({context})"), e);
+                None
+            }
+        }
+    }
+
     fn one(&mut self, context: &str, name: &str, id: i32, frame: Option<u64>, view: Option<Rect>) -> Next {
         self.late_leftovers(frame, view);
         self.last_late = None;
         let started = Instant::now();
+        self.place = format!("{context} / {}", name.trim_start_matches("swCommands_"));
         emit(&Event::Begin { context: context.into(), name: name.into(), id });
         let chrome_before = frame.map(win::frame_parts);
         let interactive = crate::policy::interactive(name);
@@ -761,7 +997,7 @@ impl Sweep {
             if let Some(baseline) = self.baseline {
                 self.restore_part(baseline, &format!("{context} / {name}"), false);
                 for what in crate::policy::selections(name) {
-                    if !self.select(what) {
+                    if crate::control::cut() || !self.select(what) {
                         continue;
                     }
                     tried.push(what.to_string());
@@ -781,6 +1017,9 @@ impl Sweep {
                     self.restore_part(baseline, &format!("{context} / {name}"), feature);
                 }
             }
+        }
+        if self.options.stress && !interactive && result.status == "OPENED_UI" && !result.stuck && !result.lost && !crate::control::cut() {
+            self.reopen(context, id, frame, view, &tried, &mut result);
         }
         let Attempt { status, windows, stuck, modal, lost } = result;
         // The command is closed: the main window should look as it did before it.
@@ -823,7 +1062,7 @@ impl Sweep {
             if !interactive {
                 self.no_return_in_a_row += 1;
             }
-            if self.no_return_in_a_row < 3 {
+            if self.no_return_in_a_row < self.patience() {
                 problem(
                     "COMMAND_NO_RETURN",
                     "medium",
@@ -839,7 +1078,7 @@ impl Sweep {
             self.fatal = true;
             let hung = frame.is_some_and(|f| unsafe { IsHungAppWindow(win::hwnd(f)) }.as_bool());
             let what = if status == "NO_RETURN" {
-                format!("три команды подряд не вернулись за {seconds} с{seen}")
+                format!("команд подряд не вернулось за {seconds} с: {}{seen}", self.no_return_in_a_row)
             } else if hung {
                 format!("команда не вернулась за {seconds} с, главное окно не отвечает{seen}")
             } else {
@@ -849,9 +1088,9 @@ impl Sweep {
             return Next::Stop;
         }
         self.stuck_in_a_row = if stuck { self.stuck_in_a_row + 1 } else { 0 };
-        if self.stuck_in_a_row >= 3 {
+        if self.stuck_in_a_row >= self.patience() {
             self.fatal = true;
-            problem("DIALOG_STUCK", "high", format!("{context} / {name}"), "три окна подряд не закрылись по Cancel, Close и Escape; обход остановлен");
+            problem("DIALOG_STUCK", "high", format!("{context} / {name}"), format!("окон подряд не закрылось по Cancel, Close и Escape: {}; обход остановлен", self.stuck_in_a_row));
             return Next::Stop;
         }
         Next::Go
@@ -865,7 +1104,11 @@ impl Sweep {
         };
         self.view_count += 1;
         let path = format!("{}\\view-{:02}-{scenario}.bmp", self.options.out_dir.trim_end_matches('\\'), self.view_count);
-        let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+        // SOLIDWORKS draws labels, relation marks and the origin at a fixed size in pixels. On a
+        // Retina screen the view has twice the pixels the walker sees: render the reference so too,
+        // or they look twice as large on it and count as missing on screen (22.12, four views).
+        let scale = pixel_scale();
+        let (w, h) = ((rect[2] - rect[0]) * scale, (rect[3] - rect[1]) * scale);
         let saved = model.call("SaveBMP", &[Arg::S(&path), Arg::I(w), Arg::I(h)]).ok().and_then(|v| v.bool()).unwrap_or(false);
         std::thread::sleep(Duration::from_millis(400));
         let top = win::root(view);
@@ -879,6 +1122,8 @@ impl Sweep {
             frame,
             saved,
             note: if saved { String::new() } else { "SaveBMP вернул false".into() },
+            scale: scale as u32,
+            covered: sweep_core::protocol::covering(rect, &win::panels_beside(top, view)),
         }));
     }
 
@@ -955,7 +1200,110 @@ impl Sweep {
         Some(scratch)
     }
 
+    /// How many hangs or stuck dialogs in a row end the walk: on the user's own installation, one.
+    fn patience(&self) -> u32 {
+        if self.options.careful { 1 } else { 3 }
+    }
+
+    /// Visible documents that are not the walk's own: not saved in the run folder and not one of
+    /// its unsaved scratch documents. None: SOLIDWORKS did not answer.
+    fn foreign_documents(&self) -> Option<usize> {
+        let count = self.app.call("GetDocumentCount", &[]).ok()?.i64()?;
+        if count == 0 {
+            return Some(0);
+        }
+        let root = format!("{}\\", sweep_parent(&self.options.out_dir).to_lowercase());
+        let ours = self
+            .app
+            .call("GetDocuments", &[])
+            .ok()?
+            .disp_array()
+            .iter()
+            .filter(|model| {
+                let hidden = model.get("Visible").ok().and_then(|v| v.bool()) == Some(false);
+                let path = model.call("GetPathName", &[]).ok().and_then(|v| v.string()).unwrap_or_default();
+                let title = model.call("GetTitle", &[]).ok().and_then(|v| v.string()).unwrap_or_default();
+                hidden || path.to_lowercase().starts_with(&root) || (path.is_empty() && self.own.contains(&title))
+            })
+            .count();
+        Some((count as usize).saturating_sub(ours))
+    }
+
+    /// Before each command: stand still while a pause is asked for, and in the careful mode also
+    /// while somebody else's document is open. False: the walk ends here.
+    fn gate(&mut self, context: &str) -> bool {
+        let stop = |why: &str| {
+            crate::control::standing(false);
+            problem("STOPPED", "info", "обход", why);
+            false
+        };
+        let mut paused: Option<BTreeMap<(String, String), Value>> = None;
+        let mut silent = 0u32;
+        loop {
+            if crate::control::stopping() {
+                return stop("остановлен по просьбе (stop, Ctrl+C или display-sweep закрыт)");
+            }
+            if self.process.as_ref().is_some_and(|p| p.exited()) {
+                return stop("SOLIDWORKS закрыт, пока обход стоял");
+            }
+            let foreign = if self.options.careful { self.foreign_documents() } else { Some(0) };
+            silent = if foreign.is_some() { 0 } else { silent + 1 };
+            if silent > 120 {
+                return stop("SOLIDWORKS не отвечает на вопрос об открытых документах");
+            }
+            if !crate::control::pause_requested() && foreign == Some(0) {
+                break;
+            }
+            if paused.is_none() {
+                paused = Some(settings());
+                crate::control::standing(true);
+                let why = if crate::control::pause_requested() { "пауза по просьбе" } else { "открыт не тестовый документ: обход ждёт, пока его закроют" };
+                problem("PAUSED", "info", "обход", why);
+            }
+            emit(&Event::Alive { starting: true });
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let resumed = paused.is_some();
+        if let Some(at_pause) = paused {
+            // What changed while the walk stood still is the user's own: not to be put back.
+            let now = settings();
+            for key in changed(&at_pause, &now) {
+                match now.get(&key) {
+                    Some(value) => self.registry_before.insert(key, value.clone()),
+                    None => self.registry_before.remove(&key),
+                };
+            }
+            crate::control::standing(false);
+            problem("RESUMED", "info", "обход", "продолжен после паузы");
+        }
+        // Commands work on the active document: make it the walk's own one again.
+        let wanted = match context {
+            "part" | "sketch" => self.part_title.clone(),
+            "assembly" | "drawing" => self.context_title.clone(),
+            _ => String::new(),
+        };
+        if (self.options.careful || resumed) && !wanted.is_empty() {
+            let active = |app: &Disp| app.object("ActiveDoc", &[]).ok().and_then(|m| m.call("GetTitle", &[]).ok()).and_then(|v| v.string()).unwrap_or_default();
+            if active(&self.app) != wanted {
+                let _ = self.app.call("ActivateDoc", &[Arg::S(&wanted)]);
+                std::thread::sleep(Duration::from_millis(1000));
+                if active(&self.app) != wanted {
+                    return stop(&format!("тестовый документ «{wanted}» закрыт или не становится активным"));
+                }
+            }
+        }
+        if resumed {
+            // Windows the user opened meanwhile are not late ones of the last command.
+            self.after_last.clear();
+        }
+        true
+    }
+
     fn walk(&mut self, context: &str, frame: Option<u64>, view: Option<Rect>) -> Next {
+        if !self.gate(context) {
+            return Next::Stop;
+        }
+        self.stress_frame(context, frame, view);
         let mut list: Vec<(String, i32)> = self.commands.iter().filter(|(n, _)| allowed(n, &self.options) && fits(n, context)).cloned().collect();
         let limit = if self.options.limit == 0 { list.len() } else { self.options.limit };
         // --limit keeps the first N by id, as before; the order file only reorders what is left.
@@ -968,8 +1316,7 @@ impl Sweep {
             if self.options.skip.contains(&(context.to_string(), name.clone())) {
                 continue;
             }
-            if STOP.load(std::sync::atomic::Ordering::SeqCst) {
-                problem("STOPPED", "info", "обход", "остановлен: Ctrl+C или display-sweep закрыт");
+            if !self.gate(context) {
                 return Next::Stop;
             }
             if self.options.reference.is_some() {
@@ -1005,6 +1352,7 @@ pub fn run(options: Options) -> i32 {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
+    crate::control::init(&sweep_parent(&options.out_dir));
     let deadline = Instant::now() + Duration::from_secs(options.wait_com);
     let found = loop {
         match com::active("SldWorks.Application") {
@@ -1063,21 +1411,25 @@ pub fn run(options: Options) -> i32 {
     let planned: usize = options
         .contexts
         .iter()
-        .filter(|c| ["none", "part", "sketch"].contains(&c.as_str()))
+        .filter(|c| ["none", "part", "sketch", "assembly", "drawing"].contains(&c.as_str()))
         .map(|c| {
             let n = commands.iter().filter(|(name, _)| allowed(name, &options) && fits(name, c)).count();
             if options.limit == 0 { n } else { options.limit.min(n) }
         })
         .sum();
+    let tests: Vec<String> = if options.contexts.iter().any(|c| c == "functions") { functions::wanted(&options) } else { Vec::new() };
+    let planned = planned + tests.len();
     let done_before: usize = options
         .contexts
         .iter()
         .map(|c| {
             let list: Vec<&(String, i32)> = commands.iter().filter(|(name, _)| allowed(name, &options) && fits(name, c)).collect();
             let limit = if options.limit == 0 { list.len() } else { options.limit };
-            list.into_iter().take(limit).filter(|(name, _)| options.skip.contains(&(c.clone(), name.clone()))).count()
+            let commands = if c == "functions" { 0 } else { limit };
+            list.into_iter().take(commands).filter(|(name, _)| options.skip.contains(&(c.clone(), name.clone()))).count()
         })
-        .sum();
+        .sum::<usize>()
+        + tests.iter().filter(|name| options.skip.contains(&("functions".to_string(), (*name).clone()))).count();
     emit(&Event::Hello {
         version: env!("CARGO_PKG_VERSION").into(),
         pid,
@@ -1104,7 +1456,8 @@ pub fn run(options: Options) -> i32 {
         Some(dir) => Host::local(dir),
         None => Host::new(options.host, options.seq_start),
     };
-    let backup = backup_settings(&sweep_parent(&options.out_dir));
+    let tag = if options.careful { format!("-{}", options.out_dir.rsplit('\\').next().unwrap_or_default()) } else { String::new() };
+    let backup = backup_settings(&sweep_parent(&options.out_dir), &tag);
     let registry_before = settings();
     let mut sweep = Sweep {
         app: app.clone(),
@@ -1112,6 +1465,10 @@ pub fn run(options: Options) -> i32 {
         process,
         options,
         host,
+        pages_until: None,
+        registry_before,
+        own: BTreeSet::new(),
+        context_title: String::new(),
         commands,
         view_count: 0,
         stuck_in_a_row: 0,
@@ -1127,6 +1484,7 @@ pub fn run(options: Options) -> i32 {
         last_late: None,
         after_last: BTreeSet::new(),
         last_place: String::new(),
+        place: String::new(),
     };
     sweep.late_ms = sweep.options.late_ms;
     let frame = frame_of(pid);
@@ -1134,7 +1492,12 @@ pub fn run(options: Options) -> i32 {
     let contexts = sweep.options.contexts.clone();
     STARTING.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut go = true;
-    if contexts.iter().any(|c| c == "none") && !sweep.options.use_open_document {
+    // In the careful mode, where the first hang ends the walk, the short model tests go first.
+    let functions_first = sweep.options.careful && contexts.iter().any(|c| c == "functions");
+    if functions_first {
+        go = matches!(sweep.functions(frame), Next::Go);
+    }
+    if go && contexts.iter().any(|c| c == "none") && !sweep.options.use_open_document {
         go = matches!(sweep.walk("none", frame, None), Next::Go);
     }
     let mut scratch = None;
@@ -1161,6 +1524,7 @@ pub fn run(options: Options) -> i32 {
     if let Some(part) = scratch.as_ref() {
         sweep.part = Some(part.model.clone());
         sweep.part_title = part.title.clone();
+        sweep.own.insert(part.title.clone());
         sweep.take_baseline();
     }
     if let (true, Some(part)) = (go, scratch.as_ref()) {
@@ -1180,6 +1544,36 @@ pub fn run(options: Options) -> i32 {
                 }
                 Err(e) => problem("SETUP", "medium", "эскиз", e),
             }
+        }
+    }
+    // Assembly and drawing: empty documents, never saved, closed with the part at the end.
+    let mut others: Vec<String> = Vec::new();
+    if !sweep.options.use_open_document {
+        for context in ["assembly", "drawing"] {
+            if !go || !contexts.iter().any(|c| c == context) {
+                continue;
+            }
+            if let Some(title) = sweep.scratch_document(context) {
+                sweep.own.insert(title.clone());
+                sweep.context_title = title.clone();
+                others.push(title);
+                // A new assembly or drawing opens its own insert page: close it first.
+                std::thread::sleep(Duration::from_millis(2000));
+                if let Some(f) = frame {
+                    win::escape_at_focus(f);
+                    std::thread::sleep(Duration::from_millis(1000));
+                }
+                go = matches!(sweep.walk(context, frame, None), Next::Go);
+            }
+        }
+    }
+    if go && !functions_first && !sweep.options.use_open_document && contexts.iter().any(|c| c == "functions") {
+        go = matches!(sweep.functions(frame), Next::Go);
+    }
+    if !sweep.fatal && !sweep.process.as_ref().is_some_and(|p| p.exited()) {
+        for title in others.iter().rev() {
+            let _ = app.call("QuitDoc", &[Arg::S(title)]);
+            std::thread::sleep(Duration::from_millis(1500));
         }
     }
     // After a crash, a hang or a stuck dialog a COM call can block for ever: leave the rest to
@@ -1209,28 +1603,45 @@ pub fn run(options: Options) -> i32 {
             }
         }
     }
-    let changed = changed(&registry_before, &settings());
-    if !changed.is_empty() {
-        let failed = restore(&registry_before, &changed);
-        let shown: Vec<String> = changed.iter().take(8).map(|(p, n)| format!("{p}\\{n}")).collect();
+    // What the walk changed goes back while SOLIDWORKS still runs, compared with the snapshot
+    // taken while it ran.
+    let walk_changed = changed(&sweep.registry_before, &settings());
+    let mut failed = restore(&sweep.registry_before, &walk_changed, false);
+    // It writes some settings again when it quits: on the user's own installation a walk that
+    // reached its end closes it the ordinary way and puts those values back once more. Nothing
+    // else it writes on the way out is touched.
+    if go && !sweep.fatal && sweep.options.careful && !crate::control::cut() && sweep.foreign_documents() == Some(0) && !sweep.process.as_ref().is_some_and(|p| p.exited()) {
+        let _ = app.call("ExitApp", &[]);
+        let until = Instant::now() + Duration::from_secs(150);
+        while Instant::now() < until && !sweep.process.as_ref().is_some_and(|p| p.exited()) {
+            emit(&Event::Alive { starting: true });
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        if sweep.process.as_ref().is_some_and(|p| p.exited()) {
+            problem("CLOSED", "info", "SOLIDWORKS", "после обхода SOLIDWORKS закрыт обычным выходом");
+            // The process is gone; the last writes of the registry may follow a moment later.
+            std::thread::sleep(Duration::from_secs(3));
+            let again = rewritten(&walk_changed, &sweep.registry_before, &settings());
+            failed = restore(&sweep.registry_before, &again, true);
+        } else {
+            problem("EXIT_HUNG", "high", "выход из SOLIDWORKS", "SOLIDWORKS не закрылся за 150 с после команды выхода");
+        }
+    }
+    if !walk_changed.is_empty() {
+        let shown: Vec<String> = walk_changed.iter().take(8).map(|(p, n)| format!("{p}\\{n}")).collect();
         if failed.is_empty() {
             problem(
                 "SETTINGS_RESTORED",
                 "info",
                 "реестр SOLIDWORKS",
-                format!(
-                    "обход изменил значений: {}; возвращены те, что видны до выхода SOLIDWORKS (при выходе он может записать часть настроек заново; копия до обхода: {}): {}",
-                    changed.len(),
-                    backup.as_deref().unwrap_or("не сделана"),
-                    shown.join("; ")
-                ),
+                format!("обход изменил значений: {}; возвращены (копия до обхода: {}): {}", walk_changed.len(), backup.as_deref().unwrap_or("не сделана"), shown.join("; ")),
             );
         } else {
             problem(
                 "SETTINGS_CHANGED",
                 "medium",
                 "реестр SOLIDWORKS",
-                format!("обход изменил значений: {}; не удалось вернуть {}: {}", changed.len(), failed.len(), failed.iter().take(8).cloned().collect::<Vec<_>>().join("; ")),
+                format!("обход изменил значений: {}; не удалось вернуть {}: {}", walk_changed.len(), failed.len(), failed.iter().take(8).cloned().collect::<Vec<_>>().join("; ")),
             );
         }
     }

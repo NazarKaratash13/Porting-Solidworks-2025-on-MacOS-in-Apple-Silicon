@@ -14,9 +14,9 @@ def run(folder, fixture):
     executable = folder / "quicklook-controller"
     build = ["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=14.0",
              "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-             "-DSW_THUMBNAIL=0", "-I", str(source), str(probe)]
-    build += [str(source / f"{name}.m") for name in ("StoredPreview", "StoredModel", "ModelScene", "ModelView")]
-    for framework in ("Foundation", "CoreGraphics", "ImageIO", "AppKit", "SceneKit", "Metal", "QuickLookUI"):
+             "-DSW_THUMBNAIL=0", "-DSW_DRAWING=0", "-I", str(source), str(probe)]
+    build += [str(source / f"{name}.m") for name in ("StoredPreview", "StoredModel", "ModelScene", "ModelView", "DrawingPages", "DrawingView")]
+    for framework in ("Foundation", "CoreGraphics", "ImageIO", "AppKit", "SceneKit", "Metal", "PDFKit", "QuickLookUI"):
         build += ["-framework", framework]
     command(build + ["-lz", "-o", str(executable)], folder, "build", 90)
     command([str(executable), str(fixture)], folder, "cad-model", 30)

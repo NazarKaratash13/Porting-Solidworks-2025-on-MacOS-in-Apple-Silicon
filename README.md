@@ -1,110 +1,127 @@
 # SOLIDWORKS 2025 on Apple Silicon
 
-Run the Windows edition of SOLIDWORKS 2025 on an Apple Silicon Mac at full speed, with RealView, Simulation and real Finder integration. The ARM64 build runs through FEX and Wine, and it draws through CADMetalGL, an OpenGL driver for Metal tuned for CAD.
+[![Latest release](https://img.shields.io/github/v/release/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon)](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest)
+![macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-blue)
+![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-blue)
+[![MIT license](https://img.shields.io/github/license/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon)](LICENSE)
 
-**[Download v0.7.5](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/tag/v0.7.5)** · [Release notes](docs/RELEASE-v0.7.5.md) · [v0.7.0](docs/RELEASE-v0.7.0.md) · [Русская версия](README.ru.md)
+Run the Windows edition of SOLIDWORKS 2025 on a Mac with Apple Silicon, without a Windows virtual machine. RealView and Simulation work, and SOLIDWORKS files open, preview and turn in 3D in Finder.
 
-![MyCNC with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
+**[Download for Mac](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg)** · [All releases](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases) · [What's new in v0.10.1](docs/RELEASE-v0.10.1.md) · [Русская версия](README.ru.md)
 
-## New in v0.7.0
+![An assembly of 733 components with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
-- **Design tables in Excel for Mac.** One model, many configurations: a workbook sets dimensions, materials, suppressed features and custom properties. Changes in SOLIDWORKS go back into the workbook.
-- **3D in Finder.** Turn parts and assemblies in Quick Look without starting SOLIDWORKS. Thumbnails are drawn from the same geometry.
-- **A new launcher** with recent files in 3D, installed versions and a way to move the port to another folder or disk. Other SOLIDWORKS versions, 2019 to 2027, are a beta that hasn't been tried with real installers yet.
-- **Every open document is a window of macOS.** Choose one in the Dock, in Show All Windows or with ⌘`. There is still one SOLIDWORKS and one main window.
-- **Toolbox works,** with its standard parts in the Design Library. The launcher adds the models from your SOLIDWORKS installation files.
-- **Units of new documents.** Choose millimetres, SI, centimetres or inches in the launcher.
-- **Finder panels for every save,** in every interface language. Menu bar commands have their SOLIDWORKS icons.
-- **SOLIDWORKS starts about a minute sooner.**
+This is an unofficial project, independent of Dassault Systèmes. It contains no SOLIDWORKS files: you need your own SOLIDWORKS 2025 SP5 kit and license.
 
-[v0.7.1](docs/RELEASE-v0.7.1.md): signed updates that keep your settings and can go back. [v0.7.2](docs/RELEASE-v0.7.2.md): Equation Driven Curves work; the engine brings a `glu32` with a NURBS renderer. [v0.7.3](docs/RELEASE-v0.7.3.md): fixes FEX executable-page tracking and a Wine window drawing deadlock that could interrupt assembly loading.
+## What you need
 
-Between v0.6.0 and v0.6.4: [launcher updates and activity](docs/RELEASE-v0.6.1.md), [less memory](docs/RELEASE-v0.6.2.md), [faster zoom](docs/RELEASE-v0.6.3.md), [shaded views twice as fast](docs/RELEASE-v0.6.4.md).
+- A Mac with Apple Silicon and macOS 14 or later. Development and testing happen on an M4 with 16 GB of memory.
+- The complete **SOLIDWORKS 2025 SP5** installation kit and a valid license.
+- About 27 GB of free disk space for SOLIDWORKS.
 
-## Highlights of v0.6.0
+## Install
 
-- **26.4 FPS with RealView** on MyCNC (733 components), up from 1.4 FPS in v0.4.0, which couldn't show RealView at all. The run had shadows and ambient occlusion on, at a 1800×943 view on an Apple M4.
-- **Simulation works.** Studies mesh, solve and plot results.
-- **Finder previews** for parts, assemblies, drawings and templates, including files from SOLIDWORKS 2014 and earlier. Double-click any SOLIDWORKS file to open it.
-- **Feels like a Mac app.** A macOS menu bar, Finder Open and Save panels, and ⌘ shortcuts with any keyboard layout. It doesn't steal focus.
-- **A launcher in nine languages** that also switches SOLIDWORKS' own interface language, with *Maximum* graphics by default.
-- **20 bugs fixed** since v0.4.0. [See the full list](docs/RELEASE-v0.6.0.md#20-bugs-fixed-since-v040).
+1. Download the [DMG](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg), open it and drag the app to Applications.
+2. The app isn't notarized by Apple, so macOS blocks its first start. Follow Apple's [Open Anyway instructions](https://support.apple.com/en-us/102445) once.
+3. Get the kit from [SOLIDWORKS downloads](https://www.solidworks.com/support/downloads). In Installation Manager on Windows, choose **Download and share all files** ([official guide](https://help.solidworks.com/2025/english/SolidWorks/install_guide/t_download_software_.htm?id=36.0.0.2)), then copy the whole folder to the Mac or mount the ISO.
+4. In the launcher, open the menu next to the product name and choose **Install a Program…**. The installer checks the kit, downloads Wine, prepares WebView2 and opens Installation Manager.
+5. Finish the installation and activate it with your license.
 
-## The launcher
+If you already have a compatible Wine prefix with SOLIDWORKS, choose **Use an existing installation…** instead.
 
-<img src="docs/assets/v070-launcher-en.png" alt="SOLIDWORKS 2025 launcher" width="860">
+> [!IMPORTANT]
+> A complete installation from the kit has not been confirmed on a clean Mac yet. Installation Manager opens and loads, but one user's attempt to install the MSI directly failed while registering Document Manager. Follow or add to [issue #5](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/issues/5).
 
-- **Recent.** Documents you opened from Finder, the launcher or SOLIDWORKS, in 3D. Open one with a click, or drop files on the window.
-- **Excel.** Turns design tables on, opens the table of the active model and lists the linked workbooks.
-- **Programs.** Installed versions, the Toolbox models, the beta of other versions, and moving the files of the port.
-- **Graphics.** *Maximum* (the default) turns on SOLIDWORKS' OpenGL 4 engine, RealView in every document, shadows and ambient occlusion. *Balanced* keeps the OpenGL 4 engine and shadows, and leaves RealView as each document saved it. *Compatible* uses SOLIDWORKS' standard engine and its own settings. *Smooth edges in the 3D view* adds 4× anti-aliasing to the first two; large assemblies then turn slower.
-- **Units of new documents.** Millimetres (MMGS), SI (MKS), centimetres (CGS), inches (IPS), or whatever the template says.
-- **SOLIDWORKS language.** Pick any interface language installed in your prefix, or follow macOS.
-- **Launcher language.** English, Русский, Українська, 简体中文, Deutsch, Français, Español, 日本語 and Português (Brasil).
-- **Finder.** Shows whether previews and file opening are set up, and repairs them with one click.
+## What works
 
-## Finder
+### SOLIDWORKS
 
-<img src="docs/assets/v060-finder.png" alt="SOLIDWORKS thumbnails in Finder" width="640">
-
-The bundled Quick Look extensions draw parts and assemblies in 3D from the display data SOLIDWORKS saves in the file, so Finder doesn't need to start SOLIDWORKS. Press Space, then drag to turn the model. Drawings and files without that data show the stored preview image. The extensions cover parts, assemblies and drawings, their templates, library features, forming tools, blocks and sheet formats. They read both the current file format and the compound files from SOLIDWORKS 2014 and earlier.
-
-Double-clicking a file opens it in SOLIDWORKS, or in the copy that's already running.
-
-## RealView and Simulation
+- **Graphics.** RealView, shadows and ambient occlusion through CADMetalGL, an OpenGL driver on top of Metal. An assembly of 733 components turned at 26.4 FPS with all three on, in a 1800×943 view on an M4 (measured with v0.6.0). Edges are smoothed, and the picture gets sharper once the view stands still.
+- **Simulation.** Studies mesh, solve and plot results.
+- **Toolbox** with its standard parts in the Design Library.
+- **Design tables** in Excel for Mac, in both directions. A new value reaches the model about a second after you enter it, without saving the workbook; new rows, new columns and cleared cells do when you save the workbook.
+- **Printing.** ⌘P prints a drawing through the macOS print dialog, at the right scale.
+- **Mac behaviour.** The macOS menu bar, Finder's Open and Save panels, ⌘ shortcuts with any keyboard layout, and a macOS window for every open document. Files can be anywhere on the Mac, including external disks.
 
 | RealView | Simulation |
 | --- | --- |
-| ![RealView steel with floor reflection](docs/assets/v060-realview-steel.jpg) | ![Static study with von Mises stress](docs/assets/v060-simulation.jpg) |
+| ![RealView steel with a floor reflection](docs/assets/v060-realview-steel.jpg) | ![Static study with von Mises stress](docs/assets/v060-simulation.jpg) |
 
-## Get started
+### Launcher
 
-1. Download the DMG from [v0.8.0](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/tag/v0.8.0) on an Apple Silicon Mac with macOS 14 or later. Open the DMG, drag the launcher to Applications, then open it and choose **Install SOLIDWORKS**.
-2. Get the complete licensed **SOLIDWORKS 2025 SP5** kit from [SOLIDWORKS downloads](https://www.solidworks.com/support/downloads). In Installation Manager on Windows, choose **Download and share all files**. Copy the full folder to the Mac or mount the ISO, then select the folder or its top-level setup.exe. [Official download guide](https://help.solidworks.com/2025/english/SolidWorks/install_guide/t_download_software_.htm?id=36.0.0.2)
-3. Choose **Download Wine**, or select an existing MetalSharp Wine app. Python is included.
-4. Choose **Open Installation Manager**. The launcher creates an isolated Wine prefix and prepares WebView2. Complete the vendor installation and activation with your license. The program appears in **Programs** when the launcher finds the installed executable.
+<img src="docs/assets/v090-launcher-en.png" alt="The launcher with an assembly in 3D" width="860">
 
-You can also choose **Use an existing installation** to import a compatible prefix.
+- **Files.** Recent documents with search and filters. Turn parts and assemblies in 3D and page through all sheets of a drawing without starting SOLIDWORKS.
+- **Drawings to PDF.** **Save as PDF…** writes every sheet as vector graphics, also without SOLIDWORKS.
+- **Programs.** Several SOLIDWORKS versions side by side, a five-step installer with a trial mode, and other Windows programs through **Other Program…**.
+- **Settings.** Graphics preset, edge smoothing, units of new documents, and the language of SOLIDWORKS. The port's files can move to another folder or disk: the copy is compared with the original, and the old folder stays until you delete it.
+- **Updates.** Signed updates that keep your settings and can be undone ([how they work](docs/UPDATES.md)).
+- **Problem reports** with names, paths and serial numbers removed. You review them and send them yourself.
+- 14 languages, light and dark.
 
-**ANSYS Student 2027 R1 is experimental.** The installer window opened in testing. A complete installation and a working Workbench session still need verification. The ANSYS launcher controls may fail on this build.
+<img src="docs/assets/v090-drawing-en.png" alt="A drawing sheet in the large preview" width="860">
 
-The launcher updates itself: a new version shows under the version tags, with its notes. Updates are signed, change only the app, copy your settings first and can be undone in *Settings › Updates* ([how updates work](docs/UPDATES.md)). Close SOLIDWORKS before installing an update. **Report an issue** makes a ZIP file with your description, a screenshot and a redacted log for you to review and send yourself. **SOLIDWORKS activity** shows your total time and a daily calendar stored on this Mac. The **SOLIDWORKS language** picker applies the selected installed language on the next CAD launch. Automatic mode follows the first installed match in the macOS language list.
+### Finder
 
-## Excel and data exchange
+<img src="docs/assets/v060-finder.png" alt="SOLIDWORKS thumbnails in Finder" width="640">
 
-| Works | Needs Windows Excel |
-| --- | --- |
-| [Design tables](docs/RELEASE-v0.7.0.md#new) in Excel for Mac, in both directions | Excel-based BOMs, which automate Excel over OLE |
-| Export a bill of materials to CSV, then open it in Excel for Mac or Numbers | *Save as Excel* for a BOM: it reports success but writes nothing |
-| `.xlsx` and `.csv` files opened from SOLIDWORKS go to your Mac apps | |
-| STEP AP214 and STL export | |
+- Thumbnails and Quick Look for parts, assemblies, drawings and templates. Press Space, then drag to turn the model.
+- Right-click a drawing to choose **Save Drawing as PDF**.
+- Double-click a file to open it in SOLIDWORKS, or in the session that is already running.
+
+The previews use the display data SOLIDWORKS saves in the file. A file without that data shows its stored picture.
 
 ## Known limitations
 
-- **Edges aren't smoothed by default.** Full-scene anti-aliasing is a switch in the launcher and uses the 4 samples Apple GPUs have; SOLIDWORKS asks for 8. One picture of an engine assembly on a Retina display took 35 ms with it and 20 ms without. SOLIDWORKS' own *anti-aliased edges* option has no effect.
-- Windows Excel automation isn't available, as described above.
-- The app isn't notarized yet.
-- Construction lines are drawn solid, not dashed.
+- **PDF without SOLIDWORKS** shows a drawing as it was last saved. Shaded views are drawn as lines, and drawings saved by SOLIDWORKS 2014 or earlier can't be converted. Small text in some title blocks can overlap. The launcher warns when part of a drawing is missing. [Details](experiments/native-arm64-fex/sw-drawing/README.md#limits).
+- **Large assemblies in the launcher** need memory: 1,860 components took up to 1.7 GB while shown.
+- **Stray shadow.** A dark wedge with a straight edge can appear on the empty background of a part.
+- ***Smooth edges* in Settings** adds 4× anti-aliasing while the model moves and slows large assemblies down. The view has smooth edges without it.
+- **Windows Excel automation isn't available**, so Excel-based BOMs don't work, and *Save as Excel* for a BOM reports success but writes nothing. Export the BOM to CSV instead.
+- **Centerlines** in drawing views can be drawn solid.
+- **SOLIDWORKS can still crash or hang.** An automated run through the commands found rare cases that are being investigated. Save often, and keep copies of important files.
+- **Experimental:** SOLIDWORKS versions other than 2025, ANSYS (Workbench opens, but no project has been run) and other Windows programs.
 
-## Research
+## If something goes wrong
 
-Work in this repository that isn't part of the app yet:
+- Open **Log** in the launcher: it lists the steps of the last start.
+- Choose **Report a problem** in the launcher, check the ZIP file it makes, and attach it to a [new issue](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/issues). Issues are public, so leave out license details and private models.
+- To return to the version before an update, use **Settings › Updates**.
 
-- [CAD Native Compiler](experiments/cad-native-compiler): an experimental ahead-of-time recompiler from x86-64 to ARM64EC that runs hot functions natively inside FEX, with x86 floating point and memory ordering kept. On test kernels under Wine + FEX it is bit-identical to x86 and 1.11× FEX on geometric mean. SOLIDWORKS is not yet accelerated with it. [Report (Russian)](experiments/cad-native-compiler/docs/REPORT_RU.md).
-- [CADPerf](tools/cadperf): an MCP server for performance runs. It records Instruments and `sample` traces, maps FEX code back to x86 functions of SOLIDWORKS and compares A/B series.
-- [glu32 with NURBS](experiments/native-arm64-fex/ui-lab/CADNativeUI/GLU32_NURBS_RU.md): how the Equation Driven Curve failure was traced and fixed (Russian).
-- [Benchmarks](docs/BENCHMARKS.md) and the [engineering audit](docs/SOLIDWORKS_V3_ENGINEERING_AUDIT_RU.md).
+## How it works
 
-## Build from source
+```
+SOLIDWORKS 2025 (x86-64, Windows)
+  └─ FEX             runs x86-64 code on ARM64
+  └─ Wine (ARM64EC)  Windows API; CADNativeUI patches for menus, windows and Finder panels
+  └─ CADMetalGL      OpenGL 4 on Metal
+macOS app: SwiftUI launcher with a Rust core, Quick Look extensions
+```
 
-- [The launcher, app bundle and how to build them](experiments/native-arm64-fex/launcher/README.md)
-- [The ARM64/FEX engine, CADMetalGL and its patches](experiments/native-arm64-fex/README.md)
-- [The Quick Look extensions](tools/solidworks-quicklook)
-- [The CADNativeUI Wine patches](experiments/native-arm64-fex/ui-lab/CADNativeUI): menu bar, Finder panels, window updates, focus, Simulation and drawing text
-- [Older V3/Rosetta launcher and documentation](docs/DEVELOPMENT.md), with releases up to [v0.3.0](docs/RELEASE-v0.3.0.md)
+The app uses [MetalSharp Wine](https://github.com/MetalSharp/MetalSharp-Wine) v11.0, which the installer downloads, and brings its own rebuilt Wine modules and graphics driver.
+
+| Folder | Contents |
+| --- | --- |
+| [`experiments/native-arm64-fex`](experiments/native-arm64-fex/README.md) | The engine: start script, CADMetalGL and Wine patches |
+| [`…/launcher2`](experiments/native-arm64-fex/launcher2/README.md) | The launcher (SwiftUI and Rust, documentation in Russian) |
+| [`…/launcher`](experiments/native-arm64-fex/launcher/README.md) | Building, signing and packaging the app |
+| [`…/sw-drawing`](experiments/native-arm64-fex/sw-drawing/README.md) | Drawings to PDF |
+| [`…/sw-setup`](experiments/native-arm64-fex/sw-setup) | Installation helper |
+| [`tools/solidworks-quicklook`](tools/solidworks-quicklook) | Finder previews and thumbnails |
+| [`tools/display-sweep`](tools/display-sweep/README_RU.md) | Automatic tester of SOLIDWORKS commands and windows (Russian) |
+| [`recompiler`](recompiler), [`cad-native-compiler`](experiments/cad-native-compiler) | Research into ahead-of-time compilation; not part of the app |
+
+## Development
+
+- [Build the app](experiments/native-arm64-fex/launcher/README.md#build)
+- [Development and architecture](docs/DEVELOPMENT.md), [contributing](CONTRIBUTING.md)
+- [Benchmarks](docs/BENCHMARKS.md)
+- [Publish a release](docs/UPDATES.md#publishing-a-release)
+
+Run the portable checks with `python3 tools/dev.py check`.
 
 ## License
 
-This project is independent of Dassault Systèmes. SOLIDWORKS is a trademark of Dassault Systèmes. Get SOLIDWORKS, its license and the Wine runtime from their providers.
+The launcher and tools are [MIT licensed](LICENSE). The Wine patches keep the [Wine license (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), and the CADMetalGL patches keep the [WineMetalGL license (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt). Edge smoothing follows [SMAA (MIT)](experiments/native-arm64-fex/licenses/SMAA-MIT.txt).
 
-The launcher and tooling are [MIT licensed](LICENSE). The Wine patches keep the [Wine license (LGPL 2.1)](licenses/Wine-LGPL-2.1.txt), and the CADMetalGL patches keep the [WineMetalGL license (LGPL 3.0)](licenses/WineMetalGL-LGPL-3.0.txt). [Contributing](CONTRIBUTING.md).
+SOLIDWORKS is a trademark of Dassault Systèmes. Get SOLIDWORKS and its license from Dassault Systèmes or a reseller.

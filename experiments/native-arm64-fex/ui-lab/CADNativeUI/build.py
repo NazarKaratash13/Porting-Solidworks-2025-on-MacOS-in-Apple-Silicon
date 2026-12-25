@@ -86,10 +86,19 @@ def compile_driver(source, tools, stock, output, provenance=False):
         menu_patch = patch.with_name("winemac-native-menu.patch")
         sp.run(["git", "apply", "--check", menu_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", menu_patch], cwd=source, check=True)
+        # Close every popup the macOS menu bar has asked the application to prepare.
+        close_patch = patch.with_name("winemac-native-menu-close.patch")
+        sp.run(["git", "apply", "--check", close_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", close_patch], cwd=source, check=True)
         # The documents as windows of macOS: the Dock menu, Show All Windows, Command-`.
         documents_patch = patch.with_name("winemac-documents.patch")
         sp.run(["git", "apply", "--check", documents_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", documents_patch], cwd=source, check=True)
+        # Do not deliver a stale Cocoa menu action behind a modal guest owner.
+        # On by default; CADNATIVEUI_MENU_GUARD=0 (config "menu_guard": false) turns it off.
+        target_patch = patch.with_name("winemac-native-menu-target.patch")
+        sp.run(["git", "apply", "--check", target_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", target_patch], cwd=source, check=True)
         # A surface flush no longer waits for ever for a window's data while win32u holds the user lock;
         # runtime opt-in (CADNATIVEUI_FLUSH_TRYLOCK=1, since 0.7.3).
         lock_patch = patch.with_name("winemac-flush-lock-order.patch")
@@ -230,6 +239,7 @@ def main():
             "wine_revision": REV, "stock_winemac_sha256": STOCK_DRIVER, "winemac_sha256": built,
             "layout": "symlink tree of signed MetalSharp-Wine.app, loaders copied, winemac.so rebuilt",
             "entry": f"{name}/Contents/MacOS/wine",
+            "command_click": not args.provenance,  # winemac-command-click.patch leaves no name in the module
         }, indent=2) + "\n")
     print(target)
 

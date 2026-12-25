@@ -10,8 +10,10 @@
 
 pub mod activity;
 pub mod api;
+pub mod autorecover;
 pub mod catalog;
 pub mod dates;
+pub mod drawings;
 pub mod error;
 pub mod ffi;
 pub mod fsx;
@@ -31,6 +33,9 @@ pub mod embedded {
 }
 
 pub use error::{CoreError, CoreResult};
+
+/// Keeps the C interface of the drawings (`sw_drawing.h`) in the static library the app links.
+pub use sw_drawing::ffi::{sw_drawing_add_fonts, sw_drawing_free, sw_drawing_pdf};
 
 /// Version of this library; the app shows it next to its own.
 pub const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");

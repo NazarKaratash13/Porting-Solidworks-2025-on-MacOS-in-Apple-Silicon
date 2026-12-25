@@ -8,7 +8,7 @@ import SwiftUI
 /// Reads models and draws their pictures, one at a time: a large assembly takes a few hundred megabytes.
 actor ModelReader {
     static let shared = ModelReader()
-    private static let limit: UInt = 6_000_000  // triangles, as in the Quick Look preview
+    private static let limit: UInt = 8_000_000  // triangles, as in the Quick Look preview
     private let files = FileManager.default
     private let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("\(Bundle.main.bundleIdentifier ?? "org.swv3.arm64-fex")/models", isDirectory: true)

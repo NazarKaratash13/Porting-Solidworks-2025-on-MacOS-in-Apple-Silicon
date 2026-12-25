@@ -40,6 +40,39 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
 
+  drawings:
+    # sw-drawing: drawings as PDF without SOLIDWORKS, on drawings the tests build themselves.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: experiments/native-arm64-fex/sw-drawing
+    steps:
+      - uses: actions/checkout@v4
+      - name: Format, lint and test
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+  launcher:
+    # The launcher's core, translations and SwiftUI app (the preview build: no SOLIDWORKS engine).
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: experiments/native-arm64-fex/launcher2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core
+        run: |
+          cargo test --locked --manifest-path core/Cargo.toml
+          cargo build --locked --release --manifest-path core/Cargo.toml
+          core/target/release/port-cli l10n-check --swift app/Sources
+      - name: App
+        run: |
+          swift build --package-path app --arch arm64
+          swift test --package-path app --arch arm64
+          PORT_TEST_FINDER_ENTRY=1 swift test --package-path app --arch arm64 --filter FinderEntryTests
+
   native-partitions:
     runs-on: macos-15
     steps:

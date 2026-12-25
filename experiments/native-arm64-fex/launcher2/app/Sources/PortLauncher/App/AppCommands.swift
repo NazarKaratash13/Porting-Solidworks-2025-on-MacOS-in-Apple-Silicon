@@ -18,6 +18,8 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button(t("files.choose")) { model.chooseFile() }.shortcut(.chooseFile)
             Button(t("action.launch_without_file")) { model.modal = .launchWithoutFile }.shortcut(.launchWithoutFile)
+            let drawing = model.files.selection.flatMap { $0.kind == "drawing" && $0.exists ? $0 : nil }
+            Button(t("drawing.save_pdf")) { if let drawing { model.savePDF(of: drawing) } }.disabled(drawing == nil)
             Divider()
             Button(t("programs.menu.install")) { model.openInstaller() }
             Button(t("programs.menu.install_ansys")) { model.openInstaller(product: "ansys-student") }
