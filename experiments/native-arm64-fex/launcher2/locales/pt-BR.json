@@ -543,5 +543,22 @@
  "installer.done.prepare_hint": "Você pode fazer isso depois nos ajustes do iniciador.",
  "installer.failed.title": "A instalação não terminou",
  "installer.failed.generic": "O assistente do {product} parou com um erro. Os registros têm os detalhes.",
- "installer.failed.unsupported": "Este motor não consegue instalar programas."
+ "installer.failed.unsupported": "Este motor não consegue instalar programas.",
+
+ "menu.recover": "Recuperar documentos…",
+ "recovery.title": "Recuperação de documentos",
+ "recovery.offer": "O SOLIDWORKS terminou sem fechar estes documentos. A restauração cria um novo arquivo; o original não muda.",
+ "recovery.list": "Cópias que o launcher fez enquanto o SOLIDWORKS estava aberto. A restauração cria um novo arquivo; o original não muda.",
+ "recovery.none": "Ainda não há cópias. Elas aparecem durante o trabalho se a recuperação automática estiver ativada nas opções do SOLIDWORKS.",
+ "recovery.restore": "Restaurar",
+ "recovery.restore_all": "Restaurar tudo",
+ "recovery.restored": "Restaurado",
+ "recovery.dismiss": "Não oferecer mais",
+ "recovery.file_name": "{name} (recuperado {date})",
+ "recovery.choose_folder": "Escolha uma pasta para os documentos restaurados.",
+ "recovery.no_original": "Original não encontrado",
+ "recovery.older": "O arquivo salvo é mais recente que esta cópia",
+ "recovery.unnamed": "Documento desconhecido",
+ "recovery.copy_failed": "O launcher não conseguiu copiar os arquivos de recuperação automática do SOLIDWORKS. Verifique o espaço livre em disco.",
+ "error.forbidden_folder": "O SOLIDWORKS guarda as próprias cópias nesta pasta. Escolha outra."
 }

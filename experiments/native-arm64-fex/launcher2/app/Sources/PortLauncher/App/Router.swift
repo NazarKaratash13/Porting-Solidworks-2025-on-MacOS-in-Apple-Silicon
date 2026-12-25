@@ -34,6 +34,8 @@ enum Modal: Identifiable, Sendable {
     case welcome(MigrationPlan)
     case unavailable(feature: String)
     case removeRecent(RecentEntry)
+    /// `offer`: the documents SOLIDWORKS left unsaved; else every copy.
+    case recovery(offer: Bool)
     case moveFiles
     case restoreFolder(KeptFolder)
     case discardFolder(KeptFolder)
@@ -51,6 +53,7 @@ enum Modal: Identifiable, Sendable {
         case .welcome: "welcome"
         case .unavailable(let f): "unavailable-\(f)"
         case .removeRecent(let e): "remove-\(e.path)"
+        case .recovery: "recovery"
         case .moveFiles: "move-files"
         case .restoreFolder(let k): "restore-\(k.old)"
         case .discardFolder(let k): "discard-\(k.old)"

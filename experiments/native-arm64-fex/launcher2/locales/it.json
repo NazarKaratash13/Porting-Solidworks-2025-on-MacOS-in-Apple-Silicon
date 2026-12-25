@@ -543,5 +543,22 @@
  "installer.done.prepare_hint": "Puoi farlo più tardi nelle impostazioni del launcher.",
  "installer.failed.title": "L’installazione non è stata completata",
  "installer.failed.generic": "La procedura guidata di {product} si è fermata con un errore. I dettagli sono nei registri.",
- "installer.failed.unsupported": "Questo motore non può installare programmi."
+ "installer.failed.unsupported": "Questo motore non può installare programmi.",
+
+ "menu.recover": "Recupera documenti…",
+ "recovery.title": "Recupero dei documenti",
+ "recovery.offer": "SOLIDWORKS si è interrotto senza chiudere questi documenti. Il ripristino crea un nuovo file; l’originale non cambia.",
+ "recovery.list": "Copie create dal launcher mentre SOLIDWORKS era aperto. Il ripristino crea un nuovo file; l’originale non cambia.",
+ "recovery.none": "Ancora nessuna copia. Compaiono durante il lavoro se il salvataggio di recupero automatico è attivo nelle opzioni di SOLIDWORKS.",
+ "recovery.restore": "Ripristina",
+ "recovery.restore_all": "Ripristina tutto",
+ "recovery.restored": "Ripristinato",
+ "recovery.dismiss": "Non proporre più",
+ "recovery.file_name": "{name} (recuperato {date})",
+ "recovery.choose_folder": "Scegli una cartella per i documenti ripristinati.",
+ "recovery.no_original": "Originale non trovato",
+ "recovery.older": "Il file salvato è più recente di questa copia",
+ "recovery.unnamed": "Documento sconosciuto",
+ "recovery.copy_failed": "Il launcher non è riuscito a copiare i file di recupero automatico di SOLIDWORKS. Controlla lo spazio libero su disco.",
+ "error.forbidden_folder": "SOLIDWORKS conserva le proprie copie in questa cartella. Scegline un’altra."
 }

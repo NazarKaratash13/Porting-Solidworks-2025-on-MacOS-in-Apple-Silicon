@@ -39,6 +39,7 @@ struct SnapshotRunner {
         Shot(name: "update") { $0.modal = nil; $0.updates.simulateAvailable() },
         Shot(name: "launch-without-file") { $0.modal = .launchWithoutFile },
         Shot(name: "report") { $0.modal = .report },
+        Shot(name: "recovery") { $0.recovery.showExample() },
         Shot(name: "welcome") { m in
             m.modal = (try? CoreAPI.migrationPlan(defaults: SystemServices.legacyDefaults())).map { .welcome($0) }
         },

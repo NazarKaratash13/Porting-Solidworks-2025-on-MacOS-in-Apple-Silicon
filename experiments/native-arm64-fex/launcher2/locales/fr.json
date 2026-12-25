@@ -543,5 +543,22 @@
  "installer.done.prepare_hint": "Vous pourrez le faire plus tard dans les réglages du lanceur.",
  "installer.failed.title": "L’installation n’a pas abouti",
  "installer.failed.generic": "L’assistant de {product} s’est arrêté sur une erreur. Les journaux contiennent les détails.",
- "installer.failed.unsupported": "Ce moteur ne sait pas installer de programmes."
+ "installer.failed.unsupported": "Ce moteur ne sait pas installer de programmes.",
+
+ "menu.recover": "Récupérer des documents…",
+ "recovery.title": "Récupération de documents",
+ "recovery.offer": "SOLIDWORKS s’est arrêté sans fermer ces documents. La restauration crée un nouveau fichier ; l’original ne change pas.",
+ "recovery.list": "Copies faites par le lanceur pendant que SOLIDWORKS était ouvert. La restauration crée un nouveau fichier ; l’original ne change pas.",
+ "recovery.none": "Aucune copie pour l’instant. Elles apparaissent pendant le travail si la récupération automatique est activée dans les options de SOLIDWORKS.",
+ "recovery.restore": "Restaurer",
+ "recovery.restore_all": "Tout restaurer",
+ "recovery.restored": "Restauré",
+ "recovery.dismiss": "Ne plus proposer",
+ "recovery.file_name": "{name} (récupéré {date})",
+ "recovery.choose_folder": "Choisissez un dossier pour les documents restaurés.",
+ "recovery.no_original": "Original introuvable",
+ "recovery.older": "Le fichier enregistré est plus récent que cette copie",
+ "recovery.unnamed": "Document inconnu",
+ "recovery.copy_failed": "Le lanceur n’a pas pu copier les fichiers de récupération automatique de SOLIDWORKS. Vérifiez l’espace disque disponible.",
+ "error.forbidden_folder": "SOLIDWORKS conserve ses propres copies dans ce dossier. Choisissez-en un autre."
 }

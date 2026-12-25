@@ -543,5 +543,22 @@
  "installer.done.prepare_hint": "Підготовку можна виконати пізніше в налаштуваннях лаунчера.",
  "installer.failed.title": "Установлення не завершено",
  "installer.failed.generic": "Майстер {product} зупинився з помилкою. Подробиці — у журналах.",
- "installer.failed.unsupported": "Цей рушій не вміє встановлювати програми."
+ "installer.failed.unsupported": "Цей рушій не вміє встановлювати програми.",
+
+ "menu.recover": "Відновити документи…",
+ "recovery.title": "Відновлення документів",
+ "recovery.offer": "SOLIDWORKS завершився, не закривши ці документи. Під час відновлення створюється новий файл, оригінал не змінюється.",
+ "recovery.list": "Копії, які лаунчер зробив під час роботи SOLIDWORKS. Під час відновлення створюється новий файл, оригінал не змінюється.",
+ "recovery.none": "Копій поки немає. Вони з’являються під час роботи, якщо в параметрах SOLIDWORKS увімкнено автовідновлення.",
+ "recovery.restore": "Відновити",
+ "recovery.restore_all": "Відновити всі",
+ "recovery.restored": "Відновлено",
+ "recovery.dismiss": "Більше не пропонувати",
+ "recovery.file_name": "{name} (відновлено {date})",
+ "recovery.choose_folder": "Виберіть папку для відновлених документів.",
+ "recovery.no_original": "Оригінал не знайдено",
+ "recovery.older": "Збережений файл новіший за цю копію",
+ "recovery.unnamed": "Невідомий документ",
+ "recovery.copy_failed": "Лаунчер не зміг скопіювати файли автовідновлення SOLIDWORKS. Перевірте вільне місце на диску.",
+ "error.forbidden_folder": "У цій папці SOLIDWORKS зберігає свої копії. Виберіть іншу."
 }

@@ -543,5 +543,22 @@
  "installer.done.prepare_hint": "你也可以稍后在启动器设置中进行准备。",
  "installer.failed.title": "安装未完成",
  "installer.failed.generic": "{product} 向导因错误而停止。详细信息请查看日志。",
- "installer.failed.unsupported": "此引擎无法安装程序。"
+ "installer.failed.unsupported": "此引擎无法安装程序。",
+
+ "menu.recover": "恢复文档…",
+ "recovery.title": "文档恢复",
+ "recovery.offer": "SOLIDWORKS 退出时没有关闭这些文档。恢复会创建新文件，原文件不变。",
+ "recovery.list": "启动器在 SOLIDWORKS 运行期间保存的副本。恢复会创建新文件，原文件不变。",
+ "recovery.none": "还没有副本。如果在 SOLIDWORKS 选项中启用了自动恢复，工作时会自动生成。",
+ "recovery.restore": "恢复",
+ "recovery.restore_all": "全部恢复",
+ "recovery.restored": "已恢复",
+ "recovery.dismiss": "不再提示",
+ "recovery.file_name": "{name} (恢复 {date})",
+ "recovery.choose_folder": "选择用于存放已恢复文档的文件夹。",
+ "recovery.no_original": "找不到原文件",
+ "recovery.older": "已保存的文件比此副本新",
+ "recovery.unnamed": "未知文档",
+ "recovery.copy_failed": "启动器无法复制 SOLIDWORKS 的自动恢复文件。请检查磁盘可用空间。",
+ "error.forbidden_folder": "SOLIDWORKS 在此文件夹中保存自己的副本。请选择其他文件夹。"
 }

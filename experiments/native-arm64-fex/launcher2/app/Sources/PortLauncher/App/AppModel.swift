@@ -22,6 +22,7 @@ final class AppModel {
     let files: FilesModel
     let launches: LaunchController
     let updates: UpdateController
+    let recovery = RecoveryController()
     let installer = InstallerModel()
     let mover = MoveController()
 
@@ -79,6 +80,7 @@ final class AppModel {
         launches.model = self
         updates.model = self
         installer.model = self
+        recovery.model = self
         mover.model = self
     }
 
@@ -106,6 +108,8 @@ final class AppModel {
             reloadPrograms()  // an interrupted move may have been finished
         }
         #endif
+        // Before a document can start SOLIDWORKS: its start may delete the files a crash left behind.
+        await recovery.start()
         // An Apple event can precede the first SwiftUI task. Do not interpret it before we know
         // the catalog/default program and have restored any live supervisor. The potentially
         // expensive registry/recent-file scan is *not* on the critical path to dispatch.

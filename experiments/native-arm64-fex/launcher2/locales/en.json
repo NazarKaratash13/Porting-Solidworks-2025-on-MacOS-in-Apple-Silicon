@@ -543,5 +543,22 @@
  "installer.done.prepare_hint": "You can do this later in the launcher settings.",
  "installer.failed.title": "The installation did not finish",
  "installer.failed.generic": "The {product} wizard stopped with an error. The logs have the details.",
- "installer.failed.unsupported": "This engine cannot install programs."
+ "installer.failed.unsupported": "This engine cannot install programs.",
+
+ "menu.recover": "Recover documents…",
+ "recovery.title": "Document recovery",
+ "recovery.offer": "SOLIDWORKS left these documents without closing them. Restoring creates a new file; the original does not change.",
+ "recovery.list": "Copies the launcher made while SOLIDWORKS was running. Restoring creates a new file; the original does not change.",
+ "recovery.none": "No copies yet. They appear while you work if auto-recover is on in the SOLIDWORKS options.",
+ "recovery.restore": "Restore",
+ "recovery.restore_all": "Restore all",
+ "recovery.restored": "Restored",
+ "recovery.dismiss": "Don’t offer again",
+ "recovery.file_name": "{name} (recovered {date})",
+ "recovery.choose_folder": "Choose a folder for the restored documents.",
+ "recovery.no_original": "Original not found",
+ "recovery.older": "The saved file is newer than this copy",
+ "recovery.unnamed": "Unknown document",
+ "recovery.copy_failed": "The launcher could not copy the SOLIDWORKS auto-recover files. Check the free disk space.",
+ "error.forbidden_folder": "SOLIDWORKS keeps its own copies in this folder. Choose another one."
 }

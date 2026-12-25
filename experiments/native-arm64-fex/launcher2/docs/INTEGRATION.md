@@ -19,6 +19,7 @@ protocol PortEngine: Sendable {
     func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent>
     func stop(_ request: UUID) async
     func bringToFront(_ program: Program) async
+    func solidworksActivity() async -> AsyncStream<Bool>  // работает ли SOLIDWORKS: пока да, лаунчер копирует его автосохранения
     func prepare(_ program: Program) -> AsyncStream<PrepareEvent>
     func install(_ plan: InstallPlan) -> AsyncStream<InstallEvent>
     func showInstallerWizard() async

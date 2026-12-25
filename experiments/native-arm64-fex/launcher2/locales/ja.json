@@ -543,5 +543,22 @@
  "installer.done.prepare_hint": "準備は後でランチャーの設定からも行えます。",
  "installer.failed.title": "インストールが完了しませんでした",
  "installer.failed.generic": "{product} のウィザードがエラーで停止しました。詳細はログにあります。",
- "installer.failed.unsupported": "このエンジンはプログラムをインストールできません。"
+ "installer.failed.unsupported": "このエンジンはプログラムをインストールできません。",
+
+ "menu.recover": "ドキュメントを復元…",
+ "recovery.title": "ドキュメントの復元",
+ "recovery.offer": "SOLIDWORKS はこれらのドキュメントを閉じずに終了しました。復元すると新しいファイルが作成され、元のファイルは変わりません。",
+ "recovery.list": "SOLIDWORKS の実行中にランチャーが作成したコピーです。復元すると新しいファイルが作成され、元のファイルは変わりません。",
+ "recovery.none": "コピーはまだありません。SOLIDWORKS のオプションで自動回復が有効な場合、作業中に作成されます。",
+ "recovery.restore": "復元",
+ "recovery.restore_all": "すべて復元",
+ "recovery.restored": "復元済み",
+ "recovery.dismiss": "今後は表示しない",
+ "recovery.file_name": "{name} (復元 {date})",
+ "recovery.choose_folder": "復元したドキュメントを保存するフォルダを選択してください。",
+ "recovery.no_original": "元のファイルが見つかりません",
+ "recovery.older": "保存済みのファイルのほうが新しいです",
+ "recovery.unnamed": "不明なドキュメント",
+ "recovery.copy_failed": "SOLIDWORKS の自動回復ファイルをコピーできませんでした。ディスクの空き容量を確認してください。",
+ "error.forbidden_folder": "このフォルダには SOLIDWORKS 自身のコピーが保存されています。別のフォルダを選択してください。"
 }
