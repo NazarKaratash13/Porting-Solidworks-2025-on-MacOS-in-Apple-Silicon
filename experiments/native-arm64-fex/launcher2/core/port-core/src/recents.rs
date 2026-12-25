@@ -91,6 +91,16 @@ pub fn hide(roots: &Roots, path: &str) -> CoreResult<()> {
     save(roots, &s)
 }
 
+/// Leads the documents of a moved folder to its new place.
+pub fn moved(roots: &Roots, from: &str, to: &str) -> CoreResult<()> {
+    let old = read_store(&roots.recents_file());
+    let follow = |paths: &BTreeMap<String, f64>| -> BTreeMap<String, f64> {
+        paths.iter().map(|(path, at)| (crate::fsx::relocated(path, from, to).unwrap_or_else(|| path.clone()), *at)).collect()
+    };
+    let new = Store { opened: follow(&old.opened), hidden: follow(&old.hidden) };
+    if new.opened == old.opened && new.hidden == old.hidden { Ok(()) } else { save(roots, &new) }
+}
+
 /// The documents to show, newest first.
 pub fn list(roots: &Roots, programs: &[Program], drives: &BTreeMap<String, PathBuf>, limit: usize) -> Vec<Entry> {
     let s = store(roots);
@@ -223,6 +233,19 @@ pub fn mac_path(win: &str, prefix: &Path, drives: &BTreeMap<String, PathBuf>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn documents_follow_a_moved_folder() {
+        let dir = std::env::temp_dir().join(format!("port-core-recents-moved-{}", std::process::id()));
+        let roots = Roots { data: dir.clone(), legacy: None, logs: dir.join("logs"), preview: false, home: None };
+        record(&roots, &["/old/docs/a.SLDPRT".into(), "/old/docs-b/c.SLDPRT".into()]).unwrap();
+        hide(&roots, "/old/docs/b.SLDPRT").unwrap();
+        moved(&roots, "/old/docs", "/new").unwrap();
+        let s = store(&roots);
+        assert_eq!(s.opened.keys().collect::<Vec<_>>(), ["/new/a.SLDPRT", "/old/docs-b/c.SLDPRT"]);
+        assert_eq!(s.hidden.keys().collect::<Vec<_>>(), ["/new/b.SLDPRT"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn registry_list() {
