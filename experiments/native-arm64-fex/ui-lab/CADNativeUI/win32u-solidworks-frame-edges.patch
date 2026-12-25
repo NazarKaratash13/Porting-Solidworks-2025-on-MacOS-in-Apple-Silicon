@@ -9,7 +9,7 @@
  #include "ntgdi_private.h"
  #include "ntuser_private.h"
  #include "wine/server.h"
-@@ -668,6 +670,26 @@ static BOOL on_bottom_border( int hit )
+@@ -668,6 +670,40 @@ static BOOL on_bottom_border( int hit )
      return hit == HTBOTTOM || hit == HTBOTTOMLEFT || hit == HTBOTTOMRIGHT;
  }
  
@@ -17,9 +17,13 @@
 + * SOLIDWORKS releases the mouse capture while it lays out its main window for the first
 + * new size (WM_SIZE).  The sizing loop below runs on until the button goes up, but
 + * without the capture it only hears of the pointer over its own windows: a frame dragged
-+ * outwards stopped after one step.  Take the capture back while the button is down.
-+ * A window that has taken it for itself keeps it: its messages reach this loop too. */
-+static void keep_size_capture( HWND hwnd )
++ * outwards stopped after one step, or fell short of the pointer when the button went up
++ * during a slow layout.  So a window that is sized with the button down keeps the capture:
++ * NtUserReleaseCapture() gives it back to that window instead of to none.
++ * A window that has taken it for itself keeps it: its messages reach the loop too. */
++static HWND sized_window;
++
++static BOOL frame_edges_enabled(void)
 +{
 +    static int enabled = -1;
 +
@@ -28,21 +32,55 @@
 +        const char *value = getenv( "CADNATIVEUI_FRAME_EDGES" );
 +        enabled = value && !strcmp( value, "1" );
 +    }
-+    if (!enabled || get_capture() || !(NtUserGetKeyState( VK_LBUTTON ) & 0x8000)) return;
-+    TRACE( "%p lost the capture while it is sized, taking it back\n", hwnd );
-+    set_capture_window( hwnd, GUI_INMOVESIZE, NULL );
++    return enabled;
++}
++
++/* Returns TRUE if the window that is being sized by this thread has the capture now. */
++BOOL keep_size_capture(void)
++{
++    HWND hwnd = sized_window;
++
++    if (!hwnd || !is_current_thread_window( hwnd ) || !is_window_enabled( hwnd )) return FALSE;
++    if (!(NtUserGetKeyState( VK_LBUTTON ) & 0x8000)) return FALSE;
++    if (get_capture() == hwnd) return TRUE;
++    TRACE( "%p is being sized, it takes the capture back\n", hwnd );
++    return set_capture_window( hwnd, GUI_INMOVESIZE, NULL );
 +}
 +
  /***********************************************************************
   *           sys_command_size_move
   *
-@@ -784,6 +806,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+@@ -780,10 +816,13 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+     send_message( hwnd, WM_ENTERSIZEMOVE, 0, 0 );
+     set_capture_window( hwnd, GUI_INMOVESIZE, NULL );
+ 
++    if (syscommand == SC_SIZE && frame_edges_enabled()) sized_window = hwnd;
++
+     for (;;)
      {
          int dx = 0, dy = 0;
  
-+        if (syscommand == SC_SIZE) keep_size_capture( hwnd );
++        if (sized_window && !get_capture()) keep_size_capture();
          if (!NtUserGetMessage( &msg, 0, 0, 0 )) break;
          if (NtUserCallMsgFilter( &msg, MSGF_SIZE )) continue;
+ 
+@@ -893,6 +932,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+     if (moved && !drag_full_windows)
+         draw_moving_frame( parent, hdc, &sizing_rect, thickframe );
+ 
++    sized_window = 0;
+     set_capture_window( 0, GUI_INMOVESIZE, NULL );
+     NtUserReleaseDC( parent, hdc );
+     if (parent) map_window_points( 0, parent, (POINT *)&sizing_rect, 2, get_thread_dpi() );
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2097,6 +2097,7 @@ BOOL WINAPI NtUserReleaseCapture(void)
+ {
+     HWND previous = NULL;
+ 
++    if (keep_size_capture()) return TRUE;  /* CADNativeUI, see defwnd.c */
+     return set_capture_window( 0, 0, &previous );
+ }
  
 --- a/dlls/win32u/message.c
 +++ b/dlls/win32u/message.c
@@ -181,3 +219,13 @@
      }
  
      if (!msg->hwnd || !is_current_thread_window( msg->hwnd ))
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -67,6 +67,7 @@ extern void window_surface_set_layered( struct window_surface *surface, COLORREF
+ 
+ /* defwnd.c */
+ extern BOOL adjust_window_rect( RECT *rect, DWORD style, BOOL menu, DWORD ex_style, UINT dpi );
++extern BOOL keep_size_capture(void);
+ extern LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+                                     BOOL ansi );
+ extern LRESULT desktop_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL ansi );
