@@ -1,5 +1,5 @@
-//! One JSON object per line on stdout, in the shape the launcher already reads from programs.py
-//! (`ToolMessage` in Sources/Programs.swift): progress has `stage`, the last line has `finished`
+//! One JSON object per line on stdout, in the shape the launcher reads (`SetupMessage` in
+//! Sources/SetupTool.swift, `ToolMessage` in Sources/Programs.swift): progress has `stage`, the last line has `finished`
 //! or `error` and `detail`.
 use serde_json::{Map, Value};
 use std::io::Write;
@@ -9,6 +9,14 @@ pub fn tell(message: Value) {
     // A closed pipe means the launcher went away; there is nobody left to tell.
     let _ = writeln!(out, "{message}");
     let _ = out.flush();
+}
+
+/// A progress line of a step that changes the Mac. Without a launcher to read it the step ends, and what it
+/// has begun is undone.
+pub fn progress(message: Value) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{message}")?;
+    out.flush()
 }
 
 /// A problem the launcher shows to the user: `code` selects its translated sentence.

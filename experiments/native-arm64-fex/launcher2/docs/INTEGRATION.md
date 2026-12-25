@@ -6,7 +6,7 @@
 |---|---|---|
 | `SimulatedEngine` | `simulated` | preview-сборка и `--simulate`: имитирует шаги, ошибки, установку |
 | `LegacyAppEngine` | `legacy-app` | открывает документ в установленном 0.7.x (NSWorkspace); чтобы проверить новый интерфейс с настоящим SW |
-| `PythonEngine` | `python` | **нужно написать**: launch.py и programs.py из бандла, как в 0.7.x |
+| `PythonEngine` | `python` | **нужно написать**: launch.py и sw-setup из бандла, как в 0.7.x |
 
 Выбор движка — `AppModel.init`. Для релиза: `PythonEngine`, если в бандле есть `Contents/Resources/engine`. Иначе показывается понятная ошибка, а не имитация.
 
@@ -48,7 +48,7 @@ protocol PortEngine: Sendable {
 | `--open-in-running` | открывает документы в уже запущенной сессии через COM-мост | `launch()`, если сессия жива (`CADSession`) |
 | `watchForWindow()` | ждёт окно SW | шаг `wait_window` → `.ready` |
 | `terminationHandler` | код выхода → ошибка | `.failed("crashed")` или `.exited` |
-| `programs.py scan / install / toolbox / move / recover` | JSON-строки прогресса (`ToolMessage`) | `install()` → `InstallEvent`; `move` → «Переместить весь порт…» |
+| `sw-setup programs scan / install / toolbox / move / recover` | JSON-строки прогресса (`ToolMessage`) | `install()` → `InstallEvent`; `move` → «Переместить весь порт…» |
 | `CADSession` (`.swv3-fex-session.json`) | одна сессия на префикс | `stop`, `bringToFront` |
 
 Логи пишутся в `~/Library/Logs/SOLIDWORKS-ARM64/` (production), как раньше. Отчёт об ошибке забирает из этой папки до 12 последних файлов и вычищает из них личные данные.

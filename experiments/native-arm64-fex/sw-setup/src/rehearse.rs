@@ -1,4 +1,4 @@
-//! A rehearsal of the steps that change the Mac: the same progress messages as programs.py and the
+//! A rehearsal of the steps that change the Mac: the same progress messages as `sw-setup programs` and the
 //! launcher's own steps, at a readable pace, and nothing written anywhere. The launcher's trial mode
 //! uses it so its screens, progress, cancel and error states can be looked at without a second
 //! SOLIDWORKS installation; CI uses it to drive the whole wizard path.
@@ -6,7 +6,7 @@ use crate::out::{tell, Outcome, Problem};
 use serde_json::json;
 use std::time::Duration;
 
-/// The stages each step reports, in order. Install and toolbox match programs.py; finish is the
+/// The stages each step reports, in order. Install and toolbox match `sw-setup programs`; finish is the
 /// launcher's own closing work.
 pub fn stages(step: &str) -> Option<&'static [&'static str]> {
     match step {
@@ -43,7 +43,7 @@ pub fn run(step: &str, o: Options) -> Outcome {
                 format!("Rehearsal: the {stage} stage failed on purpose."),
             ));
         }
-        // Stages that copy report bytes in programs.py; show the progress bar the same way.
+        // Stages that copy report bytes in `sw-setup programs`; show the progress bar the same way.
         let counted = matches!(*stage, "toolbox" | "download");
         if counted {
             for part in 0..=PARTS {

@@ -1,7 +1,7 @@
 import Foundation
 import PortKit
 
-// The engine is everything that runs Windows programs: Wine + FEX, the prefixes, launch.py and programs.py of
+// The engine is everything that runs Windows programs: Wine + FEX, the prefixes, launch.py and sw-setup of
 // 0.7.x, the graphics overlay. The launcher talks to it only through `PortEngine`, so the UI is the same for
 // the simulated engine of the preview, the 0.7.x Python engine and the next port layer. See docs/INTEGRATION.md.
 

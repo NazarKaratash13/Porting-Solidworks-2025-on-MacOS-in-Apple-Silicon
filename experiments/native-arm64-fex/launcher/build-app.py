@@ -15,7 +15,7 @@
 --test-build makes "SOLIDWORKS 2025 Test.app": its own bundle identifier, settings and logs, no update feed and
 no claim on SOLIDWORKS documents in Finder, so it can be tried beside the installed launcher and removed again.
 
-Contents/Helpers/sw-setup is the install wizard's helper (sw-setup/, Rust), built here with cargo.
+Contents/Helpers/sw-setup (sw-setup/, Rust), built here with cargo, installs, finds, moves and runs programs.
 
 Without --identity the app is signed ad hoc (development and CI builds). Releases are signed with the
 self-signed identity of release-keys.sh, so macOS keeps the permissions it gave the app across updates.
@@ -51,10 +51,9 @@ DOCUMENTS = {
 EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com.solidworks.parasolid": ["x_t", "x_b"],
             "public.standard-tesselated-geometry-format": ["stl"], "com.autodesk.dxf": ["dxf"],
             "com.autodesk.dwg": ["dwg"]}
-ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
+ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "windows_image.py", "menu_icons.py",
           "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
-          "ansys_student.py", "native_images.py", "setup_media.py", "setup_webview.py", "runtime.lock.json",
-          "drawing_pdf.py", "mac_apps.py", "cad-open.sh", "disk_budget.py", "install_sources.py", "warmup.py",
+          "runtime.lock.json", "drawing_pdf.py", "mac_apps.py", "cad-open.sh", "disk_budget.py", "install_sources.py", "warmup.py",
           "install_sources.json")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
 RELEASE = json.loads((HERE / "release.json").read_text())
@@ -181,7 +180,7 @@ def build_launcher(output, staging, quicklook, objects, jobs):
 
 
 def build_sw_setup(output, signing, target):
-    """The install wizard's helper: a release build of sw-setup/ for arm64 macOS."""
+    """The helper of the install wizard, the program manager and ANSYS: a release build of sw-setup/ for arm64 macOS."""
     crate = FEX / "sw-setup"
     sp.run(["cargo", "build", "--locked", "--release", "--target", "aarch64-apple-darwin",
             "--manifest-path", crate / "Cargo.toml", "--target-dir", target], check=True)

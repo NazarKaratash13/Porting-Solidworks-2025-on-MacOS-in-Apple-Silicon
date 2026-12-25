@@ -27,13 +27,22 @@ jobs:
           path: work/reports/corpus-imports.json
 
   install-helper:
-    # sw-setup: the install wizard's kit check, space check, journal and trial mode, on a fake kit.
-    runs-on: ubuntu-24.04
+    # sw-setup: the install wizard on a fake kit; the program manager and ANSYS media with a stand-in for Wine;
+    # and that its Wine trees and settings are those of launch.py.
+    # macOS too: it moves files with ditto between real volumes there.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: experiments/native-arm64-fex/sw-setup
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Format, lint and test
         run: |
           cargo fmt --check

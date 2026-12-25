@@ -3,8 +3,8 @@
 **Цель.** Человек с Mac на Apple Silicon и своим лицензионным носителем SOLIDWORKS
 ставит порт по шагам без ручной работы.
 
-**Контекст.** `experiments/native-arm64-fex/setup_media.py`, `setup_webview.py`,
-`programs.py` (включая `toolbox`), `install_plan.py` (если есть локально, из отчёта
+**Контекст.** `experiments/native-arm64-fex/sw-setup` (Rust: носитель, WebView2,
+установка, `programs toolbox`), `install_plan.py` (если есть локально, из отчёта
 18.12), `launcher/Sources/SetupRuntime.swift`, `docs/INSTALLATION_COMPATIBILITY_RU.md`,
 `docs/SETUP.md`.
 
@@ -31,7 +31,7 @@
   каждая часть (носитель пользователя, мастер производителя, Mac пользователя, свободная
   загрузка, Microsoft с согласия, релиз). В релизе только `engine`. Шрифты Liberation, Carlito,
   Caladea ещё не закреплены (`url`, `sha256` = null): из облака сайты недоступны.
-- `disk_budget.py`: оценка места с запасом 25 ГиБ (уже был `INSTALL_SPACE` в `programs.py`,
+- `disk_budget.py`: оценка места с запасом 25 ГиБ (уже был `INSTALL_SPACE` в `programs.py`, теперь `sw-setup`,
   его не трогал).
 
 ## Осталось на Mac

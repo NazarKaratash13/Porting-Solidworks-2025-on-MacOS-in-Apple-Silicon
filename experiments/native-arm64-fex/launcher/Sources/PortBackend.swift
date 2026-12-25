@@ -68,7 +68,7 @@ public final class PortBackend {
     }
 
     /// Runs a Windows program of the user's with the generic profile in `prefix` and waits until it has quit
-    /// (programs.py run). nil when it ended well, else what to tell the user.
+    /// (sw-setup programs run). nil when it ended well, else what to tell the user.
     public func launchOther(prefix: String, executable: String) async -> String? {
         await engine.manager.runOther(prefix: URL(fileURLWithPath: prefix), program: URL(fileURLWithPath: executable))
     }
@@ -159,7 +159,7 @@ public final class PortBackend {
         case failed(String)
     }
 
-    /// Moves one folder of the installation (programs.py move): on the same disk it is renamed, to another disk
+    /// Moves one folder of the installation (sw-setup programs move): on the same disk it is renamed, to another disk
     /// it is copied and compared and the old one stays. `progress` gets the stage ("copy", "verify") and its part.
     public func move(_ path: String, to folder: URL, name: String,
                      progress: @escaping (String, Double?) -> Void) async -> MoveEnd {

@@ -1,6 +1,6 @@
 import AppKit
 
-/// A SOLIDWORKS found in a prefix by programs.py.
+/// A SOLIDWORKS found in a prefix by sw-setup.
 struct FoundProgram: Codable, Equatable {
     let year: Int
     let version: String
@@ -87,7 +87,7 @@ enum ProgramConfig {
     }
 }
 
-/// One line of the output of programs.py.
+/// One line of the output of `sw-setup programs`.
 struct ToolMessage: Decodable {
     struct Scan: Decodable {
         let prefix: String
@@ -186,7 +186,7 @@ final class ProgramManager: ObservableObject {
         guard !scanInProgress, work == nil, !programs.isEmpty else { return }
         scanInProgress = true
         defer { scanInProgress = false }
-        // The first Python lookup runs an interpreter. Do it off the main thread.
+        // The first Python lookup runs an interpreter. Do it off the main thread, before a launch needs it.
         _ = await Task.detached(priority: .utility) { Engine.python() }.value
         let known = programs
         guard !known.isEmpty, work == nil,
@@ -279,7 +279,7 @@ final class ProgramManager: ObservableObject {
     /// A program of the user's runs (`running`), so a second one is refused and `cancel()` stops it.
     var running: Bool { process != nil && work == nil }
 
-    /// Runs a Windows program of the user's with the generic profile (programs.py run) and waits until it and
+    /// Runs a Windows program of the user's with the generic profile (sw-setup programs run) and waits until it and
     /// what it started have quit. nil when it ended well, else the text to show.
     func runOther(prefix: URL, program: URL) async -> String? {
         guard process == nil, work == nil else { return engine.t(.problemWorking) }
@@ -316,7 +316,7 @@ final class ProgramManager: ObservableObject {
 
     // MARK: Moving
 
-    /// Moves a folder of the installation; programs.py also changes config.json.
+    /// Moves a folder of the installation; sw-setup also changes config.json.
     func move(_ path: String, to folder: URL, name: String) async {
         guard engine.readyToManage, work == nil else { return }
         work = .moving(path, stage: "copy", fraction: nil)
@@ -335,7 +335,7 @@ final class ProgramManager: ObservableObject {
         case done(path: String?, left: String?), cancelled, failed(String)
     }
 
-    /// A folder a move has left at its old place, and where its copy is (programs.py `move --keep-old`).
+    /// A folder a move has left at its old place, and where its copy is (`sw-setup programs move --keep-old`).
     struct KeptFolder: Equatable, Sendable {
         let old: String
         let current: String
@@ -394,7 +394,7 @@ final class ProgramManager: ObservableObject {
         case done(Int), cancelled, failed(String)
     }
 
-    /// Compiles the .NET parts of a program ahead of its next starts (programs.py prepare).
+    /// Compiles the .NET parts of a program ahead of its next starts (sw-setup programs prepare).
     func prepare(prefix: String, progress: @escaping (Double?) -> Void) async -> PrepareEnd {
         guard work == nil, !engine.installingUpdate, !engine.ansys.busy, process == nil else {
             return .failed(engine.t(.problemWorking))
@@ -428,7 +428,7 @@ final class ProgramManager: ObservableObject {
 
     func cancel() { process?.terminate() }
 
-    // MARK: programs.py
+    // MARK: sw-setup programs
 
     static func text(for code: String) -> PanelKey {
         ["busy": .problemBusy, "verify": .problemVerify, "copy": .problemCopy, "missing": .problemMissing,
@@ -439,13 +439,9 @@ final class ProgramManager: ObservableObject {
 
     /// The last message of the tool; nil after a problem, which the user has then been told.
     private func tool(_ arguments: [String], record: Bool = true, returnError: Bool = false, progress: ((ToolMessage) -> Void)? = nil) async -> ToolMessage? {
-        guard let python = Engine.python() else {
-            engine.alert = engine.t(.errorNoPython)
-            return nil
-        }
         let process = Process(), output = Pipe()
-        process.executableURL = python
-        process.arguments = Engine.engineArguments(engine.engineDir.appendingPathComponent("programs.py").path, arguments)
+        process.executableURL = SetupTool.executable
+        process.arguments = ["programs"] + arguments
         process.currentDirectoryURL = engine.engineDir
         process.standardOutput = output
         process.standardInput = FileHandle.nullDevice
