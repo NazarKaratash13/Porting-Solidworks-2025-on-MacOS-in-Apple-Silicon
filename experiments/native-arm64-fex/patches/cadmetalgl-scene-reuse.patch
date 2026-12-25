@@ -2300,10 +2300,10 @@ index 52a7c1b..eee2dbb 100644
  
 diff --git a/src/core/util/scene_reuse.cpp b/src/core/util/scene_reuse.cpp
 new file mode 100644
-index 0000000..06804b5
+index 0000000..b699765
 --- /dev/null
 +++ b/src/core/util/scene_reuse.cpp
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,232 @@
 +#include "core/util/scene_reuse.h"
 +
 +#include <algorithm>
@@ -2394,7 +2394,9 @@ index 0000000..06804b5
 +        "glFlushMapped", "glPushDebugGroup", "glPopDebugGroup", "glDebugMessage", "glMemoryBarrier", "glTextureBarrier",
 +        "glVertexAttrib1", "glVertexAttrib2", "glVertexAttrib3", "glVertexAttrib4", "glVertexAttribI1",
 +        "glVertexAttribI2", "glVertexAttribI3", "glVertexAttribI4", "glVertexAttribL1", "glVertexAttribL2",
-+        "glVertexAttribL3", "glVertexAttribL4", "glFenceSync", "glDeleteSync"};
++        "glVertexAttribL3", "glVertexAttribL4", "glFenceSync", "glDeleteSync",
++        // Names for debuggers: nothing drawn has them.
++        "glObjectLabel", "glObjectPtrLabel", "glLabelObject", "glInsertEventMarker", "glPushGroupMarker", "glPopGroupMarker"};
 +    static const char* const kStateExact[] = {"glEnd", "glEnable", "glDisable", "glEnablei", "glDisablei", "glPushAttrib",
 +                                              "glPopAttrib", "glFlush", "glFinish", "glClear", "glClientWaitSync",
 +                                              "glInitNames", "glLoadName", "glPushName", "glPopName"};
@@ -3185,10 +3187,10 @@ index 0000000..c8ae2c1
 +}
 diff --git a/tests/host/scene_reuse_tests.cpp b/tests/host/scene_reuse_tests.cpp
 new file mode 100644
-index 0000000..69da708
+index 0000000..d0901a7
 --- /dev/null
 +++ b/tests/host/scene_reuse_tests.cpp
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,216 @@
 +// Following the calls of a scene that is drawn again (core/util/scene_reuse.h).
 +#include <cstring>
 +#include <unordered_set>
@@ -3271,6 +3273,8 @@ index 0000000..69da708
 +    CHECK(sceneCommand(kMove).effect == SceneEffect::Write);
 +    CHECK(sceneCommand("glClearNamedFramebufferfv").effect == SceneEffect::Poison);
 +    CHECK(sceneCommand("glCopyTextureSubImage2D").effect == SceneEffect::Poison);
++    for (const char* label : {"glObjectLabel", "glObjectLabelKHR", "glObjectPtrLabel", "glLabelObjectEXT"})
++        CHECK(sceneCommand(label).effect == SceneEffect::None);
 +    // Buffers the scene does not read do not matter to it, however often they are written.
 +    for (uint64_t i = 0; i < 5; ++i) {
 +        const uint32_t why = f.scene(1);
