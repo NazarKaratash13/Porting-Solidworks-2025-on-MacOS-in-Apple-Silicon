@@ -7,7 +7,7 @@
 
 Run the Windows edition of SOLIDWORKS 2025 on a Mac with Apple Silicon, without a Windows virtual machine. RealView and Simulation work, and SOLIDWORKS files open, preview and turn in 3D in Finder.
 
-**[Download for Mac](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg)** · [All releases](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases) · [What's new in v0.10.0](docs/RELEASE-v0.10.0.md) · [Русская версия](README.ru.md)
+**[Download for Mac](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg)** · [All releases](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases) · [What's new in v0.10.1](docs/RELEASE-v0.10.1.md) · [Русская версия](README.ru.md)
 
 ![An assembly of 733 components with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
