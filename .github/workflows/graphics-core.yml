@@ -34,6 +34,15 @@ jobs:
         env:
           TRY_CORE_WORK: ${{ runner.temp }}/core
         run: sh "$FEX/try-covered-view.sh" --build-only
+      - name: Flat colours of the last vertex, by the GPU if it can, and from copies of the indices
+        # Which of the two the first run took is in its log: the runner's virtual GPU may not have the first.
+        run: |
+          for native in 1 0; do
+            WINEMETALGL_NATIVE_LAST_VERTEX=$native WINEMETALGL_LOG=gpu:2 \
+              WINEMETALGL_LOG_FILE="$RUNNER_TEMP/core/last-vertex-$native.log" \
+              "$RUNNER_TEMP/core/core/wmgl_gpu_tests" mdi_flat_last_vertex
+            grep "last vertex" "$RUNNER_TEMP/core/last-vertex-$native.log"
+          done
       - name: Compare failed GPU tests with the released patches
         # The runner's GPU is a virtual one, which fails tests that Apple silicon passes. Only what the
         # unreleased patches break counts.
