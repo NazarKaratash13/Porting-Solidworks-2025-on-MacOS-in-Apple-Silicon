@@ -861,12 +861,14 @@ class Link:
         self.look_due, self.area = 0, None  # when to look into the Excel window; (stamp, sheet, cells to read)
         self.draft = self.applied = None  # the unsaved cells seen last, and those the model has got
         self.ahead = False  # the model holds an edit that the workbook file does not
+        self.window = {}  # {(configuration, column key): value the unsaved window has from the model, not the file}
+        self.lived = set()  # the cells whose unsaved edits went to the model
         self.cost = 0  # seconds the last edit took in SOLIDWORKS
 
     def forget_window(self):
         """The workbook file counts again, not what the Excel window held before."""
         self.draft = self.applied = None
-        self.ahead = False
+        self.ahead, self.window, self.lived = False, {}, set()
 
     def stamp(self):
         try:
@@ -1271,7 +1273,10 @@ class DesignTables:
             return 0  # the table is being moved to another place of the sheet
         known = {cell[0] for cell in link.base or {}}
         columns = list(table.columns.values())
-        base, quick = link.base or {}, bool(view and apply)
+        numbers = {column.key: number for number, column in table.columns.items()}
+        # What the model gave the window is no edit of the user there; `link.base` keeps what the file agreed on.
+        base = (link.base or {}) | (link.window if view else {})
+        quick = bool(view and apply)
         marks = [time.monotonic()]
         # An edit in the window needs only the columns it is in; the rest is read after the rebuild.
         values = model.read([column for column in columns if any(
@@ -1281,7 +1286,7 @@ class DesignTables:
         reverse = self.reverse or fill
         count = 0
         if apply:
-            count = self.apply(link, model, table, cells, values, known, problems, reverse, view, marks)
+            count = self.apply(link, model, table, cells, values, known, problems, base, reverse, view, marks)
             if quick and not count:
                 return 0  # both sides agree on it; the next regular round reads the whole model
             if count:
@@ -1293,17 +1298,23 @@ class DesignTables:
             if view is None:
                 problems += [("", column, model.trouble[column.key]) for column in columns
                              if column.key in model.trouble]
-        _, to_table = merge(cells, values, link.base or {}, model.configurations, reverse)
+        _, to_table = merge(cells, values, base, model.configurations, reverse)
         outgoing = self.outgoing(link, model, table, values, to_table, known, reverse, view)
         agreed = {cell: value for cell, (column, value) in cells.items()
                   if cell in values and same(column, value, values[cell][1])}
         before = dict(link.base or {})
+        if view:
+            from_model = {cell: value for cell, value in agreed.items() if cell not in link.lived}
+            link.window |= from_model
+            agreed = {cell: value for cell, value in agreed.items() if cell not in from_model}
         link.base = {cell: value for cell, value in before.items()
                      if cell[0] in table.rows or cell[0] in model.configurations} | agreed
         if count:
             self.status(link, self.words.texts["applied"].format(count=count))
         if outgoing:
-            self.send(link, table, outgoing, view)
+            if self.send(link, table, outgoing, view) and view:
+                fixed = {cell for cell in to_table if table.fixed(cell[0], numbers[cell[1]])}
+                link.window |= {cell: value for cell, value in to_table.items() if cell not in fixed}
         if apply and view is None:
             self.report(link, problems)
         elif problems:  # no message box while the user is in Excel; saving brings it
@@ -1312,16 +1323,16 @@ class DesignTables:
             self.save()
         return count
 
-    def apply(self, link, model, table, cells, values, known, problems, reverse, view=None, marks=None):
+    def apply(self, link, model, table, cells, values, known, problems, base, reverse, view=None, marks=None):
         """The table's changes, as one step of Undo. Returns how many there were.
 
         Of a `view` only cells the user changed since both sides agreed are taken, and no new rows: a name
         that is still being corrected would leave a configuration behind."""
         fresh = [name for name in table.rows if name not in model.configurations and not (reverse and name in known)]
-        to_model, _ = merge(cells, values, link.base or {}, model.configurations, reverse or view is not None)
+        to_model, _ = merge(cells, values, base, model.configurations, reverse or view is not None)
         if view:
             fresh = []
-            to_model = {cell: value for cell, value in to_model.items() if cell in (link.base or {})}
+            to_model = {cell: value for cell, value in to_model.items() if cell in base}
         # A property written as an expression, such as "SW-Mass@...", already is what the cell says.
         changes = {cell: (cells[cell][0], value) for cell, value in to_model.items()
                    if model.expressions.get(cell) != value}
@@ -1351,6 +1362,8 @@ class DesignTables:
                     else:  # left blank: the new configuration fills it in
                         link.base = (link.base or {}) | {cell: cells[cell][1]}
             problems += model.write(changes)
+            if view:
+                link.lived |= set(changes)
             stamp = self.model_stamp(link)
             link.given |= {cell: stamp for cell in {*changes, *((name, column.key) for name in fresh
                                                                 for column in table.columns.values())}}
@@ -1418,7 +1431,7 @@ class DesignTables:
         if self.excel.has_open(link.workbook) and self.excel.running():
             done = self.excel.write(link.workbook, changes)
         elif view:
-            return  # closed meanwhile: these places belong to the window, not to the file
+            return False  # closed meanwhile: these places belong to the window, not to the file
         else:
             new_column = table.next_column()
             for change in changes:
@@ -1428,6 +1441,7 @@ class DesignTables:
         # What was sent and not yet saved in Excel must not be sent again, refused or not.
         link.sent.update({change[:3]: change.value for change in changes})
         self.status(link, self.words.texts["updated"].format(count=len(changes)) if done else self.words.texts["locked"])
+        return done
 
     def problem_lines(self, problems):
         key = sorted({(name, column.header, reason) for name, column, reason in problems})
