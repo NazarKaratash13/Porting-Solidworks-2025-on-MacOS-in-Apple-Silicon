@@ -56,8 +56,8 @@ struct Formats {
 
     /// "34 s", "1 min 12 s".
     func seconds(_ value: Double) -> String {
-        Duration.seconds(value.rounded(.down))
-            .formatted(.units(allowed: value < 60 ? [.seconds] : [.minutes, .seconds], width: .abbreviated).locale(locale))
+        let units: Set<Duration.UnitsFormatStyle.Unit> = value < 60 ? [.seconds] : [.minutes, .seconds]
+        return Duration.seconds(value.rounded(.down)).formatted(.units(allowed: units, width: .abbreviated).locale(locale))
     }
 
     func dayString(_ iso: String) -> String {
