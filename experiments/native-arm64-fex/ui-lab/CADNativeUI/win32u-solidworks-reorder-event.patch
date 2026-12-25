@@ -1,0 +1,72 @@
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index a88304f..7a16234 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -2557,7 +2557,11 @@ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+         return 0;
+ 
+     case WM_SETREDRAW:
+-        if (wparam) set_window_style_bits( hwnd, WS_VISIBLE, 0 );
++        if (wparam)
++        {
++            set_window_style_bits( hwnd, WS_VISIBLE, 0 );
++            sw_compat_children_changed( hwnd );
++        }
+         else
+         {
+             NtUserRedrawWindow( hwnd, NULL, 0, RDW_ALLCHILDREN | RDW_VALIDATE );
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 37d8238..2b8f691 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -340,6 +340,7 @@ extern LONG_PTR set_window_long( HWND hwnd, INT offset, UINT size, LONG_PTR newv
+                                  BOOL ansi );
+ extern void set_window_normal_placement( HWND hwnd, RECT rect );
+ extern BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y );
++extern void sw_compat_children_changed( HWND hwnd );
+ extern UINT set_window_style_bits( HWND hwnd, UINT set_bits, UINT clear_bits );
+ extern void update_window_state( HWND hwnd );
+ extern HWND window_from_point( HWND hwnd, POINT pt, INT *hittest, BOOL send_nchittest );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 8c9a8b2..b8dfe9f 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -4284,6 +4284,29 @@ done:
+     return after;
+ }
+ 
++/* CADNativeUI SOLIDWORKS compatibility, enabled only by CADNATIVEUI_SW_COMPAT=1.
++ * What of a window shows can change without any event: SetWindowPos that only
++ * changes the order of siblings, and WM_SETREDRAW, which clears and sets
++ * WS_VISIBLE.  CADMetalGL follows the windows above the model view by events, so a
++ * panel raised over a model at rest stayed under the model until its next frame.
++ * Windows sends EVENT_OBJECT_REORDER for the parent of children it reorders.
++ * CADNATIVEUI_REORDER_EVENT=0 sends nothing, as before. */
++void sw_compat_children_changed( HWND hwnd )
++{
++    static int enabled = -1;
++    HWND parent;
++
++    if (enabled < 0)
++    {
++        const char *value = getenv( "CADNATIVEUI_SW_COMPAT" );
++        enabled = value && !strcmp( value, "1" ) &&
++                  (!(value = getenv( "CADNATIVEUI_REORDER_EVENT" )) || strcmp( value, "0" ));
++    }
++    if (!enabled || !(get_window_long( hwnd, GWL_STYLE ) & WS_CHILD)) return;
++    if ((parent = NtUserGetAncestor( hwnd, GA_PARENT )))
++        NtUserNotifyWinEvent( EVENT_OBJECT_REORDER, parent, OBJID_WINDOW, 0 );
++}
++
+ /* NtUserSetWindowPos implementation */
+ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+ {
+@@ -4422,6 +4445,8 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+ 
+     if ((winpos->flags & (SWP_NOSIZE|SWP_NOMOVE|SWP_FRAMECHANGED)) != (SWP_NOSIZE|SWP_NOMOVE))
+         NtUserNotifyWinEvent( EVENT_OBJECT_LOCATIONCHANGE, winpos->hwnd, OBJID_WINDOW, 0 );
++    else if (!(winpos->flags & (SWP_NOZORDER | SWP_HIDEWINDOW | SWP_SHOWWINDOW)))
++        sw_compat_children_changed( winpos->hwnd );
+ 
+     ret = TRUE;
+ done:

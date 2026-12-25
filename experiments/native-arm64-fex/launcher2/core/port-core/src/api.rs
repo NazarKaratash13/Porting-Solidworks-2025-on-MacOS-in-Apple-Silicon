@@ -2,7 +2,7 @@
 //! [`dispatch`], add a Swift wrapper in `PortKit/CoreAPI.swift`. Arguments and results are JSON.
 
 use crate::state::{self, Roots};
-use crate::{activity, catalog, drawings, fsx, i18n, kit, launchlog, legacy, recents, redact, settings, updates};
+use crate::{activity, autorecover, catalog, drawings, fsx, i18n, kit, launchlog, legacy, recents, redact, settings, updates};
 use crate::{CoreError, CoreResult, CORE_VERSION};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
@@ -93,6 +93,12 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             legacy::remove_custom(&state::roots()?, &arg::<String>(args, "program")?)?;
             to(true)
         }
+        "programs.moved" => {
+            let (roots, old, new) = (state::roots()?, arg::<String>(args, "from")?, arg::<String>(args, "to")?);
+            legacy::moved(&roots, &old, &new)?;
+            recents::moved(&roots, &old, &new)?;
+            to(true)
+        }
         "programs.record_launch" => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
             legacy::record_launch(&state::roots()?, &arg::<String>(args, "program")?, arg(args, "ok")?, opt(args, "code"), now)?;
@@ -116,14 +122,7 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
         "recents.list" => {
             let roots = state::roots()?;
             let list = legacy::programs(&roots, &settings::load(&roots)?);
-            let mut drives: BTreeMap<String, PathBuf> = BTreeMap::new();
-            if let Some(home) = &roots.home {
-                drives.insert(list.home_drive.to_ascii_uppercase(), home.clone());
-            }
-            if let Some(w) = &list.workspace {
-                drives.insert("W".into(), PathBuf::from(w));
-            }
-            drives.insert("Z".into(), PathBuf::from("/"));
+            let drives = session_drives(&roots, &list);
             let limit = opt::<usize>(args, "limit").unwrap_or(recents::LIMIT);
             to(recents::list(&roots, &list.programs, &drives, limit))
         }
@@ -134,6 +133,53 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
         "recents.hide" => {
             recents::hide(&state::roots()?, &arg::<String>(args, "path")?)?;
             to(true)
+        }
+
+        "autorecover.scan" => {
+            let roots = state::roots()?;
+            let list = legacy::programs(&roots, &settings::load(&roots)?);
+            let drives = session_drives(&roots, &list);
+            let recent: Vec<String> =
+                recents::list(&roots, &list.programs, &drives, 4 * recents::LIMIT).into_iter().map(|e| e.path).collect();
+            to(autorecover::scan(&roots, &list.programs, &drives, &recent))
+        }
+        "autorecover.restore" => {
+            let req: autorecover::RestoreRequest = serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?;
+            // Never into the folders scan reads, or the restored file would be offered as another copy.
+            let mut forbidden = Vec::new();
+            if let Ok(roots) = state::roots() {
+                let list = legacy::programs(&roots, &settings::load(&roots).unwrap_or_default());
+                let drives = session_drives(&roots, &list);
+                for p in list.programs.iter().filter(|p| p.product == "solidworks") {
+                    forbidden.extend(autorecover::program_folders(p, &drives));
+                }
+                forbidden.push(autorecover::vault_dir(&roots));
+            }
+            let path = autorecover::restore(&req, &forbidden)?;
+            // The copy exists either way: being listed in recents is a convenience.
+            if let Ok(roots) = state::roots() {
+                let _ = recents::record(&roots, std::slice::from_ref(&path));
+            }
+            to(path)
+        }
+        "autorecover.dismiss" => {
+            autorecover::dismiss(&state::roots()?, &arg::<Vec<String>>(args, "ids")?)?;
+            to(true)
+        }
+        "autorecover.snapshot" => {
+            let roots = state::roots()?;
+            let list = legacy::programs(&roots, &settings::load(&roots)?);
+            let policy: autorecover::VaultPolicy = if args.is_null() {
+                autorecover::VaultPolicy::default()
+            } else {
+                serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?
+            };
+            to(autorecover::snapshot(&roots, &list.programs, &session_drives(&roots, &list), &policy)?)
+        }
+        "autorecover.status" => {
+            let roots = state::roots()?;
+            let list = legacy::programs(&roots, &settings::load(&roots)?);
+            to(autorecover::status(&list.programs, &session_drives(&roots, &list)))
         }
 
         "activity.grid" => {
@@ -176,6 +222,19 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
     }
 }
 
+/// Windows drive letters of a session and their Mac folders (C: is inside each prefix).
+fn session_drives(roots: &Roots, list: &legacy::ProgramList) -> BTreeMap<String, PathBuf> {
+    let mut drives: BTreeMap<String, PathBuf> = BTreeMap::new();
+    if let Some(home) = &roots.home {
+        drives.insert(list.home_drive.to_ascii_uppercase(), home.clone());
+    }
+    if let Some(w) = &list.workspace {
+        drives.insert("W".into(), PathBuf::from(w));
+    }
+    drives.insert("Z".into(), PathBuf::from("/"));
+    drives
+}
+
 /// usage.json of a product: SOLIDWORKS keeps the 0.7.x file the engine writes, others their own.
 pub fn usage_file(roots: &Roots, product: &str) -> PathBuf {
     if product == "solidworks" {
@@ -196,5 +255,6 @@ mod tests {
         assert_eq!(dispatch("nope", &Value::Null).unwrap_err().code, "unknown_method");
         assert!(dispatch("core.info", &Value::Null).is_ok());
         assert_eq!(dispatch("i18n.match", &json!({"preferred": ["ru-RU"]})).unwrap(), json!("ru"));
+        assert_eq!(dispatch("autorecover.restore", &json!({})).unwrap_err().code, "bad_arguments");
     }
 }

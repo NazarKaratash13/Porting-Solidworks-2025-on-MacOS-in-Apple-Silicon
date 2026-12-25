@@ -53,7 +53,7 @@ EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com
             "com.autodesk.dwg": ["dwg"]}
 ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
           "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
-          "ansys_student.py", "setup_media.py", "setup_webview.py", "runtime.lock.json",
+          "ansys_student.py", "native_images.py", "setup_media.py", "setup_webview.py", "runtime.lock.json",
           "drawing_pdf.py", "mac_apps.py", "cad-open.sh", "disk_budget.py", "install_sources.py", "warmup.py",
           "install_sources.json")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
@@ -195,7 +195,7 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.9.1")
+    parser.add_argument("--version", default="0.10.1")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     parser.add_argument("--identity", help="code-signing identity; ad hoc without it")
     parser.add_argument("--keychain", type=Path, help="the keychain that holds --identity")

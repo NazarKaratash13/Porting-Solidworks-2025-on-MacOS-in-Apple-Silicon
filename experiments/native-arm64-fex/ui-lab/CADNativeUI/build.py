@@ -94,6 +94,11 @@ def compile_driver(source, tools, stock, output, provenance=False):
         documents_patch = patch.with_name("winemac-documents.patch")
         sp.run(["git", "apply", "--check", documents_patch], cwd=source, check=True)
         sp.run(["git", "apply", "--verbose", documents_patch], cwd=source, check=True)
+        # Do not deliver a stale Cocoa menu action behind a modal guest owner.
+        # On by default; CADNATIVEUI_MENU_GUARD=0 (config "menu_guard": false) turns it off.
+        target_patch = patch.with_name("winemac-native-menu-target.patch")
+        sp.run(["git", "apply", "--check", target_patch], cwd=source, check=True)
+        sp.run(["git", "apply", "--verbose", target_patch], cwd=source, check=True)
         # A surface flush no longer waits for ever for a window's data while win32u holds the user lock;
         # runtime opt-in (CADNATIVEUI_FLUSH_TRYLOCK=1, since 0.7.3).
         lock_patch = patch.with_name("winemac-flush-lock-order.patch")
