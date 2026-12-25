@@ -344,18 +344,19 @@ struct ProjectSettingsDialog: View {
     let project: Project
     @State private var freeing = false
 
+    /// The project with the settings as they are now: they change while the dialog is open.
+    private var current: Project { model.projects.list.first { $0.id == project.id } ?? project }
+
     var body: some View {
         let projects = model.projects
-        // The settings may change while the dialog is open.
-        let project = projects.list.first { $0.id == project.id } ?? project
         Dialog(title: t("projects.settings"), subtitle: project.name, width: 560) {
             VStack(spacing: 0) {
                 SettingsRow(title: t("projects.settings.auto"), detail: t("projects.settings.auto.detail")) {
-                    Toggle("", isOn: Binding(get: { project.automatic }, set: { projects.update(project, automatic: $0) }))
+                    Toggle("", isOn: Binding(get: { current.automatic }, set: { projects.update(project, automatic: $0) }))
                         .toggleStyle(PortSwitchStyle()).accessibilityLabel(t("projects.settings.auto"))
                 }
                 SettingsRow(title: t("projects.settings.keep"), detail: t("projects.settings.keep.detail")) {
-                    PortPicker(options: [7, 30, 90, 0], selection: Binding(get: { project.keepDays ?? 0 }, set: { projects.update(project, keepDays: $0) }),
+                    PortPicker(options: [7, 30, 90, 0], selection: Binding(get: { current.keepDays ?? 0 }, set: { projects.update(project, keepDays: $0) }),
                                title: { $0 == 0 ? t("projects.settings.keep.always") : t("projects.settings.keep.days", ["count": $0]) })
                 }
                 SettingsRow(title: t("projects.settings.size", ["size": Formats(t: t).bytes(projects.historySizes[project.id])]),
