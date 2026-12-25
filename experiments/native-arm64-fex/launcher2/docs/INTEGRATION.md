@@ -34,7 +34,7 @@ protocol PortEngine: Sendable {
 
 Имена аргументов совпадают с `launch.py` 0.7.x. Значения `auto`/`template` не передаются. Для языка `auto` движок, как и 0.7.x, сам добавляет `--preferred-languages <системные языки>`.
 
-`LaunchEvent` — шаги журнала запуска: `file_check`, `environment`, `start`, `wait_window`, `open_document`, `ready`. Затем `ready`, `failed(code:)` или `exited`. Коды ошибок (`timeout`, `crashed` — не запустилась, `stopped` — завершилась с ошибкой уже после запуска, `handover_failed`…) превращаются в тексты и советы через `launch.failed.<code>` и `log.advice.<code>.*`. Новый код ошибки = новая пара строк в каталогах.
+`LaunchEvent` — шаги журнала запуска: `environment`, `start`, `finish_start`, `document_sent`, `ready`. `launch.py` пишет их в `steps_file` (`launch-steps.jsonl`) по мере того, как они происходят; `finish_start` и `ready` сообщает мост `cadnativeui_bridge.exe` (SOLIDWORKS отвечает; `StartupProcessCompleted`). Доли работы SOLIDWORKS не сообщает, поэтому полоса загрузки показывает прошедшее время и обычное (середина пяти последних запусков), а не проценты. Затем `ready`, `failed(code:)` или `exited`. Коды ошибок (`timeout`, `crashed` — не запустилась, `stopped` — завершилась с ошибкой уже после запуска, `handover_failed`…) превращаются в тексты и советы через `launch.failed.<code>` и `log.advice.<code>.*`. Новый код ошибки = новая пара строк в каталогах.
 
 ## PythonEngine: перенос из 0.7.x
 
@@ -46,7 +46,7 @@ protocol PortEngine: Sendable {
 | `Engine.python()` | ищет нативный arm64 Python ≥ 3.11 | один раз при создании |
 | `Engine.engineArguments()` | `python -B launch.py …` из `Contents/Resources/engine` | `launch()` |
 | `--open-in-running` | открывает документы в уже запущенной сессии через COM-мост | `launch()`, если сессия жива (`CADSession`) |
-| `watchForWindow()` | ждёт окно SW | шаг `wait_window` → `.ready` |
+| `watchForWindow()` | ждёт окно SW | вместе с шагами `launch.py` → `.ready` (`StartProgress.isReady`) |
 | `terminationHandler` | код выхода → ошибка | `.failed("crashed")` или `.exited` |
 | `programs.py scan / install / toolbox / move / recover` | JSON-строки прогресса (`ToolMessage`) | `install()` → `InstallEvent`; `move` → «Переместить весь порт…» |
 | `CADSession` (`.swv3-fex-session.json`) | одна сессия на префикс | `stop`, `bringToFront` |

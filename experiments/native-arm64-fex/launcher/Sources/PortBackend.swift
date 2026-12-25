@@ -30,6 +30,13 @@ public final class PortBackend {
         .eraseToAnyPublisher()
     }
 
+    /// The steps of the start as launch.py wrote them, and whether the documents have reached SOLIDWORKS.
+    public var progress: AnyPublisher<(steps: String, documentsSent: Bool), Never> {
+        engine.$launchSteps.combineLatest(engine.$documentsSent)
+            .map { (steps: $0, documentsSent: $1) }
+            .eraseToAnyPublisher()
+    }
+
     public func restore() async {
         engine.resumeSession()
         if Engine.changesFinder { engine.configureFinderOnFirstRun() }

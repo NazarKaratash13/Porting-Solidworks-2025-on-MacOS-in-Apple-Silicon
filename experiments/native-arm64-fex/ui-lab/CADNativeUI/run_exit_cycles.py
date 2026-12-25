@@ -25,7 +25,8 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
-HELPER_POPEN = 'cwd=prefix / "drive_c", stdout=sp.DEVNULL, stderr=sp.DEVNULL)'
+HELPER_POPEN = 'cwd=prefix / "drive_c", stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)'
+FOLLOW = "threading.Thread(target=steps.follow, args=(helper.stdout,), daemon=True).start()"
 RELEASE_QA_REFS = False
 MARKS = ("COMMAND_PRE", "DestroyNotify", "UNADVISE_END", "RELEASE_END")
 
@@ -104,7 +105,7 @@ def main():
             anchor = "                process_env = env.copy()"
             if state["log"]:
                 text = text.replace(anchor, anchor + "\n                process_env['CADNATIVEUI_LIFECYCLE'] = '1'")
-                text = text.replace(HELPER_POPEN, 'cwd=prefix / "drive_c", stdout=sp.DEVNULL, '
+                text = text.replace(HELPER_POPEN, 'cwd=prefix / "drive_c", stdout=sp.PIPE, text=True, '
                                     f'stderr=open({str(state["log"])!r}, "ab", buffering=0))')
             if state.get("no_native_menu"):
                 menu = 'CADNATIVEUI_MAC_COMMIT="1")'
@@ -117,7 +118,7 @@ def main():
             if state.get("no_bridge"):
                 start = 'helper = sp.Popen([wine, fr"C:\\{bridge_dir.name}\\{bridge.name}"]'
                 begin = text.index(start)
-                end = text.index(HELPER_POPEN, begin) + len(HELPER_POPEN)
+                end = text.index(FOLLOW, begin) + len(FOLLOW)
                 text = text[:begin] + "helper = None" + text[end:]
             path.write_text(text)
         return command

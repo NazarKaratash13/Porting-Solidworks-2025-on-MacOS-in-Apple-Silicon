@@ -106,6 +106,14 @@ public enum CoreAPI {
         _ = try? Core.call("recents.hide", ["path": path], as: Bool.self)
     }
 
+    // MARK: Launch log
+
+    /// The steps in the engine's record of a start, the latest report of each.
+    public static func launchSteps(_ text: String) -> [LaunchStep] {
+        struct Summary: Codable, Sendable { let steps: [LaunchStep] }
+        return (try? Core.call("launchlog.summarize", ["text": text], as: Summary.self))?.steps ?? []
+    }
+
     // MARK: Activity
 
     public static func activity(product: String, today: String, weeks: Int = 53, firstWeekday: Int) throws -> ActivityGrid {

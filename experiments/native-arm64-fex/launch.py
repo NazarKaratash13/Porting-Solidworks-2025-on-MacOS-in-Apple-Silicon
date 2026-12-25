@@ -944,7 +944,7 @@ def wait_for_exit(program, bridge, patience=LAST_STEPS, pause=2.0):
 
 
 def main():
-    from launcher_runtime import (apply_locale, DESKTOP_KEY, ENGLISH_MENUS, publish_session,
+    from launcher_runtime import (apply_locale, DESKTOP_KEY, ENGLISH_MENUS, LaunchSteps, publish_session,
                                   record_usage, session_bridge, UI_LANGUAGES)
     from menu_icons import menu_icons
     import design_tables
@@ -1116,6 +1116,8 @@ def main():
                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=120).returncode
     with ExitStack() as stack:
         stack.enter_context(lock(lock_path))
+        steps = LaunchSteps(None if args.check_profile else cfg.get("steps_file"))
+        steps.write("environment", "running")
         drain(30)  # services of a program that just ended here leave after a few seconds
         # A session that was killed or crashed left its registry rollback undone. Under the lock no other
         # session owns it, so finish it now; anything unexpected still stops the launch, backups kept.
@@ -1241,6 +1243,8 @@ def main():
                                        COR_PROFILER_PATH=guest_profiler, COR_PROFILER_PATH_64=guest_profiler)
                 cad = sp.Popen([wine, product.guest, *args.models],
                                env=process_env, cwd=exe.parent)
+                steps.write("environment", "ok")
+                steps.write("start", "running")
                 helper = None
                 with ExitStack() as session:
                     try:
@@ -1253,7 +1257,8 @@ def main():
                             bridge_env = {k: v for k, v in process_env.items()
                                           if not k.startswith(("COR_", "CADNATIVEUI_NATIVE_MENU"))}
                             helper = sp.Popen([wine, fr"C:\{bridge_dir.name}\{bridge.name}"], env=bridge_env,
-                                              cwd=prefix / "drive_c", stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                                              cwd=prefix / "drive_c", stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
+                            threading.Thread(target=steps.follow, args=(helper.stdout,), daemon=True).start()
                             print_jobs = cfg.get("print_jobs")
                             if com_bridge and cache and (print_jobs or "CADNATIVEUI_DESIGN_TABLES" in process_env):
                                 shutil.copyfile(com_bridge, bridge_dir / com_bridge.name)

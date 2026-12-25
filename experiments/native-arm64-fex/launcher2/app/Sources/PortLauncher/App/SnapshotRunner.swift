@@ -25,7 +25,17 @@ struct SnapshotRunner {
         Shot(name: "settings") { $0.go(.settings) },
         Shot(name: "log") { $0.go(.log) },
         Shot(name: "shortcuts") { $0.go(.shortcuts) },
-        Shot(name: "activity") { $0.go(.files); $0.modal = .activity(product: "solidworks") },
+        Shot(name: "loading") {
+            $0.go(.files)
+            $0.launches.showExample([LaunchStep(step: "environment", state: "ok"), LaunchStep(step: "start", state: "running")], elapsed: 18)
+        },
+        Shot(name: "loading-slow") { $0.launches.showExample([LaunchStep(step: "start", state: "running")], elapsed: 80) },
+        Shot(name: "loading-ready") { $0.launches.showExample([LaunchStep(step: "ready", state: "ok")], state: .ready, elapsed: 34) },
+        Shot(name: "loading-failed") {
+            $0.launches.showExample([LaunchStep(step: "start", state: "error", code: "crashed")],
+                                    state: .failed(code: "crashed", detail: nil), elapsed: 12)
+        },
+        Shot(name: "activity") { $0.launches.clearExample(); $0.go(.files); $0.modal = .activity(product: "solidworks") },
         Shot(name: "update") { $0.modal = nil; $0.updates.simulateAvailable() },
         Shot(name: "launch-without-file") { $0.modal = .launchWithoutFile },
         Shot(name: "report") { $0.modal = .report },

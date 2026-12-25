@@ -34,24 +34,25 @@ final class SimulatedEngine: PortEngine, @unchecked Sendable {
                     continuation.yield(.step(LaunchStep(step: name, state: state, detail: detail, code: code)))
                     return true
                 }
-                guard await step("file_check", "running", after: 0.05) else { return continuation.finish() }
-                guard await step("file_check", "ok", request.document == nil ? nil : "file_available", after: 0.35) else { return continuation.finish() }
-                guard await step("environment", "ok", "ready", after: 0.5) else { return continuation.finish() }
-                guard await step("start", "ok", "process_started", after: 0.6) else { return continuation.finish() }
-                guard await step("wait_window", "running", "60s", after: 0.2) else { return continuation.finish() }
+                // The steps launch.py records, faster.
+                guard await step("environment", "running", after: 0.05) else { return continuation.finish() }
+                guard await step("environment", "ok", after: 0.8) else { return continuation.finish() }
+                guard await step("start", "running", after: 0) else { return continuation.finish() }
                 switch scenario {
                 case .success:
-                    guard await step("wait_window", "ok", after: 1.6) else { return continuation.finish() }
+                    guard await step("start", "ok", after: 2.4) else { return continuation.finish() }
+                    guard await step("finish_start", "running", after: 0) else { return continuation.finish() }
                     if request.document != nil {
-                        guard await step("open_document", "ok", after: 0.5) else { return continuation.finish() }
+                        guard await step("document_sent", "ok", after: 0.3) else { return continuation.finish() }
                     }
+                    guard await step("finish_start", "ok", after: 0.9) else { return continuation.finish() }
                     guard await step("ready", "ok", after: 0.1) else { return continuation.finish() }
                     continuation.yield(.ready)
                 case .timeout:
-                    guard await step("wait_window", "error", "timeout", code: "timeout", after: 2.4) else { return continuation.finish() }
+                    guard await step("start", "error", "timeout", code: "timeout", after: 2.4) else { return continuation.finish() }
                     continuation.yield(.failed(code: "timeout", detail: nil))
                 case .crash:
-                    guard await step("wait_window", "error", "ADL library not found", code: "crashed", after: 1.4) else { return continuation.finish() }
+                    guard await step("start", "error", "ADL library not found", code: "crashed", after: 1.4) else { return continuation.finish() }
                     continuation.yield(.failed(code: "crashed", detail: "ADL library not found!"))
                 }
                 continuation.finish()

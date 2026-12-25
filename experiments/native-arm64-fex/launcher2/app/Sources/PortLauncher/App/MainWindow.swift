@@ -7,6 +7,7 @@ struct MainWindow: View {
     @Environment(AppModel.self) private var model
     @Environment(Localizer.self) private var t
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dropTargeted = false
 
     var body: some View {
@@ -14,6 +15,11 @@ struct MainWindow: View {
             if !model.largePreview {
                 TopBar()
                 Hairline()
+                if let session = model.launches.strip {
+                    LaunchStrip(session: session)
+                        .transition(reduceMotion ? .identity : .move(edge: .top).combined(with: .opacity))
+                        .zIndex(-1)  // slides out from under the top bar
+                }
             }
             ZStack {
                 page
@@ -45,6 +51,7 @@ struct MainWindow: View {
             if let folder = model.env.snapshotFolder { await SnapshotRunner(model: model, folder: folder).run() }
         }
         .animation(Motion.standard, value: model.largePreview)
+        .animation(reduceMotion ? nil : Motion.standard, value: model.launches.strip?.id)
     }
 
     @ViewBuilder private var page: some View {

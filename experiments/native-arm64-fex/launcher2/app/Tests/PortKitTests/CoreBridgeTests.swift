@@ -21,6 +21,32 @@ import Testing
         #expect(CoreAPI.matchLanguage(["fi-FI"]) == "fi" || CoreAPI.matchLanguage(["fi-FI"]) == "en")
     }
 
+    @Test func startProgress() {
+        // As launch.py writes it (tests/test_launcher_runtime.py).
+        let loading = CoreAPI.launchSteps("""
+        {"ts": 1.5, "step": "session", "state": "started"}
+        {"ts": 1.5, "step": "environment", "state": "running"}
+        {"ts": 5.5, "step": "environment", "state": "ok"}
+        {"ts": 5.5, "step": "start", "state": "running"}
+        {"ts": 30, "st
+        """)
+        #expect(loading.map(\.step) == ["environment", "start"])
+        #expect(loading.map(\.ts) == [1.5, 5.5])
+        // The splash screen is a window too: it does not mean that SOLIDWORKS is ready.
+        #expect(!StartProgress.isReady(loading, hasWindow: true))
+        #expect(StartProgress.isReady(loading + [LaunchStep(step: "ready", state: "ok")], hasWindow: false))
+        let unwatched = loading + [LaunchStep(step: "ready", state: "skipped")]
+        #expect(StartProgress.isReady(unwatched, hasWindow: true) && !StartProgress.isReady(unwatched, hasWindow: false))
+        #expect(StartProgress.isReady([], hasWindow: true) && !StartProgress.isReady([], hasWindow: false))
+    }
+
+    @Test func usualStartTime() {
+        #expect(StartProgress.usual([]) == nil)
+        #expect(StartProgress.usual([33, 95, 34]) == 34)
+        #expect(!StartProgress.isSlow(60, usual: 34) && StartProgress.isSlow(68, usual: 34))
+        #expect(!StartProgress.isSlow(69, usual: nil) && StartProgress.isSlow(70, usual: nil))
+    }
+
     @Test func settingsRoundTrip() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("portkit-\(UUID())")
         try CoreAPI.configure(.init(data: dir.appendingPathComponent("data"), legacy: nil,
