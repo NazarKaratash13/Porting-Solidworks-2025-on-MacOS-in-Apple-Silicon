@@ -1,5 +1,11 @@
+# macOS: Homebrew LLVM 22. Linux (cloud checks, no Mac needed): make LLVM_CONFIG=<llvm 22>/bin/llvm-config CXX=<its clang++>
+UNAME := $(shell uname -s)
+ifeq ($(UNAME),Darwin)
 LLVM_CONFIG ?= /opt/homebrew/opt/llvm/bin/llvm-config
 CXX := xcrun clang++
+else
+LLVM_CONFIG ?= llvm-config
+endif
 CXXFLAGS := -std=c++17 -O1 -g $(shell $(LLVM_CONFIG) --cxxflags | sed 's/-fno-exceptions//; s/-std=c++[0-9]*//')
 LDFLAGS := $(shell $(LLVM_CONFIG) --ldflags) -lLLVM-22 -Wl,-rpath,$(shell $(LLVM_CONFIG) --libdir)
 B := ../build

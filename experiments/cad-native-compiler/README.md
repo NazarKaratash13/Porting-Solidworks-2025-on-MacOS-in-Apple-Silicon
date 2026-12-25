@@ -23,6 +23,10 @@ Status and measurements (Russian): [docs/REPORT_RU.md](docs/REPORT_RU.md). Resul
 on the test kernels; under Wine + FEX the AOT code is 1.11x FEX on geometric mean (0.85x to 2.43x). Native speed
 is not reached; SOLIDWORKS itself is not yet profiled or integrated.
 
+Whole DLLs, any Apple chip (features from `sysctl`, `tools/cnc-chip.py`) and the comparison with x86 on Linux
+(`verify/compare.sh`): [docs/STATUS_2026-12-22_RU.md](docs/STATUS_2026-12-22_RU.md). `cnc_install` needs the chip key in
+`CNC_CHIP_KEY` (`cnc-lift --profile P --print-chip-key`).
+
 Requirements: Homebrew LLVM 22 (`llvm-config`), Xcode command line tools, llvm-mingw for the ARM64EC parts
 (`CNC_MINGW`). FEX sources (`third_party/fex`, read-only reference) are not part of this folder. No SOLIDWORKS
 binaries or derived executables are stored or produced here.

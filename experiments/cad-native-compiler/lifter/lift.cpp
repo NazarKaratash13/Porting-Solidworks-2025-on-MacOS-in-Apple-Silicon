@@ -13,12 +13,15 @@
 // consistent atomics, and a misaligned (split) lock deoptimizes to FEX.
 //
 // FP: with fpStrict, arithmetic that can produce a NaN is emitted as inline asm with the guest's operand order, so
-// LLVM's NaN-payload freedom (and commutation) cannot change bits; it runs under FPCR.AH=1 (set by the entry thunk),
-// which gives x86 NaN propagation and default-NaN rules. Rounding is round-to-nearest without FZ/DAZ: the thunk
+// LLVM's NaN-payload freedom (and commutation) cannot change bits. On chips with FEAT_AFP it runs under FPCR.AH=1 (set
+// by the entry thunk), which gives x86 NaN propagation and default-NaN rules; elsewhere NaN results are repaired on a
+// cold path (NaNMode). FPCR.AH=1 also makes FNEG and FABS keep the sign of a NaN, unlike the XORPS/ANDPS they would
+// be selected for, so sign-bit logic is kept opaque to LLVM (bitLogic) and main.cpp rejects code with FNEG/FABS. Rounding is round-to-nearest without FZ/DAZ: the thunk
 // checks FPCR (where FEX keeps MXCSR.RC/FZ/DAZ) and falls back to FEX otherwise. MXCSR exception flags are not
 // modelled, exactly as in FEX (it masks them out of STMXCSR).
 #include "lift.h"
 
+#include <array>
 #include <functional>
 
 #include "llvm/IR/Constants.h"
@@ -29,6 +32,8 @@
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/IntrinsicsAArch64.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/MC/MCInstrDesc.h"
 #include "llvm/MC/MCInstrInfo.h"
@@ -120,11 +125,18 @@ static bool gprMnemonic(const std::string& mn, std::string& op, int& bits) {
 namespace {
 
 constexpr int64_t kUnknown = INT64_MIN;
+using StackRegs = std::array<int64_t, 16>;
 
 struct Analysis {
   std::map<uint64_t, Insn> insns;
   std::map<uint64_t, Block> blocks;
-  std::map<uint64_t, int64_t> rspOff, rbpOff;  // before each instruction; kUnknown if not static
+  // Per instruction, before it: offset of each GPR from RSP at entry when the register provably holds a stack
+  // address (RSP, a frame pointer, MSVC's "mov rax, rsp" / "lea r11, [rsp+N]"), else kUnknown.
+  std::map<uint64_t, StackRegs> off;
+  std::map<uint64_t, uint32_t> gprLiveIn;       // block -> live guest GPRs
+  std::set<uint64_t> exits;                     // branch targets outside the function: leave to FEX there
+  std::map<uint64_t, std::vector<uint64_t>> tables;  // recognised jump-table branches -> possible targets
+  std::map<uint64_t, int64_t> chkstk;           // calls to __chkstk (stack probe): bytes the next SUB RSP takes
   std::set<uint64_t> deopt;                     // instructions that leave to FEX
   std::map<uint64_t, std::string> deoptWhy;
   std::set<uint64_t> flagsLiveBefore;  // instructions before which EFLAGS are live (deopt there: precise exit)
@@ -132,8 +144,7 @@ struct Analysis {
   bool frameEscapes = false, hasCalls = false, dynamicFrameAccess = false, straddle = false;
   std::string fail;
   void resetStack() {
-    rspOff.clear();
-    rbpOff.clear();
+    off.clear();
     flagsLiveBefore.clear();
     minRsp = 0;
     frameEscapes = dynamicFrameAccess = straddle = false;
@@ -148,23 +159,27 @@ static bool supported(const std::string& name);
 class FnLifter {
  public:
   FnLifter(const PEImage& pe, X86Decoder& dec, Module& m, const LiftOptions& opt, const std::set<uint32_t>& known,
-           FunctionResult& res)
-      : pe_(pe), dec_(dec), m_(m), ctx_(m.getContext()), opt_(opt), known_(known), res_(res), B_(ctx_) {}
+           const std::set<uint32_t>& noCall, FunctionResult& res)
+      : pe_(pe), dec_(dec), m_(m), ctx_(m.getContext()), opt_(opt), known_(known), noCall_(noCall), res_(res), B_(ctx_) {}
 
-  bool run(uint32_t entry);
+  bool run(uint32_t entry, const Continuation* cont);
 
  private:
   // ---- analysis
   bool discover(uint32_t entry);
+  bool synchronousHandler(uint32_t handler) const;
+  int64_t stackProbe(const Insn& call, uint64_t target) const;
+  bool jumpTable(uint64_t jmp, std::vector<uint64_t>& targets) const;
   bool stackAnalysis();
+  int64_t probeBefore(uint64_t a) const;
   bool flagsLiveness();  // the entry must not have live status flags; classifies deopt exits
   bool gprLiveness();    // registers read before written at the entry (R10 is clobbered by the EC entry path)
   std::vector<Opnd> operands(const Insn& in) const;
   MemRef memRef(const Insn& in, unsigned mi) const;
   uint64_t target(const Insn& in) const { return in.addr + in.len + in.mi.getOperand(0).getImm(); }
   bool isFunctionStart(uint64_t rva) const {
-    return pe_.exportsByRVA.count((uint32_t)rva) || (pe_.functionFor((uint32_t)rva) &&
-                                                     pe_.functionFor((uint32_t)rva)->begin == rva);
+    const RuntimeFunction* f = pe_.functionFor((uint32_t)rva);
+    return pe_.exportsByRVA.count((uint32_t)rva) || (f && f->begin == rva && !f->primary);
   }
 
   // ---- emission
@@ -229,6 +244,9 @@ class FnLifter {
 
   bool liftInsn(const Insn& in, uint64_t next, bool& terminated);
   Value* fpAsm(const char* tmpl, Type* rt, std::initializer_list<Value*> args);
+  Value* fixNaN(Value* r, Value* a, Value* b);  // NaNMode::Fixup; b is null for one-operand instructions
+  Value* bitLogic(const char* insn, Value* a, Value* b);  // 128-bit AND/BIC/EOR/ORR
+  bool liftExtra(const Insn& in, const std::string& mn, const std::string& form, const std::vector<Opnd>& ops);
   Value* fpBin(const std::string& op, Value* a, Value* b);  // ADD/SUB/MUL/DIV in guest operand order
   bool checkAligned(const Insn& in, const Addr& a, unsigned bytes);  // misaligned -> deopt here
   Value* atomicRMW(const Insn& in, const Addr& a, AtomicRMWInst::BinOp op, Value* v, unsigned bits);
@@ -245,6 +263,7 @@ class FnLifter {
   void emitDeopt(uint64_t rva);
   void flushState(Value* base = nullptr);
   void reloadState(Value* base);
+  static constexpr unsigned kTebOffset = 144;  // offsetof(CNCState, teb)
   static constexpr unsigned kStateSize = 416;  // sizeof(CNCState)
   void flushFrame();
 
@@ -271,9 +290,13 @@ class FnLifter {
   LLVMContext& ctx_;
   const LiftOptions& opt_;
   const std::set<uint32_t>& known_;
+  const std::set<uint32_t>& noCall_;  // callees this function must not call natively (they would close a call cycle)
   FunctionResult& res_;
   IRBuilder<> B_;
   Analysis A_;
+
+  const Continuation* cont_ = nullptr;  // set when lifting from a return site instead of a function's entry
+  int64_t rspAtEntry() const { return cont_ ? cont_->off[RSP] : 0; }
 
   Function* F_ = nullptr;
   Value* st_ = nullptr;
@@ -342,7 +365,7 @@ MemRef FnLifter::memRef(const Insn& in, unsigned mi) const {
 // ------------------------------------------------------------------------------------------------ discovery
 static bool isCondJump(const std::string& n) { return n == "JCC_1" || n == "JCC_2" || n == "JCC_4"; }
 static bool isJump(const std::string& n) { return n == "JMP_1" || n == "JMP_2" || n == "JMP_4"; }
-static bool isRet(const std::string& n) { return n == "RET64" || n == "RET64i" || n == "RETI64"; }
+static bool isRet(const std::string& n) { return n == "RET64" || n == "RET64i" || n == "RETI64" || n == "RET64i32"; }
 static bool isCall(const std::string& n) { return n == "CALL64pcrel32"; }
 static bool mnemonicReadsCarry(const std::string& n) {
   return n.rfind("ADC", 0) == 0 || n.rfind("SBB", 0) == 0 || n.rfind("RCL", 0) == 0 || n.rfind("RCR", 0) == 0;
@@ -352,21 +375,139 @@ static bool isIndirectBranch(const std::string& n) {
          n == "JMP64r_REX" || n == "TAILJMPr64" || n == "TAILJMPm64";
 }
 
+static bool isIndirectJump(const std::string& n) { return isIndirectBranch(n) && n.rfind("CALL", 0) != 0; }
+static bool isTrap(const std::string& n) {
+  return n == "INT3" || n == "TRAP" || n == "UD2" || n == "HLT" || n == "INT";  // INT 29h: __fastfail
+}
+
+// Whether a function with this language-specific handler may be lifted. The handler matters only for exceptions that
+// arise in the function's own body. Lifted code has none of the synchronous kind: a throwing callee is always entered
+// from FEX, after the lifted activation has ended, with the guest frame, the return address and the non-volatile
+// registers exactly as the unwinder expects. So C++ handlers (__CxxFrameHandler*, which only see C++ throws under
+// /EHsc) and /GS cookie checks are fine. __try/__except and __finally (__C_specific_handler) can depend on a memory
+// fault inside the body, which lifted code cannot report with an x64 context: not lifted. Anything not positively
+// identified is refused.
+bool FnLifter::synchronousHandler(uint32_t handler) const {
+  std::set<uint32_t> seen;
+  std::vector<uint32_t> work{handler};
+  while (!work.empty()) {
+    uint32_t f = pe_.throughJumpThunks(work.back());
+    work.pop_back();
+    if (!seen.insert(f).second) continue;
+    if (seen.size() > 16) return false;
+    if (auto* ie = pe_.importThunk(f)) {
+      if (ie->name.rfind("__CxxFrameHandler", 0) != 0) return false;
+      continue;
+    }
+    // __security_check_cookie: ends the process on a mismatch, otherwise does nothing
+    static const uint8_t cookie[] = {0x75, 0x10, 0x48, 0xC1, 0xC1, 0x10, 0x66, 0xF7, 0xC1, 0xFF, 0xFF, 0x75, 0x01, 0xC3};
+    uint8_t head[7 + sizeof cookie];
+    if (pe_.read(f, head, sizeof head) && !memcmp(head, "\x48\x3B\x0D", 3) && !memcmp(head + 7, cookie, sizeof cookie))
+      continue;
+    auto ranges = pe_.functionRanges(f);
+    if (ranges.empty()) continue;  // a leaf without unwind info calls nothing
+    for (auto& [lo, hi] : ranges)
+      for (uint32_t a = lo; a < hi;) {
+        uint8_t buf[16];
+        pe_.read(a, buf, 16);
+        Insn in;
+        if (!dec_.decode(buf, 16, a, in)) return false;
+        if (isIndirectBranch(in.name)) return false;
+        if (isCall(in.name) || isJump(in.name)) {
+          uint32_t t = (uint32_t)target(in);
+          if (t < lo || t >= hi) work.push_back(t);
+        }
+        a += in.len;
+      }
+  }
+  return true;
+}
+
+// MSVC's stack probe: "mov eax, N; call __chkstk; sub rsp, rax". The probe only touches the pages of the new frame,
+// which the gateway has already done for the whole reserve, and preserves every register. Returns N, or 0.
+int64_t FnLifter::stackProbe(const Insn& call, uint64_t t) const {
+  static const uint8_t sig[] = {0x48, 0x83, 0xEC, 0x10, 0x4C, 0x89, 0x14, 0x24, 0x4C, 0x89, 0x5C, 0x24, 0x08, 0x4D, 0x33, 0xDB};
+  uint8_t b[sizeof sig];
+  if (!pe_.read(pe_.throughJumpThunks((uint32_t)t), b, sizeof b) || memcmp(b, sig, sizeof b)) return 0;
+  uint8_t m[5], s[3];
+  uint32_t a = (uint32_t)call.addr;
+  if (a < 5 || !pe_.read(a - 5, m, 5) || m[0] != 0xB8 || !A_.insns.count(a - 5)) return 0;
+  if (!pe_.read(a + call.len, s, 3) || memcmp(s, "\x48\x2B\xE0", 3)) return 0;
+  uint32_t n;
+  memcpy(&n, m + 1, 4);
+  return n < (1u << 20) ? n : 0;
+}
+
+// MSVC switch: [movzx i, byte [B + i + T2]]; mov t, dword [B + i*4 + T]; add t, B; jmp t, with B = the image base, after
+// "cmp i, N; ja default". Only candidates are collected here: the emitted code switches on the branch address it
+// really computed and leaves to FEX if that is not among them, so a misread table cannot change behaviour.
+bool FnLifter::jumpTable(uint64_t jmp, std::vector<uint64_t>& targets) const {
+  auto it = A_.insns.find(jmp);
+  std::vector<const Insn*> back;  // the straight-line code before the branch, nearest first
+  while (it != A_.insns.begin() && back.size() < 16) {
+    auto cur = it--;
+    if (it->first + it->second.len != cur->first) break;
+    back.push_back(&it->second);
+  }
+  int64_t table = -1, bytes = -1, bound = -1;
+  bool above = false;
+  for (const Insn* in : back) {
+    auto ops = operands(*in);
+    if (table < 0 && in->name == "MOV32rm") {
+      MemRef m = memRef(*in, ops[1].mi);
+      if (m.scale != 4 || m.index.k != RegRef::Gpr || m.base.k != RegRef::Gpr) return false;
+      table = m.disp;
+    } else if (table >= 0 && bytes < 0 && bound < 0 && in->name == "MOVZX32rm8") {
+      MemRef m = memRef(*in, ops[1].mi);
+      if (m.scale == 1 && m.index.k == RegRef::Gpr && m.base.k == RegRef::Gpr && m.disp > 0) bytes = m.disp;
+    } else if (isCondJump(in->name) && in->mi.getOperand(1).getImm() == 7) {
+      above = true;
+    } else if (above && in->name.rfind("CMP", 0) == 0 && ops.back().k == Opnd::Imm) {
+      bound = ops.back().imm;
+      break;
+    }
+  }
+  if (table <= 0 || bound < 0 || bound > 4095) return false;
+  int64_t n = bound + 1;
+  if (bytes > 0) {
+    int64_t mx = 0;
+    for (int64_t i = 0; i < n; i++) {
+      uint8_t v;
+      if (!pe_.read((uint32_t)(bytes + i), &v, 1)) return false;
+      mx = std::max<int64_t>(mx, v);
+    }
+    n = mx + 1;
+  }
+  for (int64_t i = 0; i < n; i++) {
+    uint32_t t;
+    if (!pe_.read((uint32_t)(table + 4 * i), &t, 4)) return false;
+    targets.push_back(t);
+  }
+  return true;
+}
+
 bool FnLifter::discover(uint32_t entry) {
-  const RuntimeFunction* rf = pe_.functionFor(entry);
-  uint64_t lo = entry, hi = rf ? rf->end : UINT64_MAX;
-  if (rf && rf->begin != entry) {
+  const RuntimeFunction* rf = pe_.functionFor(cont_ ? cont_->function : entry);
+  if (!cont_ && rf && rf->begin != entry) {
     A_.fail = "entry is inside another function's .pdata range";
     return false;
   }
-  if (rf && (rf->unwindFlags & 3)) {
-    A_.fail = "function has an exception/termination handler (SEH)";
+  if (rf && rf->primary) {
+    A_.fail = "fragment of another function (chained unwind info)";
     return false;
   }
-  if (rf && (rf->unwindFlags & 4)) {
-    A_.fail = "chained unwind info";
+  if (rf && (rf->unwindFlags & 3) && !synchronousHandler(rf->handler)) {
+    A_.fail = "function has a structured exception handler (__try)";
     return false;
   }
+  const uint64_t start = cont_ ? cont_->function : entry;
+  auto ranges = pe_.functionRanges((uint32_t)start);
+  auto inside = [&](uint64_t a) {
+    if (ranges.empty()) return a >= start && pe_.isExec((uint32_t)a);
+    for (auto& [lo, hi] : ranges)
+      if (a >= lo && a < hi) return true;
+    return false;
+  };
   std::vector<uint64_t> work{entry};
   std::set<uint64_t> leaders{entry};
   while (!work.empty()) {
@@ -374,10 +515,11 @@ bool FnLifter::discover(uint32_t entry) {
     work.pop_back();
     while (true) {
       if (A_.insns.count(a)) break;
-      if (a < lo || a >= hi || !pe_.isExec((uint32_t)a)) {
-        A_.fail = "control flow leaves the function's code range";
+      if (A_.insns.size() > 200000) {
+        A_.fail = "function too large";
         return false;
       }
+      if (!inside(a)) break;  // after a call that does not return: the block ends there (exit at that address)
       uint8_t buf[16];
       pe_.read((uint32_t)a, buf, 16);
       Insn in;
@@ -395,40 +537,62 @@ bool FnLifter::discover(uint32_t entry) {
         A_.deoptWhy[a] = n;
         leaders.insert(next);
       }
-      if (isRet(n) || n == "INT3" || n == "TRAP" || n == "UD2" || n == "HLT") break;
+      if (isRet(n) || isTrap(n)) break;
       if (isIndirectBranch(n)) {
+        std::vector<uint64_t> targets;
+        if (n == "JMP64r" && jumpTable(a, targets) &&
+            std::all_of(targets.begin(), targets.end(), [&](uint64_t t) { return inside(t); })) {
+          A_.deopt.erase(a);
+          A_.tables[a] = targets;
+          for (uint64_t t : targets) {
+            leaders.insert(t);
+            res_.blockStarts.push_back((uint32_t)t);
+            work.push_back(t);
+          }
+          break;
+        }
         A_.deopt.insert(a);
         A_.deoptWhy[a] = n;
-        if (n.rfind("JMP", 0) == 0 || n.rfind("TAILJMP", 0) == 0) break;
+        if (isIndirectJump(n) || cont_) break;  // the return site is an entry of its own
         a = next;
         leaders.insert(a);
         continue;
       }
       if (isJump(n) || isCondJump(n)) {
         uint64_t t = target(in);
-        bool tail = isJump(n) && (t < lo || t >= hi || (t != entry && isFunctionStart(t)));
-        if (tail) {  // tail call: leave to FEX (or to a lifted function) at this jump
+        bool outside = !inside(t) || (t != start && isFunctionStart(t));
+        if (isJump(n) && outside) {  // tail call: leave to FEX (or to a lifted function) at this jump
           A_.deopt.insert(a);
           A_.deoptWhy[a] = "tail-jmp";
           break;
         }
-        leaders.insert(t);
-        res_.blockStarts.push_back((uint32_t)t);  // a jump target (fall-through leaders are not listed)
-        work.push_back(t);
+        if (outside) A_.exits.insert(t);  // conditional tail call, or code split off without chained unwind info
+        else {
+          leaders.insert(t);
+          res_.blockStarts.push_back((uint32_t)t);  // a jump target (fall-through leaders are not listed)
+          work.push_back(t);
+        }
         if (isJump(n)) break;
         leaders.insert(next);
         a = next;
         continue;
       }
       if (isCall(n)) {
-        A_.hasCalls = true;
         uint64_t t = target(in);
-        res_.callees.insert((uint32_t)t);
-        if (!known_.count((uint32_t)t)) {
-          A_.deopt.insert(a);
-          A_.deoptWhy[a] = "call outside the artifact";
-        }
         leaders.insert(next);
+        if (int64_t probe = stackProbe(in, t)) {
+          A_.chkstk[a] = probe;
+        } else {
+          A_.hasCalls = true;
+          uint32_t callee = pe_.throughJumpThunks((uint32_t)t);
+          res_.callees.insert(callee);
+          if (!known_.count(callee) || noCall_.count(callee)) {
+            A_.deopt.insert(a);
+            A_.deoptWhy[a] = noCall_.count(callee) ? "call that would make the stack reserve unbounded"
+                                                   : "call outside the artifact";
+            if (cont_) break;
+          }
+        }
       }
       a = next;
     }
@@ -447,11 +611,14 @@ bool FnLifter::discover(uint32_t entry) {
       b.insns.push_back(cur);
       uint64_t next = cur + in.len;
       const std::string& n = in.name;
-      bool term = isRet(n) || n == "INT3" || n == "TRAP" || n == "UD2" || n == "HLT" || isJump(n) ||
-                  isCondJump(n) || A_.deopt.count(cur);
-      if (isCondJump(n)) b.succs = {target(in), next};
+      bool term = isRet(n) || isTrap(n) || isJump(n) || isCondJump(n) || A_.deopt.count(cur) || A_.tables.count(cur);
+      if (A_.tables.count(cur)) {
+        std::set<uint64_t> uniq(A_.tables[cur].begin(), A_.tables[cur].end());
+        b.succs.assign(uniq.begin(), uniq.end());
+      } else if (isCondJump(n)) b.succs = {target(in), next};
       else if (isJump(n) && !A_.deopt.count(cur)) b.succs = {target(in)};
-      else if (A_.deopt.count(cur) && !isJump(n) && !isIndirectBranch(n) && !isRet(n) && A_.insns.count(next))
+      else if (A_.deopt.count(cur) && !isJump(n) && !isIndirectJump(n) && !isRet(n) && !isTrap(n) &&
+               A_.insns.count(next))
         b.succs = {next};  // guest control continues here, in FEX
       if (term) {
         b.end = next;
@@ -480,157 +647,151 @@ bool FnLifter::discover(uint32_t entry) {
   return true;
 }
 
-// RSP/RBP offsets relative to RSP at entry, per instruction (forward dataflow over the CFG).
+// Registers that hold stack addresses, as offsets from RSP at entry (forward dataflow over the CFG), and whether the
+// frame's address can be seen by anything but accesses at static offsets.
 bool FnLifter::stackAnalysis() {
   A_.resetStack();
-  std::map<uint64_t, std::pair<int64_t, int64_t>> in;  // block -> (rsp, rbp)
+  res_.returnSites.clear();
+  std::map<uint64_t, StackRegs> in;
   uint64_t entry = res_.rva;
-  in[entry] = {0, kUnknown};
+  StackRegs init;
+  init.fill(kUnknown);
+  init[RSP] = 0;
+  if (cont_) {
+    std::copy(cont_->off, cont_->off + 16, init.begin());
+    A_.minRsp = init[RSP];
+    A_.frameEscapes = true;  // the frame is live in memory, and the function has made a call
+  }
+  in[entry] = init;
   std::vector<uint64_t> work{entry};
   while (!work.empty()) {
     uint64_t b = work.back();
     work.pop_back();
-    auto [rsp, rbp] = in[b];
+    StackRegs r = in[b];
     bool leftToFex = false;
     for (uint64_t a : A_.blocks[b].insns) {
       const Insn& ins = A_.insns[a];
-      A_.rspOff[a] = rsp;
-      A_.rbpOff[a] = rbp;
+      A_.off[a] = r;
       if (A_.deopt.count(a)) {  // control leaves to FEX here
+        if (isCall(ins.name) || (isIndirectBranch(ins.name) && !isIndirectJump(ins.name))) {
+          // ...and comes back at the next instruction with the callee-saved registers intact
+          Continuation c;
+          c.function = cont_ ? cont_->function : res_.rva;
+          std::copy(r.begin(), r.end(), c.off);
+          for (int g : {RAX, RCX, RDX, R8, R9, R10, R11}) c.off[g] = kUnknown;
+          res_.returnSites[(uint32_t)(a + ins.len)] = c;
+        }
         leftToFex = true;
         break;
       }
-      auto [mn, form] = splitName(ins.name);
+      const std::string& n = ins.name;
       auto ops = operands(ins);
-      auto isReg = [&](const Opnd& o, int idx, int bits = 64) {
-        return o.k == Opnd::Reg && o.r.k == RegRef::Gpr && o.r.idx == idx && o.r.bits == bits;
-      };
-      // Uses of RSP/RBP as values (anything but a memory base) let the frame address escape.
-      for (size_t k = 0; k < ops.size(); k++) {
-        if (ops[k].k == Opnd::Mem) {
-          MemRef m = memRef(ins, ops[k].mi);
-          bool rspBase = m.base.k == RegRef::Gpr && m.base.idx == RSP;
-          bool rbpBase = m.base.k == RegRef::Gpr && m.base.idx == RBP && rbp != kUnknown;
-          if ((rspBase || rbpBase) && m.index.k != RegRef::None) A_.dynamicFrameAccess = true;
-          if (m.index.k == RegRef::Gpr && (m.index.idx == RSP || (m.index.idx == RBP && rbp != kUnknown)))
-            A_.dynamicFrameAccess = true;
-          if ((rspBase || rbpBase) && mn.rfind("LEA", 0) == 0) A_.frameEscapes = true;
-        }
-      }
-      // Effects on RSP/RBP.
-      int64_t nrsp = rsp, nrbp = rbp;
-      bool writesRsp = false, writesRbp = false;
-      if (ins.name == "PUSH64r" || ins.name == "PUSH64i32" || ins.name == "PUSH64i8" || ins.name == "PUSH64rmm" ||
-          ins.name == "PUSH64rmr") {
-        nrsp = rsp == kUnknown ? kUnknown : rsp - 8;
-        writesRsp = true;
-        if (ops.size() && isReg(ops[0], RSP)) A_.frameEscapes = true;
-        if (ops.size() && isReg(ops[0], RBP) && rbp != kUnknown) A_.frameEscapes = true;
-      } else if (ins.name == "POP64r") {
-        nrsp = rsp == kUnknown ? kUnknown : rsp + 8;
-        writesRsp = true;
-        if (ops.size() && ops[0].k == Opnd::Reg && ops[0].r.k == RegRef::Gpr && ops[0].r.idx == RBP) {
-          nrbp = kUnknown;
-          writesRbp = true;
-        }
-      } else if (isCall(ins.name) || isRet(ins.name)) {
-        // a call leaves RSP balanced; ret ends the path
-      } else {
-        // generic: explicit register defs and uses of RSP/RBP
-        const MCInstrDesc& d = dec_.mii().get(ins.mi.getOpcode());
-        unsigned ndefs = d.getNumDefs();
-        for (size_t k = 0; k < ops.size(); k++) {
-          if (ops[k].k != Opnd::Reg || ops[k].r.k != RegRef::Gpr) continue;
-          bool isDef = false;
-          // map Opnd index back to MCOperand index: memory refs take 5
-          unsigned mcidx = 0;
-          for (size_t q = 0; q < k; q++) mcidx += ops[q].k == Opnd::Mem ? 5 : 1;
-          isDef = mcidx < ndefs;
-          int idx = ops[k].r.idx;
-          if (idx != RSP && !(idx == RBP)) continue;
-          if (isDef) {
-            if (idx == RSP) writesRsp = true;
-            else writesRbp = true;
-          } else if (!(mcidx < ndefs + 1 && d.getOperandConstraint(mcidx, MCOI::TIED_TO) >= 0)) {
-            // a read of RSP (or of a frame-pointer RBP) as data
-            if (idx == RSP || rbp != kUnknown) {
-              bool selfUpdate = (ins.name.rfind("SUB64ri", 0) == 0 || ins.name.rfind("ADD64ri", 0) == 0);
-              bool movToRbp = ins.name == "MOV64rr" && k == 1 && ops[0].k == Opnd::Reg && ops[0].r.idx == RBP;
-              bool movFromRbp = ins.name == "MOV64rr" && k == 1 && idx == RBP && ops[0].k == Opnd::Reg &&
-                                ops[0].r.idx == RSP;
-              if (!selfUpdate && !movToRbp && !movFromRbp) A_.frameEscapes = true;
-            }
-          }
-        }
-        if (writesRsp) {
-          if ((ins.name == "SUB64ri8" || ins.name == "SUB64ri32" || ins.name == "SUB64ri") && isReg(ops[0], RSP))
-            nrsp = rsp == kUnknown ? kUnknown : rsp - ops[2].imm;
-          else if ((ins.name == "ADD64ri8" || ins.name == "ADD64ri32" || ins.name == "ADD64ri") && isReg(ops[0], RSP))
-            nrsp = rsp == kUnknown ? kUnknown : rsp + ops[2].imm;
-          else if (ins.name == "LEA64r" && isReg(ops[0], RSP)) {
-            MemRef m = memRef(ins, ops[1].mi);
-            if (m.base.k == RegRef::Gpr && m.index.k == RegRef::None && m.base.idx == RSP && rsp != kUnknown)
-              nrsp = rsp + m.disp;
-            else if (m.base.k == RegRef::Gpr && m.index.k == RegRef::None && m.base.idx == RBP && rbp != kUnknown)
-              nrsp = rbp + m.disp;
-            else nrsp = kUnknown;
-          } else if (ins.name == "MOV64rr" && isReg(ops[0], RSP) && isReg(ops[1], RBP))
-            nrsp = rbp;
-          else nrsp = kUnknown;
-        }
-        if (writesRbp) {
-          if (ins.name == "MOV64rr" && isReg(ops[0], RBP) && isReg(ops[1], RSP)) nrbp = rsp;
-          else if (ins.name == "LEA64r" && isReg(ops[0], RBP)) {
-            MemRef m = memRef(ins, ops[1].mi);
-            nrbp = (m.base.k == RegRef::Gpr && m.base.idx == RSP && m.index.k == RegRef::None && rsp != kUnknown)
-                       ? rsp + m.disp
-                       : kUnknown;
-          } else nrbp = kUnknown;
-        }
-      }
-      if (nrsp == kUnknown) {
-        A_.fail = "RSP is not statically known at " + std::to_string(a);
-        return false;
-      }
-      if (nrsp < A_.minRsp) A_.minRsp = nrsp;
-      // frame extents of static accesses
+      auto off = [&](const RegRef& g) { return g.k == RegRef::Gpr && g.bits == 64 ? r[g.idx] : kUnknown; };
+      auto tracked = [&](const RegRef& g) { return g.k == RegRef::Gpr && r[g.idx] != kUnknown; };
+      bool lea = n.rfind("LEA", 0) == 0;
       for (auto& o : ops)
         if (o.k == Opnd::Mem) {
           MemRef m = memRef(ins, o.mi);
-          int64_t base = kUnknown;
-          if (m.base.k == RegRef::Gpr && m.base.idx == RSP) base = rsp;
-          if (m.base.k == RegRef::Gpr && m.base.idx == RBP && rbp != kUnknown) base = rbp;
-          if (base != kUnknown && m.index.k == RegRef::None && mn.rfind("LEA", 0) != 0) {
-            int64_t lo = base + m.disp, hi = lo + 16;  // conservative width
+          if (tracked(m.index) || (tracked(m.base) && (m.index.k != RegRef::None || m.base.bits != 64))) {
+            A_.dynamicFrameAccess = true;  // an address inside the frame that is not static
+            if (lea) A_.frameEscapes = true;
+          } else if (!lea && off(m.base) != kUnknown) {  // extent of a static access
+            int64_t lo = off(m.base) + m.disp, hi = lo + 16;  // conservative width
             if (lo < A_.minRsp) A_.minRsp = lo;
             if (lo < 0 && hi > 0 && lo + 8 > 0) A_.straddle = true;
           }
         }
-      if (isRet(ins.name) && rsp != 0) {
-        A_.fail = "unbalanced stack at ret";
+      StackRegs nr = r;
+      if (A_.chkstk.count(a)) {
+        // no effect: the probe preserves every register
+      } else if (isCall(n)) {
+        for (int g : {RCX, RDX, R8, R9})
+          if (r[g] != kUnknown) A_.frameEscapes = true;  // passed to the callee
+        for (int g : {RAX, RCX, RDX, R8, R9, R10, R11}) nr[g] = kUnknown;
+      } else if (isRet(n)) {
+        if (r[RSP] != 0) {
+          A_.fail = "unbalanced stack at ret";
+          return false;
+        }
+      } else if (n == "PUSH64r" || n == "PUSH64i32" || n == "PUSH64i8") {
+        nr[RSP] -= 8;
+        if (n == "PUSH64r" && tracked(ops[0].r)) A_.frameEscapes = true;
+      } else if (n == "POP64r") {
+        nr[RSP] += 8;
+        nr[ops[0].r.idx] = kUnknown;
+      } else if ((n == "MOV64rr" || n == "MOV64rr_REV") && ops[1].r.k == RegRef::Gpr) {
+        nr[ops[0].r.idx] = r[ops[1].r.idx];
+      } else if (n.rfind("ADD64ri", 0) == 0 || n.rfind("SUB64ri", 0) == 0) {
+        int64_t v = r[ops[1].r.idx];
+        nr[ops[0].r.idx] = v == kUnknown ? kUnknown : n[0] == 'A' ? v + ops[2].imm : v - ops[2].imm;
+      } else if (n == "SUB64rr_REV" && ops[0].r.idx == RSP && ops[2].r.idx == RAX && probeBefore(a)) {
+        nr[RSP] = r[RSP] - probeBefore(a);
+      } else if (n == "LEA64r") {
+        MemRef m = memRef(ins, ops[1].mi);
+        nr[ops[0].r.idx] = m.index.k == RegRef::None && off(m.base) != kUnknown ? off(m.base) + m.disp : kUnknown;
+      } else {
+        // Anything else that reads a stack address as data lets it escape; anything written is no longer tracked.
+        const MCInstrDesc& d = dec_.mii().get(ins.mi.getOpcode());
+        bool selfZero = (n.rfind("XOR32rr", 0) == 0 || n.rfind("XOR64rr", 0) == 0 || n.rfind("SUB32rr", 0) == 0 ||
+                         n.rfind("SUB64rr", 0) == 0) && ops[1].r.idx == ops[2].r.idx;
+        unsigned mcidx = 0;
+        for (auto& o : ops) {
+          bool isDef = mcidx < d.getNumDefs();
+          mcidx += o.k == Opnd::Mem ? 5 : 1;
+          if (o.k != Opnd::Reg || o.r.k != RegRef::Gpr) continue;
+          if (isDef) {
+            if (o.r.bits < 32 && r[o.r.idx] != kUnknown) A_.frameEscapes = true;  // partial write of an address
+            nr[o.r.idx] = kUnknown;
+          } else if (tracked(o.r) && !selfZero) A_.frameEscapes = true;
+        }
+        for (MCPhysReg q : d.implicit_uses())
+          if (tracked(regRef(dec_.regName(q)))) A_.frameEscapes = true;
+        for (MCPhysReg q : d.implicit_defs()) {
+          RegRef g = regRef(dec_.regName(q));
+          if (g.k == RegRef::Gpr) nr[g.idx] = kUnknown;
+        }
+      }
+      if (nr[RSP] == kUnknown) {
+        A_.fail = "RSP is not statically known";
         return false;
       }
-      rsp = nrsp;
-      rbp = nrbp;
+      if (nr[RSP] < A_.minRsp) A_.minRsp = nr[RSP];
+      r = nr;
     }
-    const Block& blk = A_.blocks[b];
-    for (uint64_t s : blk.succs) {
-      if (leftToFex) break;  // what follows runs in FEX
+    if (leftToFex) continue;  // what follows runs in FEX
+    for (uint64_t s : A_.blocks[b].succs) {
       if (!A_.blocks.count(s)) continue;
       auto it = in.find(s);
       if (it == in.end()) {
-        in[s] = {rsp, rbp};
+        in[s] = r;
         work.push_back(s);
-      } else if (it->second.first != rsp) {
+        continue;
+      }
+      if (it->second[RSP] != r[RSP]) {
         A_.fail = "RSP differs between paths";
         return false;
-      } else if (it->second.second != rbp && it->second.second != kUnknown) {
-        it->second.second = kUnknown;
-        work.push_back(s);
       }
+      bool changed = false;
+      for (int g = 0; g < 16; g++)
+        if (it->second[g] != r[g]) {
+          // a stack address on one path only: untracked from here on, so it must not be used as one again
+          if (A_.gprLiveIn[s] >> g & 1) A_.frameEscapes = true;
+          if (it->second[g] != kUnknown) {
+            it->second[g] = kUnknown;
+            changed = true;
+          }
+        }
+      if (changed) work.push_back(s);
     }
   }
   return true;
+}
+
+// Size of the stack probe the instruction at `a` follows ("sub rsp, rax" after __chkstk), or 0.
+int64_t FnLifter::probeBefore(uint64_t a) const {
+  for (auto& [c, n] : A_.chkstk)
+    if (c + A_.insns.at(c).len == a) return n;
+  return 0;
 }
 
 // Boolean liveness of the status flags over the guest CFG (including code after deopt points, which FEX runs).
@@ -679,7 +840,7 @@ bool FnLifter::flagsLiveness() {
     for (auto it = A_.blocks.rbegin(); it != A_.blocks.rend(); ++it) {
       const Block& b = it->second;
       bool live = false;
-      for (uint64_t s : b.succs) live = live || liveIn[s];
+      for (uint64_t s : b.succs) live = live || liveIn[s] || A_.exits.count(s);
       for (auto r = b.insns.rbegin(); r != b.insns.rend(); ++r) {
         const Insn& in = A_.insns[*r];
         if (kills(in)) live = false;
@@ -691,13 +852,14 @@ bool FnLifter::flagsLiveness() {
       }
     }
   }
-  if (liveIn[res_.rva]) {
+  if (liveIn[res_.rva] && !cont_) {  // after a call the flags are dead by the ABI
     A_.fail = "status flags are read before being written";
     return false;
   }
+  A_.flagsLiveBefore.insert(A_.exits.begin(), A_.exits.end());  // unknown code: hand over the exact flags
   for (auto& [start, b] : A_.blocks) {
     bool live = false;
-    for (uint64_t s : b.succs) live = live || liveIn[s];
+    for (uint64_t s : b.succs) live = live || liveIn[s] || A_.exits.count(s);
     for (auto r = b.insns.rbegin(); r != b.insns.rend(); ++r) {
       const Insn& in = A_.insns[*r];
       if (kills(in)) live = false;
@@ -712,17 +874,19 @@ bool FnLifter::flagsLiveness() {
 // (8/16-bit) writes are read-modify-write; calls, returns and tail jumps follow the Windows x64 ABI; anything that
 // leaves to unknown code (indirect branches, traps) uses every register.
 bool FnLifter::gprLiveness() {
-  constexpr uint32_t kAll = 0xffff;
   constexpr uint32_t kArgs = (1u << RCX) | (1u << RDX) | (1u << R8) | (1u << R9) | (1u << RSP);
   constexpr uint32_t kSaved = (1u << RBX) | (1u << RBP) | (1u << RDI) | (1u << RSI) | (1u << R12) | (1u << R13) |
                               (1u << R14) | (1u << R15) | (1u << RSP);
   constexpr uint32_t kVolatile = (1u << RAX) | (1u << RCX) | (1u << RDX) | (1u << R8) | (1u << R9) | (1u << R10) |
                                  (1u << R11);
+  // Code reached through an exit may read anything this function has set up. R10 and R11 are left out: compilers never
+  // read them before writing them, so there they can only matter if this function writes them first.
+  constexpr uint32_t kOutside = 0xffff & ~(1u << R10) & ~(1u << R11);
   auto effects = [&](const Insn& in, uint32_t& use, uint32_t& def) {
     use = def = 0;
     const std::string& n = in.name;
     if (isCall(n)) {
-      use = kArgs;
+      use = cont_ ? kArgs | kSaved : kArgs;
       def = kVolatile;
       return;
     }
@@ -734,8 +898,26 @@ bool FnLifter::gprLiveness() {
       use = kArgs | kSaved;
       return;
     }
-    if (isIndirectBranch(n) || n == "INT3" || n == "TRAP" || n == "UD2" || n == "HLT") {
-      use = kAll;
+    if (A_.chkstk.count(in.addr)) {
+      use = 1u << RAX;
+      return;
+    }
+    if (isIndirectBranch(n) && !A_.tables.count(in.addr)) {
+      // An x64 callee finds its arguments, the callee-saved registers and at most RAX (vararg count, CFG target);
+      // the ABI gives R10 and R11 no meaning at a call or a tail jump.
+      use = kArgs | (1u << RAX);
+      if (isIndirectJump(n) || cont_) use |= kSaved;
+      else def = kVolatile;
+      auto addMem = [&](unsigned reg) {
+        RegRef g = regRef(dec_.regName(reg));
+        if (g.k == RegRef::Gpr) use |= 1u << g.idx;
+      };
+      for (unsigned i = 0; i < in.mi.getNumOperands(); i++)
+        if (in.mi.getOperand(i).isReg() && in.mi.getOperand(i).getReg()) addMem(in.mi.getOperand(i).getReg());
+      return;
+    }
+    if (isTrap(n)) {
+      use = kArgs | kSaved;
       return;
     }
     auto addReg = [&](unsigned reg, bool isDef) {
@@ -772,7 +954,7 @@ bool FnLifter::gprLiveness() {
     for (auto it = A_.blocks.rbegin(); it != A_.blocks.rend(); ++it) {
       const Block& b = it->second;
       uint32_t live = 0;
-      for (uint64_t s : b.succs) live |= liveIn[s];
+      for (uint64_t s : b.succs) live |= A_.exits.count(s) ? kOutside : liveIn[s];
       for (auto r = b.insns.rbegin(); r != b.insns.rend(); ++r) {
         uint32_t use, def;
         effects(A_.insns[*r], use, def);
@@ -784,6 +966,7 @@ bool FnLifter::gprLiveness() {
       }
     }
   }
+  A_.gprLiveIn = liveIn;
   res_.entryLiveGprs = liveIn[res_.rva] & ~(1u << RSP);
   if (res_.entryLiveGprs & (1u << R10)) {
     A_.fail = "R10 is read before written (the ARM64EC entry path clobbers it)";
@@ -834,7 +1017,7 @@ static const std::set<std::string>& supportedSet() {
                         "DIV32m", "DIV64m", "IDIV32m", "IDIV64m", "PUSH64r", "POP64r", "PUSH64i8", "PUSH64i32",
                         "SETCCr", "SETCCm", "JCC_1", "JCC_2", "JCC_4", "JMP_1", "JMP_2", "JMP_4", "RET64",
                         "CALL64pcrel32", "NOOP", "NOOPW", "NOOPL", "NOOPQ", "XCHG32rm", "XCHG64rm", "XCHG8rm",
-                        "XCHG16rm", "XCHG32rr", "XCHG64rr", "XCHG64ar", "XCHG32ar", "XADD32rm", "XADD64rm",
+                        "XCHG16rm", "XCHG8rr", "XCHG16rr", "XCHG16ar", "XCHG32rr", "XCHG64rr", "XCHG64ar", "XCHG32ar", "XADD32rm", "XADD64rm",
                         "LCMPXCHG32", "LCMPXCHG64", "CMPXCHG32rm", "CMPXCHG64rm", "MFENCE", "LFENCE", "SFENCE",
                         "PAUSE", "BSWAP32r", "BSWAP64r", "CLD", "LOCK_PREFIX", "REP_PREFIX"})
     s.insert(x);
@@ -862,8 +1045,42 @@ static const std::set<std::string>& supportedSet() {
         "PSLLDri", "PSRLDri", "PSRADri", "PSLLQri", "PSRLQri", "PSLLDQri", "PSRLDQri", "PUNPCKLDQrr",
         "PUNPCKLQDQrr", "PUNPCKHQDQrr", "PUNPCKHDQrr", "PCMPEQDrr", "PCMPEQBrr", "PMOVMSKBrr", "MOVMSKPDrr",
         "MOVMSKPSrr", "CMPSDrri", "CMPSDrmi", "CMPPDrri", "CMPPDrmi", "CMPSSrri", "CMPPSrri", "MOVDDUPrr",
-        "MOVDDUPrm", "PMULUDQrr", "SQRTSDr", "SQRTSDm"})
+        "MOVDDUPrm", "PMULUDQrr", "SQRTSDr", "SQRTSDm", "SQRTSSr", "SQRTSSm", "SQRTPDr", "SQRTPDm", "SQRTPSr", "SQRTPSm",
+        "PMULUDQrm", "PCMPEQDrm", "PCMPEQBrm", "PUNPCKLDQrm", "PUNPCKHDQrm", "PUNPCKLQDQrm", "PUNPCKHQDQrm", "CMPSSrmi",
+        "CMPPSrmi", "MOVSHDUPrr", "MOVSHDUPrm", "MOVSLDUPrr", "MOVSLDUPrm", "PSHUFLWri", "PSHUFLWmi", "PSHUFHWri",
+        "PSHUFHWmi", "PALIGNRrri", "PALIGNRrmi", "PINSRBrri", "PINSRBrmi", "PINSRWrri", "PINSRWrmi", "PINSRDrri",
+        "PINSRDrmi", "PINSRQrri", "PINSRQrmi", "PEXTRBrri", "PEXTRBmri", "PEXTRWrri", "PEXTRWmri", "PEXTRDrri",
+        "PEXTRDmri", "PEXTRQrri", "PEXTRQmri", "EXTRACTPSrri", "EXTRACTPSmri", "INSERTPSrri", "INSERTPSrmi",
+        "BLENDPDrri", "BLENDPDrmi", "BLENDPSrri", "BLENDPSrmi", "PBLENDWrri", "PBLENDWrmi", "PBLENDVBrr0", "PBLENDVBrm0",
+        "BLENDVPDrr0", "BLENDVPDrm0", "BLENDVPSrr0", "BLENDVPSrm0", "PABSBrr", "PABSBrm", "PABSWrr", "PABSWrm",
+        "PABSDrr", "PABSDrm", "PTESTrr", "PTESTrm", "MOVNTPDmr", "MOVNTPSmr", "MOVNTDQmr", "MOVNTImr", "MOVNTI_64mr",
+        "LDDQUrm", "ROUNDSDri", "ROUNDSDmi", "ROUNDSSri", "ROUNDSSmi", "ROUNDPDri", "ROUNDPDmi", "ROUNDPSri",
+        "ROUNDPSmi", "ROUNDSDrri", "ROUNDSDrmi", "ROUNDSSrri", "ROUNDSSrmi", "CVTTSD2SIrm", "CVTTSD2SI64rm",
+        "CVTTSS2SIrm", "CVTTSS2SI64rm", "CVTSD2SIrr", "CVTSD2SIrm", "CVTSD2SI64rr", "CVTSD2SI64rm", "CVTSS2SIrr",
+        "CVTSS2SIrm", "CVTSS2SI64rr", "CVTSS2SI64rm", "CVTPS2DQrr", "CVTPS2DQrm", "CVTPD2DQrr", "CVTPD2DQrm",
+        "CVTTPS2DQrm", "CVTTPD2DQrm", "CVTDQ2PSrm", "CVTPD2PSrm", "CMC", "STC", "CLC", "STOSB", "STOSW", "STOSL",
+        "STOSQ", "MOVSB", "MOVSW", "MOVSL", "MOVSQ", "RETI64", "RET64i32"})
     s.insert(x);
+  for (const char* p :
+       {"PADDB", "PADDW", "PSUBB", "PSUBW", "PADDSB", "PADDSW", "PADDUSB", "PADDUSW", "PSUBSB", "PSUBSW", "PSUBUSB",
+        "PSUBUSW", "PMULLW", "PMULLD", "PMULHW", "PMULHUW", "PCMPEQW", "PCMPEQQ", "PCMPGTB", "PCMPGTW", "PCMPGTD",
+        "PCMPGTQ", "PMINSB", "PMINSW", "PMINSD", "PMAXSB", "PMAXSW", "PMAXSD", "PMINUB", "PMINUW", "PMINUD", "PMAXUB",
+        "PMAXUW", "PMAXUD", "PAVGB", "PAVGW", "PUNPCKLBW", "PUNPCKHBW", "PUNPCKLWD", "PUNPCKHWD", "PACKSSWB",
+        "PACKSSDW", "PACKUSWB", "PACKUSDW", "PMADDWD", "PMULDQ", "PSADBW", "PSHUFB", "ADDSUBPD", "ADDSUBPS", "HADDPD",
+        "HADDPS", "HSUBPD", "HSUBPS", "PSLLW", "PSRLW", "PSRAW", "PSLLD", "PSRLD", "PSRAD", "PSLLQ", "PSRLQ", "PMOVSXBW",
+        "PMOVSXBD", "PMOVSXBQ", "PMOVSXWD", "PMOVSXWQ", "PMOVSXDQ", "PMOVZXBW", "PMOVZXBD", "PMOVZXBQ", "PMOVZXWD",
+        "PMOVZXWQ", "PMOVZXDQ"})
+    for (const char* f : {"rr", "rm"}) s.insert(std::string(p) + f);
+  for (const char* p : {"PSLLW", "PSRLW", "PSRAW"}) s.insert(std::string(p) + "ri");
+  for (const char* b : {"16", "32", "64"}) {
+    std::string B = b;
+    for (const char* o : {"BTS", "BTR", "BTC"})
+      for (const char* f : {"ri8", "rr", "mi8"}) s.insert(o + B + f);
+    s.insert("BT" + B + "mi8");
+    if (B != "16")
+      for (const char* o : {"SHLD", "SHRD"})
+        for (const char* f : {"rri8", "rrCL", "mri8", "mrCL"}) s.insert(o + B + f);
+  }
   return s;
 }
 
@@ -998,7 +1215,7 @@ Value* FnLifter::cond(int cc) {
 }
 
 bool FnLifter::stackAddr(const Insn& in, int64_t delta, Addr& a) {
-  int64_t off = A_.rspOff[in.addr] + delta;
+  int64_t off = A_.off[in.addr][RSP] + delta;
   if (promote_ && off < 0 && off + 8 > 0) frameViolation_ = true;
   if (promote_ && off < 0) {
     a.frame = true;
@@ -1012,7 +1229,16 @@ bool FnLifter::stackAddr(const Insn& in, int64_t delta, Addr& a) {
 
 bool FnLifter::address(const Insn& in, unsigned mi, unsigned size, Addr& a, bool vector) {
   MemRef m = memRef(in, mi);
-  if (m.seg.k == RegRef::Seg) return false;  // FS/GS (TEB) accesses: not handled here
+  if (m.seg.k == RegRef::Seg) {
+    // GS is the thread's TEB on Windows x64; the gateway passes it in the state block. FS has no use there.
+    if (dec_.regName(in.mi.getOperand(mi + 4).getReg()) != "GS" || m.base.k == RegRef::Rip) return false;
+    Value* v = B_.CreateAdd(B_.CreateLoad(i64(), stField(kTebOffset)), c64((uint64_t)m.disp));
+    if (m.base.k == RegRef::Gpr) v = B_.CreateAdd(v, gpr(m.base.idx));
+    if (m.index.k == RegRef::Gpr) v = B_.CreateAdd(v, B_.CreateMul(gpr(m.index.idx), c64((uint64_t)m.scale)));
+    a.v = v;
+    a.plain = true;  // thread-private
+    return true;
+  }
   if (m.base.k == RegRef::Rip) {
     uint64_t rva = in.addr + in.len + m.disp;
     a.rva = (uint32_t)rva;
@@ -1024,9 +1250,9 @@ bool FnLifter::address(const Insn& in, unsigned mi, unsigned size, Addr& a, bool
   }
   if (m.base.k == RegRef::Other || m.index.k == RegRef::Other) return false;
   bool rspBase = m.base.k == RegRef::Gpr && m.base.idx == RSP;
-  bool rbpFrame = m.base.k == RegRef::Gpr && m.base.idx == RBP && A_.rbpOff[in.addr] != kUnknown;
-  if ((rspBase || rbpFrame) && m.index.k == RegRef::None) {
-    int64_t off = (rspBase ? A_.rspOff[in.addr] : A_.rbpOff[in.addr]) + m.disp;
+  if (m.base.k == RegRef::Gpr && m.base.bits == 64 && m.index.k == RegRef::None &&
+      A_.off[in.addr][m.base.idx] != kUnknown) {
+    int64_t off = A_.off[in.addr][m.base.idx] + m.disp;
     if (promote_ && off < 0 && off + (int64_t)(size ? size : 1) > 0) frameViolation_ = true;
     if (promote_ && off < -frameSize_) frameViolation_ = true;
     if (promote_ && off < 0) {
@@ -1034,7 +1260,9 @@ bool FnLifter::address(const Insn& in, unsigned mi, unsigned size, Addr& a, bool
       a.v = B_.CreateConstInBoundsGEP1_64(i8(), frame_, (uint64_t)(off + frameSize_));
       return true;
     }
-    a.plain = true;
+    // No ordering for RSP-based accesses (as FEX) and for a frame whose address never leaves this activation; a stack
+    // address reached through another register when it may have been published keeps TSO.
+    a.plain = vector || rspBase || !A_.frameEscapes;
     a.v = B_.CreateAdd(rspEntry_, c64((uint64_t)off));
     return true;
   }
@@ -1207,7 +1435,48 @@ Value* FnLifter::fpBin(const std::string& op, Value* a, Value* b) {
   else if (t->isFloatTy()) tmpl = mn + " ${0:s}, ${1:s}, ${2:s}";
   else if (t == v2f64()) tmpl = mn + " ${0}.2d, ${1}.2d, ${2}.2d";
   else tmpl = mn + " ${0}.4s, ${1}.4s, ${2}.4s";
-  return fpAsm(tmpl.c_str(), t, {a, b});
+  return fixNaN(fpAsm(tmpl.c_str(), t, {a, b}), a, b);
+}
+
+// x86's NaN rules for a result computed without FPCR.AH: a NaN result is the first NaN operand, quieted, or the
+// negative default NaN if no operand is one. The test is one compare per instruction, the repair is out of line.
+Value* FnLifter::fixNaN(Value* r, Value* a, Value* b) {
+  if (opt_.nan != NaNMode::Fixup) return r;
+  Type* t = r->getType();
+  Value* isnan = B_.CreateFCmpUNO(r, r);
+  if (t->isVectorTy()) isnan = B_.CreateOrReduce(isnan);
+  BasicBlock* from = B_.GetInsertBlock();
+  BasicBlock* bad = BasicBlock::Create(ctx_, "nan", F_);
+  BasicBlock* join = BasicBlock::Create(ctx_, "nan_done", F_);
+  B_.CreateCondBr(isnan, bad, join, MDBuilder(ctx_).createBranchWeights(1, 1 << 20));
+  B_.SetInsertPoint(bad);
+  unsigned eb = t->getScalarSizeInBits();
+  Type* it = t->getWithNewType(iN(eb));
+  Constant* quiet = ConstantInt::get(it, eb == 64 ? 1ull << 51 : 1ull << 22);
+  Constant* dflt = ConstantInt::get(it, eb == 64 ? 0xFFF8ull << 48 : 0xFFC00000ull);
+  auto quieted = [&](Value* v) { return B_.CreateOr(B_.CreateBitCast(v, it), quiet); };
+  Value* x = dflt;
+  if (b) x = B_.CreateSelect(B_.CreateFCmpUNO(b, b), quieted(b), x);
+  x = B_.CreateSelect(B_.CreateFCmpUNO(a, a), quieted(a), x);
+  x = B_.CreateSelect(B_.CreateFCmpUNO(r, r), x, B_.CreateBitCast(r, it));
+  x = B_.CreateBitCast(x, t);
+  B_.CreateBr(join);
+  B_.SetInsertPoint(join);
+  PHINode* phi = B_.CreatePHI(t, 2);
+  phi->addIncoming(r, from);
+  phi->addIncoming(x, bad);
+  return phi;
+}
+
+Value* FnLifter::bitLogic(const char* insn, Value* a, Value* b) {
+  std::string i = insn;
+  if (opt_.nan == NaNMode::AH && a != b)
+    return B_.CreateBitCast(fpAsm((i + " ${0}.16b, ${1}.16b, ${2}.16b").c_str(), v2i64(),
+                                  {B_.CreateBitCast(a, v2i64()), B_.CreateBitCast(b, v2i64())}), i128());
+  if (i == "and") return B_.CreateAnd(a, b);
+  if (i == "bic") return B_.CreateAnd(a, B_.CreateNot(b));
+  if (i == "orr") return B_.CreateOr(a, b);
+  return B_.CreateXor(a, b);
 }
 
 Value* FnLifter::readOpnd(const Insn& in, const Opnd& o, unsigned bits, bool vector) {
@@ -1313,6 +1582,18 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
     terminated = true;
     return true;
   }
+  if (A_.tables.count(in.addr)) {
+    Value* rva = B_.CreateSub(readReg(ops[0].r), imageBase());
+    std::set<uint64_t> uniq(A_.tables[in.addr].begin(), A_.tables[in.addr].end());
+    BasicBlock* other = BasicBlock::Create(ctx_, "table_other", F_);
+    SwitchInst* sw = B_.CreateSwitch(rva, other, (unsigned)uniq.size());
+    for (uint64_t t : uniq) sw->addCase(cast<ConstantInt>(c64(t)), bb_.at(t));
+    B_.SetInsertPoint(other);
+    emitDeopt(in.addr);
+    terminated = true;
+    return true;
+  }
+  if (A_.chkstk.count(in.addr)) return true;
   if (isJump(name)) {
     B_.CreateBr(bb_.at(target(in)));
     terminated = true;
@@ -1331,7 +1612,7 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
     return true;
   }
   if (isCall(name)) {  // only direct calls to functions of this artifact reach here
-    uint64_t t = target(in);
+    uint64_t t = pe_.throughJumpThunks((uint32_t)target(in));
     Addr ra;
     stackAddr(in, -8, ra);
     store(ra, B_.CreateAdd(imageBase(), c64(next)), 8, false);
@@ -1339,12 +1620,14 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
     // The callee gets a private state block (an alloca of this function): once LLVM inlines the callee, SROA turns
     // the whole exchange into SSA values; otherwise it is one store and one load per register.
     flushState(callSt_);
+    B_.CreateStore(B_.CreateLoad(i64(), stField(kTebOffset)), B_.CreateConstGEP1_64(i8(), callSt_, kTebOffset));
     char sym[64];
     snprintf(sym, sizeof sym, "%s%x", opt_.prefix.c_str(), (unsigned)t);
     Function* callee = m_.getFunction(sym);
     if (!callee)
       callee = Function::Create(FunctionType::get(i32(), {PointerType::getUnqual(ctx_)}, false),
                                 GlobalValue::ExternalLinkage, sym, &m_);
+    res_.nativeCallees.insert((uint32_t)t);
     Value* rc = B_.CreateCall(callee, {callSt_});
     BasicBlock* cont = BasicBlock::Create(ctx_, "after_call", F_);
     BasicBlock* bail = BasicBlock::Create(ctx_, "callee_deopt", F_);
@@ -1448,8 +1731,7 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
       return true;
     }
     if (form == "rr" || form == "ar") {
-      RegRef x = ops[0].r, y = form == "ar" ? RegRef{RegRef::Gpr, RAX, b} : ops[2].r;
-      if (form == "ar") x = ops[0].r;
+      RegRef x = ops[0].r, y = form == "ar" ? RegRef{RegRef::Gpr, RAX, b} : ops[1].r;
       Value* vx = readReg(x);
       Value* vy = readReg(y);
       writeReg(x, vy);
@@ -1569,6 +1851,16 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
     setFlag(FOF, ovf);
     flagsSZP(lo);
     setFlag(FAF, B_.getFalse());
+    return true;
+  }
+
+  // ---- movq between a GPR and an XMM register (splitName would read MOV64toPQIrr as a MOV64)
+  if (name == "MOV64toPQIrr" || name == "MOV64toSDrr") {  // movq xmm, r64
+    setXmm(ops[0].r.idx, B_.CreateZExt(readReg(ops[1].r), i128()));
+    return true;
+  }
+  if (name == "MOVPQIto64rr" || name == "MOVSDto64rr") {  // movq r64, xmm
+    writeReg(ops[0].r, B_.CreateTrunc(xmm(ops[1].r.idx), i64()));
     return true;
   }
 
@@ -1779,7 +2071,7 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
   if (mn.rfind("BSF", 0) == 0 || mn.rfind("BSR", 0) == 0 || mn.rfind("TZCNT", 0) == 0 ||
       mn.rfind("LZCNT", 0) == 0 || mn.rfind("POPCNT", 0) == 0) {
     int b = ops[0].r.bits;
-    Value* s = readOpnd(in, ops[1], b);
+    Value* s = readOpnd(in, ops.back(), b);  // BSF and BSR also list the old destination, first
     if (!s) return false;
     Value* zero = cN(b, 0);
     Value* isz = B_.CreateICmpEQ(s, zero);
@@ -1795,7 +2087,10 @@ bool FnLifter::liftInsn(const Insn& in, uint64_t next, bool& terminated) {
     Value* c = B_.CreateCall(f, {s, B_.getFalse()});
     if (mn.rfind("BSR", 0) == 0) c = B_.CreateSub(cN(b, b - 1), c);
     if (mn[0] == 'B') {  // BSF/BSR: destination unchanged when the source is zero (as implemented by hardware)
-      writeReg(ops[0].r, B_.CreateSelect(isz, readReg(ops[0].r), c));
+      // all 64 bits stay, also for a 32-bit operand
+      Value* old = gpr(ops[0].r.idx);
+      writeReg(ops[0].r, c);
+      setGpr(ops[0].r.idx, B_.CreateSelect(isz, old, gpr(ops[0].r.idx)));
       setFlag(FZF, isz);
     } else {
       writeReg(ops[0].r, c);
@@ -1853,6 +2148,12 @@ bool FnLifter::liftSSE(const Insn& in, const std::string& mn, const std::string&
   auto fpop = [&](const std::string& p, Value* a, Value* b) -> Value* {
     if (p == "ADD" || p == "SUB" || p == "MUL" || p == "DIV") return fpBin(p, a, b);
     // x86 MIN/MAX: dst = (a < b) ? a : b  /  (a > b) ? a : b ; NaN or equal operands give the second source
+    if (opt_.nan == NaNMode::AH && (p == "MIN" || p == "MAX")) {  // FPCR.AH gives FMIN/FMAX exactly these rules
+      Type* t = a->getType();
+      const char* suf = t->isDoubleTy() ? " ${0:d}, ${1:d}, ${2:d}" : t->isFloatTy() ? " ${0:s}, ${1:s}, ${2:s}"
+                        : t == v2f64() ? " ${0}.2d, ${1}.2d, ${2}.2d" : " ${0}.4s, ${1}.4s, ${2}.4s";
+      return fpAsm((std::string(p == "MIN" ? "fmin" : "fmax") + suf).c_str(), t, {a, b});
+    }
     if (p == "MIN") return B_.CreateSelect(B_.CreateFCmpOLT(a, b), a, b);
     if (p == "MAX") return B_.CreateSelect(B_.CreateFCmpOGT(a, b), a, b);
     return nullptr;
@@ -1888,7 +2189,7 @@ bool FnLifter::liftSSE(const Insn& in, const std::string& mn, const std::string&
                      : t->isFloatTy() ? "fsqrt ${0:s}, ${1:s}"
                      : t == v2f64()   ? "fsqrt ${0}.2d, ${1}.2d"
                                       : "fsqrt ${0}.4s, ${1}.4s";
-    return fpAsm(tm, t, {v});
+    return fixNaN(fpAsm(tm, t, {v}), v, nullptr);
   };
   if (mn == "SQRTSD" || mn == "SQRTSS") {
     Type* ft = mn == "SQRTSD" ? f64() : f32();
@@ -1916,10 +2217,11 @@ bool FnLifter::liftSSE(const Insn& in, const std::string& mn, const std::string&
         Value* a = xmm(ops[1].r.idx);
         Value* bsrc = vecSrc(ops[2], i128());
         if (!bsrc) return false;
-        Value* r = std::string(p) == "AND"    ? B_.CreateAnd(a, bsrc)
-                   : std::string(p) == "ANDN" ? B_.CreateAnd(B_.CreateNot(a), bsrc)
-                   : std::string(p) == "OR"   ? B_.CreateOr(a, bsrc)
-                                              : B_.CreateXor(a, bsrc);
+        if (ops[2].k == Opnd::Reg && ops[2].r.idx == ops[1].r.idx) bsrc = a;  // xorps x, x: a plain zero
+        Value* r = std::string(p) == "AND"    ? bitLogic("and", a, bsrc)
+                   : std::string(p) == "ANDN" ? bitLogic("bic", bsrc, a)
+                   : std::string(p) == "OR"   ? bitLogic("orr", a, bsrc)
+                                              : bitLogic("eor", a, bsrc);
         setXmm(ops[0].r.idx, r);
         return true;
       }
@@ -1959,14 +2261,6 @@ bool FnLifter::liftSSE(const Insn& in, const std::string& mn, const std::string&
     if (form == "mr") return storeVec(ops[0], xmm(ops[1].r.idx), 16, aligned);
     return false;
   }
-  if (mn == "MOV64toPQI" || mn == "MOV64toSD") {  // movq xmm, r64
-    setXmm(ops[0].r.idx, B_.CreateZExt(readReg(ops[1].r), i128()));
-    return true;
-  }
-  if (mn == "MOVPQIto64" || mn == "MOVSDto64") {  // movq r64, xmm
-    writeReg(ops[0].r, B_.CreateTrunc(xmm(ops[1].r.idx), i64()));
-    return true;
-  }
   if (mn == "MOVDI2PDI") {  // movd xmm, r32/m32
     Value* v = ops[1].k == Opnd::Reg ? readReg(ops[1].r) : scalarSrc(ops[1], i32());
     if (!v) return false;
@@ -1988,7 +2282,7 @@ bool FnLifter::liftSSE(const Insn& in, const std::string& mn, const std::string&
     return true;
   }
   if (mn == "MOVPQI2QI") return storeVec(ops[0], B_.CreateTrunc(xmm(ops[1].r.idx), i64()), 8);
-  if (mn == "MOVZPQILo2PQI") {
+  if (in.name == "MOVZPQILo2PQIrr") {
     setXmm(ops[0].r.idx, B_.CreateZExt(B_.CreateTrunc(xmm(ops[1].r.idx), i64()), i128()));
     return true;
   }
@@ -2089,7 +2383,7 @@ bool FnLifter::liftSSE(const Insn& in, const std::string& mn, const std::string&
     setXmm(ops[0].r.idx, B_.CreateMul(B_.CreateAnd(a, m), B_.CreateAnd(b, m)));
     return true;
   }
-  if (mn == "PSLLD" || mn == "PSRLD" || mn == "PSRAD" || mn == "PSLLQ" || mn == "PSRLQ") {
+  if (form == "ri" && (mn == "PSLLD" || mn == "PSRLD" || mn == "PSRAD" || mn == "PSLLQ" || mn == "PSRLQ")) {
     bool q = mn.back() == 'Q';
     Type* t = q ? v2i64() : v4i32();
     unsigned eb = q ? 64 : 32;
@@ -2221,6 +2515,406 @@ bool FnLifter::liftSSE(const Insn& in, const std::string& mn, const std::string&
     setXmm(ops[0].r.idx, B_.CreateSIToFP(a, v4f32()));
     return true;
   }
+  return liftExtra(in, mn, form, ops);
+}
+
+// ------------------------------------------------------------------------------------------------ the rest: packed
+// integers, SSE3/SSSE3/SSE4, bit tests, double shifts, string instructions
+bool FnLifter::liftExtra(const Insn& in, const std::string& mn, const std::string& form, const std::vector<Opnd>& ops) {
+  if (in.lock) return false;
+  auto vt = [&](unsigned eb) { return FixedVectorType::get(iN(eb), 128 / eb); };
+  // A source operand of `bytes` bytes, zero-extended to 128 bits. Full-width memory operands must be aligned.
+  auto src = [&](const Opnd& o, unsigned bytes = 16, bool mustAlign = true) -> Value* {
+    if (o.k == Opnd::Reg && o.r.k == RegRef::Xmm) return xmm(o.r.idx);
+    if (o.k != Opnd::Mem) return nullptr;
+    Addr a;
+    if (!address(in, o.mi, bytes, a, true)) return nullptr;
+    if (bytes == 16 && mustAlign) checkAligned(in, a, 16);
+    return B_.CreateZExt(load(a, bytes, true), i128());
+  };
+  auto as = [&](Value* v, Type* t) { return B_.CreateBitCast(v, t); };
+  auto intr = [&](Intrinsic::ID id, Value* a, Value* b) {
+    return B_.CreateCall(Intrinsic::getOrInsertDeclaration(&m_, id, {a->getType()}), {a, b});
+  };
+  auto splat = [&](Type* t, uint64_t v) { return ConstantInt::get(t, v); };
+  const int imm = ops.size() && ops.back().k == Opnd::Imm ? (int)ops.back().imm & 255 : 0;
+  auto dst = [&](Value* v) {
+    setXmm(ops[0].r.idx, v);
+    return true;
+  };
+
+  // ---- two-operand packed integer arithmetic: dst = src1 op src2
+  struct Bin {
+    const char* n;
+    unsigned eb;
+    std::function<Value*(Value*, Value*)> f;
+  };
+  auto I = [&](Intrinsic::ID id) { return [=](Value* a, Value* b) -> Value* { return intr(id, a, b); }; };
+  auto wide = [&](bool sgn, unsigned shift) {  // high part of a widening multiplication
+    return [=](Value* a, Value* b) -> Value* {
+      Type* w = VectorType::getExtendedElementVectorType(cast<VectorType>(a->getType()));
+      auto x = [&](Value* v) { return sgn ? B_.CreateSExt(v, w) : B_.CreateZExt(v, w); };
+      return B_.CreateTrunc(B_.CreateLShr(B_.CreateMul(x(a), x(b)), splat(w, shift)), a->getType());
+    };
+  };
+  auto cmp = [&](CmpInst::Predicate p) {
+    return [=](Value* a, Value* b) -> Value* { return B_.CreateSExt(B_.CreateICmp(p, a, b), a->getType()); };
+  };
+  auto avg = [&](Value* a, Value* b) -> Value* {
+    Type* w = VectorType::getExtendedElementVectorType(cast<VectorType>(a->getType()));
+    Value* s = B_.CreateAdd(B_.CreateAdd(B_.CreateZExt(a, w), B_.CreateZExt(b, w)), splat(w, 1));
+    return B_.CreateTrunc(B_.CreateLShr(s, splat(w, 1)), a->getType());
+  };
+  auto unpack = [&](bool hi) {
+    return [=](Value* a, Value* b) -> Value* {
+      int n = (int)cast<FixedVectorType>(a->getType())->getNumElements();
+      SmallVector<int, 16> m;
+      for (int i = 0; i < n / 2; i++) m.push_back(i + (hi ? n / 2 : 0)), m.push_back(n + i + (hi ? n / 2 : 0));
+      return B_.CreateShuffleVector(a, b, m);
+    };
+  };
+  auto pack = [&](bool sgn) {  // PACKSS / PACKUS: signed input, saturated to the narrower type
+    return [=](Value* a, Value* b) -> Value* {
+      auto* t = cast<FixedVectorType>(a->getType());
+      unsigned n = t->getNumElements(), eb = t->getScalarSizeInBits();
+      int64_t hi = sgn ? (1ll << (eb / 2 - 1)) - 1 : (1ll << (eb / 2)) - 1, lo = sgn ? -(1ll << (eb / 2 - 1)) : 0;
+      auto c = [&](Value* v) {
+        v = intr(Intrinsic::smax, v, ConstantInt::getSigned(t, lo));
+        v = intr(Intrinsic::smin, v, ConstantInt::getSigned(t, hi));
+        return B_.CreateTrunc(v, FixedVectorType::get(iN(eb / 2), n));
+      };
+      SmallVector<int, 16> m;
+      for (unsigned i = 0; i < 2 * n; i++) m.push_back((int)i);
+      return B_.CreateShuffleVector(c(a), c(b), m);
+    };
+  };
+  const Bin bins[] = {
+      {"PADDB", 8, [&](Value* a, Value* b) { return B_.CreateAdd(a, b); }},
+      {"PADDW", 16, [&](Value* a, Value* b) { return B_.CreateAdd(a, b); }},
+      {"PSUBB", 8, [&](Value* a, Value* b) { return B_.CreateSub(a, b); }},
+      {"PSUBW", 16, [&](Value* a, Value* b) { return B_.CreateSub(a, b); }},
+      {"PADDSB", 8, I(Intrinsic::sadd_sat)}, {"PADDSW", 16, I(Intrinsic::sadd_sat)},
+      {"PADDUSB", 8, I(Intrinsic::uadd_sat)}, {"PADDUSW", 16, I(Intrinsic::uadd_sat)},
+      {"PSUBSB", 8, I(Intrinsic::ssub_sat)}, {"PSUBSW", 16, I(Intrinsic::ssub_sat)},
+      {"PSUBUSB", 8, I(Intrinsic::usub_sat)}, {"PSUBUSW", 16, I(Intrinsic::usub_sat)},
+      {"PMULLW", 16, [&](Value* a, Value* b) { return B_.CreateMul(a, b); }},
+      {"PMULLD", 32, [&](Value* a, Value* b) { return B_.CreateMul(a, b); }},
+      {"PMULHW", 16, wide(true, 16)}, {"PMULHUW", 16, wide(false, 16)},
+      {"PCMPEQW", 16, cmp(CmpInst::ICMP_EQ)}, {"PCMPEQQ", 64, cmp(CmpInst::ICMP_EQ)},
+      {"PCMPGTB", 8, cmp(CmpInst::ICMP_SGT)}, {"PCMPGTW", 16, cmp(CmpInst::ICMP_SGT)},
+      {"PCMPGTD", 32, cmp(CmpInst::ICMP_SGT)}, {"PCMPGTQ", 64, cmp(CmpInst::ICMP_SGT)},
+      {"PMINSB", 8, I(Intrinsic::smin)}, {"PMINSW", 16, I(Intrinsic::smin)}, {"PMINSD", 32, I(Intrinsic::smin)},
+      {"PMAXSB", 8, I(Intrinsic::smax)}, {"PMAXSW", 16, I(Intrinsic::smax)}, {"PMAXSD", 32, I(Intrinsic::smax)},
+      {"PMINUB", 8, I(Intrinsic::umin)}, {"PMINUW", 16, I(Intrinsic::umin)}, {"PMINUD", 32, I(Intrinsic::umin)},
+      {"PMAXUB", 8, I(Intrinsic::umax)}, {"PMAXUW", 16, I(Intrinsic::umax)}, {"PMAXUD", 32, I(Intrinsic::umax)},
+      {"PAVGB", 8, avg}, {"PAVGW", 16, avg},
+      {"PUNPCKLBW", 8, unpack(false)}, {"PUNPCKHBW", 8, unpack(true)},
+      {"PUNPCKLWD", 16, unpack(false)}, {"PUNPCKHWD", 16, unpack(true)},
+      {"PACKSSWB", 16, pack(true)}, {"PACKSSDW", 32, pack(true)},
+      {"PACKUSWB", 16, pack(false)}, {"PACKUSDW", 32, pack(false)},
+      {"PMADDWD", 16, [&](Value* a, Value* b) -> Value* {
+         Type* w = FixedVectorType::get(i32(), 8);
+         Value* p = B_.CreateMul(B_.CreateSExt(a, w), B_.CreateSExt(b, w));
+         return B_.CreateAdd(B_.CreateShuffleVector(p, p, ArrayRef<int>{0, 2, 4, 6}),
+                             B_.CreateShuffleVector(p, p, ArrayRef<int>{1, 3, 5, 7}));
+       }},
+      {"PMULDQ", 64, [&](Value* a, Value* b) -> Value* {
+         auto low = [&](Value* v) { return B_.CreateAShr(B_.CreateShl(v, splat(v2i64(), 32)), splat(v2i64(), 32)); };
+         return B_.CreateMul(low(a), low(b));
+       }},
+      {"PSADBW", 8, [&](Value* a, Value* b) -> Value* {
+         Value* d = B_.CreateSub(intr(Intrinsic::umax, a, b), intr(Intrinsic::umin, a, b));
+         Value* w = B_.CreateZExt(d, FixedVectorType::get(Type::getInt16Ty(ctx_), 16));
+         Value* r = Constant::getNullValue(v2i64());
+         for (int h = 0; h < 2; h++) {
+           int o = 8 * h;
+           Value* half = B_.CreateShuffleVector(w, w, ArrayRef<int>{o, o + 1, o + 2, o + 3, o + 4, o + 5, o + 6, o + 7});
+           r = B_.CreateInsertElement(r, B_.CreateZExt(B_.CreateAddReduce(half), i64()), h);
+         }
+         return r;
+       }},
+      {"PSHUFB", 8, [&](Value* a, Value* b) -> Value* {  // TBL gives 0 for an index >= 16; bits 4-6 are ignored by x86
+         Value* ix = B_.CreateAnd(b, splat(v16i8(), 0x8f));
+         return B_.CreateCall(Intrinsic::getOrInsertDeclaration(&m_, Intrinsic::aarch64_neon_tbl1, {v16i8()}), {a, ix});
+       }},
+  };
+  if ((form == "rr" || form == "rm") && ops.size() == 3)
+    for (auto& e : bins)
+      if (mn == e.n) {
+        Value* b = src(ops[2]);
+        if (!b) return false;
+        return dst(e.f(xv(ops[1].r.idx, vt(e.eb)), as(b, vt(e.eb))));
+      }
+
+  // ---- shifts by an immediate or by the low quadword of a register
+  for (const char* k : {"PSLLW", "PSRLW", "PSRAW", "PSLLD", "PSRLD", "PSRAD", "PSLLQ", "PSRLQ"})
+    if (mn == k && (form == "ri" || form == "rr" || form == "rm")) {
+      unsigned eb = mn[4] == 'W' ? 16 : mn[4] == 'D' ? 32 : 64;
+      Type* t = vt(eb);
+      Value* a = xv(ops[1].r.idx, t);
+      bool arith = mn[3] == 'A';
+      Value* n;
+      if (form == "ri") n = c64((uint64_t)imm);
+      else {
+        Value* b = src(ops[2]);
+        if (!b) return false;
+        n = B_.CreateTrunc(b, i64());
+      }
+      Value* big = B_.CreateICmpUGE(n, c64(eb));
+      Value* cnt = B_.CreateSelect(big, c64(arith ? eb - 1 : 0), n);
+      Value* v = B_.CreateVectorSplat(128 / eb, B_.CreateTrunc(cnt, iN(eb)));
+      Value* r = mn[2] == 'L' ? B_.CreateShl(a, v) : arith ? B_.CreateAShr(a, v) : B_.CreateLShr(a, v);
+      return dst(arith ? r : B_.CreateSelect(big, Constant::getNullValue(t), r));
+    }
+
+  // ---- shuffles, inserts, extracts
+  if (mn == "PSHUFLW" || mn == "PSHUFHW") {
+    Value* a = src(ops[1]);
+    if (!a) return false;
+    int o = mn == "PSHUFHW" ? 4 : 0;
+    int m[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    for (int i = 0; i < 4; i++) m[o + i] = o + ((imm >> (2 * i)) & 3);
+    a = as(a, v8i16());
+    return dst(B_.CreateShuffleVector(a, a, ArrayRef<int>(m, 8)));
+  }
+  if (mn == "PALIGNR") {
+    Value* b = src(ops[2]);
+    if (!b) return false;
+    if (imm >= 32) return dst(ConstantInt::get(i128(), 0));
+    Value* hi = xmm(ops[1].r.idx);
+    if (imm >= 16) return dst(B_.CreateLShr(hi, 8 * (imm - 16)));
+    if (!imm) return dst(b);
+    return dst(B_.CreateOr(B_.CreateLShr(b, 8 * imm), B_.CreateShl(hi, 128 - 8 * imm)));
+  }
+  if (mn == "PINSRB" || mn == "PINSRW" || mn == "PINSRD" || mn == "PINSRQ") {
+    unsigned eb = mn[5] == 'B' ? 8 : mn[5] == 'W' ? 16 : mn[5] == 'D' ? 32 : 64;
+    Value* v;
+    if (ops[2].k == Opnd::Reg) v = B_.CreateTrunc(gpr(ops[2].r.idx), iN(eb));
+    else {
+      v = src(ops[2], eb / 8);
+      if (!v) return false;
+      v = B_.CreateTrunc(v, iN(eb));
+    }
+    return dst(B_.CreateInsertElement(xv(ops[1].r.idx, vt(eb)), v, (uint64_t)(imm & (int)(128 / eb - 1))));
+  }
+  if (mn == "PEXTRB" || mn == "PEXTRW" || mn == "PEXTRD" || mn == "PEXTRQ" || mn == "EXTRACTPS") {
+    unsigned eb = mn == "EXTRACTPS" ? 32 : mn[5] == 'B' ? 8 : mn[5] == 'W' ? 16 : mn[5] == 'D' ? 32 : 64;
+    Value* v = B_.CreateExtractElement(xv(ops[1].r.idx, vt(eb)), (uint64_t)(imm & (int)(128 / eb - 1)));
+    if (ops[0].k == Opnd::Reg) {
+      setGpr(ops[0].r.idx, B_.CreateZExt(v, i64()));
+      return true;
+    }
+    Addr a;
+    if (!address(in, ops[0].mi, eb / 8, a, true)) return false;
+    store(a, v, eb / 8, true);
+    return true;
+  }
+  if (mn == "INSERTPS") {
+    Value* e;
+    if (ops[2].k == Opnd::Reg) e = B_.CreateExtractElement(xv(ops[2].r.idx, v4i32()), (uint64_t)(imm >> 6));
+    else {
+      e = src(ops[2], 4);
+      if (!e) return false;
+      e = B_.CreateTrunc(e, i32());
+    }
+    Value* r = B_.CreateInsertElement(xv(ops[1].r.idx, v4i32()), e, (uint64_t)((imm >> 4) & 3));
+    for (int i = 0; i < 4; i++)
+      if (imm >> i & 1) r = B_.CreateInsertElement(r, cN(32, 0), (uint64_t)i);
+    return dst(r);
+  }
+  if (mn == "MOVSHDUP" || mn == "MOVSLDUP") {
+    Value* a = src(ops[1]);
+    if (!a) return false;
+    a = as(a, v4i32());
+    return dst(B_.CreateShuffleVector(a, a, mn == "MOVSHDUP" ? ArrayRef<int>{1, 1, 3, 3} : ArrayRef<int>{0, 0, 2, 2}));
+  }
+  if (mn == "BLENDPD" || mn == "BLENDPS" || mn == "PBLENDW") {
+    unsigned eb = mn == "BLENDPD" ? 64 : mn == "BLENDPS" ? 32 : 16;
+    Value* b = src(ops[2]);
+    if (!b) return false;
+    int n = 128 / eb;
+    SmallVector<int, 8> m;
+    for (int i = 0; i < n; i++) m.push_back(imm >> i & 1 ? n + i : i);
+    return dst(B_.CreateShuffleVector(xv(ops[1].r.idx, vt(eb)), as(b, vt(eb)), m));
+  }
+  if (mn == "PBLENDVB" || mn == "BLENDVPD" || mn == "BLENDVPS") {  // mask: sign bits of XMM0
+    unsigned eb = mn == "PBLENDVB" ? 8 : mn == "BLENDVPD" ? 64 : 32;
+    Value* b = src(ops[2]);
+    if (!b) return false;
+    Value* m = B_.CreateICmpSLT(xv(0, vt(eb)), Constant::getNullValue(vt(eb)));
+    return dst(B_.CreateSelect(m, as(b, vt(eb)), xv(ops[1].r.idx, vt(eb))));
+  }
+  if ((mn.rfind("PMOVSX", 0) == 0 || mn.rfind("PMOVZX", 0) == 0) && mn.size() == 8) {
+    auto width = [](char c) { return c == 'B' ? 8u : c == 'W' ? 16u : c == 'D' ? 32u : 64u; };
+    unsigned from = width(mn[6]), to = width(mn[7]);
+    int n = 128 / to;
+    Value* a = src(ops[1], from * n / 8);
+    if (!a) return false;
+    SmallVector<int, 8> m;
+    for (int i = 0; i < n; i++) m.push_back(i);
+    a = as(a, vt(from));
+    a = B_.CreateShuffleVector(a, a, m);
+    return dst(mn[4] == 'S' ? B_.CreateSExt(a, vt(to)) : B_.CreateZExt(a, vt(to)));
+  }
+  if (mn == "PABSB" || mn == "PABSW" || mn == "PABSD") {
+    unsigned eb = mn[4] == 'B' ? 8 : mn[4] == 'W' ? 16 : 32;
+    Value* a = src(ops[1]);
+    if (!a) return false;
+    a = as(a, vt(eb));
+    return dst(B_.CreateSelect(B_.CreateICmpSLT(a, Constant::getNullValue(vt(eb))), B_.CreateNeg(a), a));
+  }
+  if (mn == "PTEST") {
+    Value* a = xmm(ops[0].r.idx);
+    Value* b = src(ops[1]);
+    if (!b) return false;
+    Value* z = ConstantInt::get(i128(), 0);
+    for (int f = 0; f < NFLAGS; f++) setFlag(f, B_.getFalse());
+    setFlag(FZF, B_.CreateICmpEQ(B_.CreateAnd(a, b), z));
+    setFlag(FCF, B_.CreateICmpEQ(B_.CreateAnd(B_.CreateNot(a), b), z));
+    return true;
+  }
+  if (mn == "MOVNTPD" || mn == "MOVNTPS" || mn == "MOVNTDQ" || mn == "MOVNTI" || mn == "MOVNTI_64") {
+    // non-temporal is a cache hint; ordering is at least that of the x86 instruction together with its SFENCE
+    if (ops[1].r.k == RegRef::Gpr) return writeOpnd(in, ops[0], readReg(ops[1].r), (unsigned)ops[1].r.bits);
+    Addr a;
+    if (!address(in, ops[0].mi, 16, a, true)) return false;
+    checkAligned(in, a, 16);
+    store(a, xmm(ops[1].r.idx), 16, true);
+    return true;
+  }
+  if (mn == "LDDQU") {
+    Value* a = src(ops[1], 16, false);
+    return a && dst(a);
+  }
+
+  // ---- floating point: alternating add/subtract, horizontal add, rounding, conversions
+  if (mn == "ADDSUBPD" || mn == "ADDSUBPS" || mn == "HADDPD" || mn == "HADDPS" || mn == "HSUBPD" || mn == "HSUBPS") {
+    bool dbl = mn.back() == 'D';
+    Type* t = dbl ? (Type*)v2f64() : v4f32();
+    Value* b = src(ops[2]);
+    if (!b) return false;
+    Value* a = xv(ops[1].r.idx, t);
+    b = as(b, t);
+    if (mn[0] == 'A') {  // even lanes subtract, odd lanes add
+      Value* s = fpBin("SUB", a, b);
+      Value* p = fpBin("ADD", a, b);
+      return dst(B_.CreateShuffleVector(s, p, dbl ? ArrayRef<int>{0, 3} : ArrayRef<int>{0, 5, 2, 7}));
+    }
+    Value* l = B_.CreateShuffleVector(a, b, dbl ? ArrayRef<int>{0, 2} : ArrayRef<int>{0, 2, 4, 6});
+    Value* h = B_.CreateShuffleVector(a, b, dbl ? ArrayRef<int>{1, 3} : ArrayRef<int>{1, 3, 5, 7});
+    return dst(fpBin(mn[1] == 'A' ? "ADD" : "SUB", l, h));
+  }
+  if (mn == "ROUNDSD" || mn == "ROUNDSS" || mn == "ROUNDPD" || mn == "ROUNDPS") {
+    // imm[2]: the mode in MXCSR, which is round-to-nearest in lifted code
+    static const char* const op[4] = {"frintn", "frintm", "frintp", "frintz"};
+    std::string o = op[imm & 4 ? 0 : imm & 3];
+    bool dbl = mn.back() == 'D', packed = mn[5] == 'P';
+    unsigned eb = dbl ? 64 : 32;
+    Value* b = src(ops[ops.size() - 2], packed ? 16 : eb / 8);
+    if (!b) return false;
+    if (packed) return dst(fpAsm((o + (dbl ? " ${0}.2d, ${1}.2d" : " ${0}.4s, ${1}.4s")).c_str(),
+                                 dbl ? (Type*)v2f64() : v4f32(), {as(b, dbl ? (Type*)v2f64() : v4f32())}));
+    Type* ft = dbl ? f64() : f32();
+    Value* r = fpAsm((o + (dbl ? " ${0:d}, ${1:d}" : " ${0:s}, ${1:s}")).c_str(), ft, {as(B_.CreateTrunc(b, iN(eb)), ft)});
+    return dst(B_.CreateInsertElement(xv(ops[1].r.idx, vt(eb)), as(r, iN(eb)), (uint64_t)0));
+  }
+  if (mn == "CVTSD2SI" || mn == "CVTSD2SI64" || mn == "CVTSS2SI" || mn == "CVTSS2SI64" || mn == "CVTPS2DQ" ||
+      mn == "CVTPD2DQ" || mn == "CVTTPS2DQ" || mn == "CVTTPD2DQ") {
+    bool trunc = mn.rfind("CVTT", 0) == 0;
+    std::string rest = mn.substr(trunc ? 4 : 3);  // SD2SI64, PS2DQ, ...
+    bool dbl = rest[1] == 'D', packed = rest[0] == 'P';
+    unsigned eb = dbl ? 64 : 32, db = rest.size() > 5 ? 64 : 32;
+    Value* b = src(ops[1], packed ? 16 : eb / 8);
+    if (!b) return false;
+    Type* ft = packed ? (dbl ? (Type*)v2f64() : v4f32()) : (dbl ? f64() : f32());
+    Value* x = as(packed ? b : B_.CreateTrunc(b, iN(eb)), ft);
+    if (!trunc) x = B_.CreateUnaryIntrinsic(Intrinsic::roundeven, x);
+    Type* it = packed ? (Type*)FixedVectorType::get(i32(), dbl ? 2 : 4) : iN(db);
+    double lim = db == 64 ? 9223372036854775808.0 : 2147483648.0;
+    // Truncation of values in (-2^31 - 1, -2^31) is still in range, and yields the same bits as "out of range".
+    Value* ok = B_.CreateAnd(B_.CreateFCmpOLT(x, ConstantFP::get(ft, lim)), B_.CreateFCmpOGE(x, ConstantFP::get(ft, -lim)));
+    Value* v = B_.CreateFPToSI(B_.CreateSelect(ok, x, ConstantFP::get(ft, 0.0)), it);
+    v = B_.CreateSelect(ok, v, ConstantInt::get(it, APInt::getSignedMinValue(db)));
+    if (!packed) {
+      writeReg(ops[0].r, v);
+      return true;
+    }
+    if (dbl) v = B_.CreateShuffleVector(v, Constant::getNullValue(it), ArrayRef<int>{0, 1, 2, 3});
+    return dst(v);
+  }
+
+  // ---- general registers
+  if (mn == "CMC" || mn == "STC" || mn == "CLC") {
+    setFlag(FCF, mn == "CMC" ? B_.CreateNot(flag(FCF)) : mn == "STC" ? B_.getTrue() : B_.getFalse());
+    return true;
+  }
+  if ((mn.rfind("BTS", 0) == 0 || mn.rfind("BTR", 0) == 0 || mn.rfind("BTC", 0) == 0 || mn.rfind("BT", 0) == 0) &&
+      (form == "ri8" || form == "rr" || form == "mi8")) {
+    // "bt [mem], reg" addresses memory by bit offset and is not in the supported set
+    char k = mn[2] >= 'A' ? mn[2] : 'T';
+    unsigned b = (unsigned)atoi(mn.c_str() + (k == 'T' ? 2 : 3));
+    Value* a = readOpnd(in, ops[0], b);
+    if (!a) return false;
+    const Opnd& ix = ops.back();
+    Value* n = ix.k == Opnd::Imm ? cN(b, (uint64_t)ix.imm & (b - 1)) : B_.CreateAnd(readReg(ix.r), cN(b, b - 1));
+    Value* bit = B_.CreateShl(cN(b, 1), n);
+    setFlag(FCF, B_.CreateTrunc(B_.CreateLShr(a, n), i1()));
+    if (k == 'T') return true;
+    return writeOpnd(in, ops[0], k == 'S' ? B_.CreateOr(a, bit) : k == 'R' ? B_.CreateAnd(a, B_.CreateNot(bit))
+                                                                           : B_.CreateXor(a, bit), b);
+  }
+  if (mn.rfind("SHLD", 0) == 0 || mn.rfind("SHRD", 0) == 0) {
+    unsigned b = (unsigned)atoi(mn.c_str() + 4);
+    if (b == 16) return false;  // counts above 16 are undefined
+    bool left = mn[2] == 'L';
+    Value* a = readOpnd(in, ops[0], b);
+    if (!a) return false;
+    const bool cl = form.find("CL") != std::string::npos;
+    Value* s = readReg(ops[cl ? ops.size() - 1 : ops.size() - 2].r);
+    Value* n = B_.CreateAnd(cl ? B_.CreateTrunc(gpr(RCX), iN(b)) : (Value*)cN(b, (uint64_t)imm), cN(b, b - 1));
+    Function* f = Intrinsic::getOrInsertDeclaration(&m_, left ? Intrinsic::fshl : Intrinsic::fshr, {iN(b)});
+    Value* r = left ? B_.CreateCall(f, {a, s, n}) : B_.CreateCall(f, {s, a, n});
+    Value* nz = B_.CreateICmpNE(n, cN(b, 0));
+    Value* m = B_.CreateAnd(B_.CreateSub(left ? cN(b, b) : n, left ? n : cN(b, 1)), cN(b, b - 1));
+    Value* cf = B_.CreateTrunc(B_.CreateLShr(a, m), i1());
+    auto keep = [&](int fl, Value* v) { setFlag(fl, B_.CreateSelect(nz, v, flag(fl))); };
+    keep(FCF, cf);
+    keep(FOF, B_.CreateICmpSLT(B_.CreateXor(r, a), cN(b, 0)));  // defined for a count of 1
+    keep(FZF, B_.CreateICmpEQ(r, cN(b, 0)));
+    keep(FSF, B_.CreateICmpSLT(r, cN(b, 0)));
+    keep(FPF, parity(r));
+    return writeOpnd(in, ops[0], r, b);
+  }
+  if (mn.rfind("STOS", 0) == 0 || mn.rfind("MOVS", 0) == 0) {  // with DF = 0, which the ABI guarantees
+    unsigned n = mn == "STOSB" || mn == "MOVSB" ? 1 : mn.back() == 'W' ? 2 : mn.back() == 'L' ? 4 : 8;
+    bool mov = mn[0] == 'M', rep = in.rep;
+    if (in.repne) return false;
+    BasicBlock* head = nullptr;
+    BasicBlock* done = nullptr;
+    if (rep) {
+      head = BasicBlock::Create(ctx_, "rep", F_);
+      BasicBlock* body = BasicBlock::Create(ctx_, "rep_body", F_);
+      done = BasicBlock::Create(ctx_, "rep_done", F_);
+      B_.CreateBr(head);
+      B_.SetInsertPoint(head);
+      B_.CreateCondBr(B_.CreateICmpEQ(gpr(RCX), c64(0)), done, body);
+      B_.SetInsertPoint(body);
+    }
+    // One element per iteration, registers up to date after each: exactly the architectural (restartable) state.
+    Addr to, from;
+    to.v = gpr(RDI);
+    from.v = gpr(RSI);
+    Value* v = mov ? load(from, n, false) : B_.CreateTrunc(gpr(RAX), iN(8 * n));
+    store(to, v, n, false);
+    setGpr(RDI, B_.CreateAdd(gpr(RDI), c64(n)));
+    if (mov) setGpr(RSI, B_.CreateAdd(gpr(RSI), c64(n)));
+    if (rep) {
+      setGpr(RCX, B_.CreateSub(gpr(RCX), c64(1)));
+      B_.CreateBr(head);
+      B_.SetInsertPoint(done);
+    }
+    return true;
+  }
   return false;
 }
 
@@ -2232,6 +2926,7 @@ bool FnLifter::emit() {
   FunctionType* ft = FunctionType::get(i32(), {PointerType::getUnqual(ctx_)}, false);
   F_ = m_.getFunction(sym);
   if (!F_) F_ = Function::Create(ft, GlobalValue::ExternalLinkage, sym, &m_);
+  if (!F_->empty()) F_->deleteBody();  // lifted before, now again with fewer native callees
   F_->addFnAttr(Attribute::NoUnwind);  // lifted code raises no exceptions: #DE/#GP cases deoptimize first
   // noalias on the state block. Proof obligation: no guest memory access made while this function runs touches the
   // block. The block is the entry thunk's (or a lifted caller's) private stack memory, placed below the guest RSP by
@@ -2273,7 +2968,7 @@ bool FnLifter::emit() {
     B_.CreateStore(l, xmm_[i]);
   }
   for (int f = 0; f < NFLAGS; f++) setFlag(f, B_.getFalse());
-  rspEntry_ = gpr(RSP);
+  rspEntry_ = B_.CreateSub(gpr(RSP), c64((uint64_t)rspAtEntry()));  // RSP at the function's entry
   written_ = 0;  // the entry loads above are not changes
   exitStores_.clear();
 
@@ -2290,6 +2985,11 @@ bool FnLifter::emit() {
     bb_[a] = BasicBlock::Create(ctx_, nm, F_);
   }
   B_.CreateBr(bb_.at(res_.rva));
+  for (uint64_t t : A_.exits) {
+    bb_[t] = BasicBlock::Create(ctx_, "exit", F_);
+    B_.SetInsertPoint(bb_[t]);
+    emitDeopt(t);
+  }
 
   for (auto& [a, b] : A_.blocks) {
     B_.SetInsertPoint(bb_[a]);
@@ -2298,7 +2998,7 @@ bool FnLifter::emit() {
       lazy_ = lazyIn_[a];
       lazy_.bb = bb_[a];
     }
-    if (!A_.rspOff.count(a)) {  // not reachable from the entry
+    if (!A_.off.count(a)) {  // not reachable from the entry
       B_.CreateUnreachable();
       continue;
     }
@@ -2312,6 +3012,11 @@ bool FnLifter::emit() {
         term = true;
         break;
       }
+      res_.nativeInsns++;
+      res_.nativeRvas.insert((uint32_t)ia);
+      if (term == false && ia == b.insns.back())
+        for (uint64_t t : b.succs)
+          if (t <= ia && !A_.exits.count(t)) res_.loop = true;
       if (!liftInsn(in, ia + in.len, term)) {
         // Operand shape the emitter does not handle. IR emitted for this instruction so far may have side effects
         // on registers or flags, so this pass is discarded and the next one deoptimizes here from the start.
@@ -2337,8 +3042,9 @@ bool FnLifter::emit() {
   return true;
 }
 
-bool FnLifter::run(uint32_t entry) {
+bool FnLifter::run(uint32_t entry, const Continuation* cont) {
   res_.rva = entry;
+  cont_ = cont;
   if (!discover(entry)) {
     res_.reason = A_.fail;
     return false;
@@ -2374,19 +3080,23 @@ bool FnLifter::run(uint32_t entry) {
       res_.reason = "first instruction unsupported: " + A_.deoptWhy[entry];
       return false;
     }
-    if (!stackAnalysis() || !flagsLiveness() || !gprLiveness()) {
+    if (!gprLiveness() || !stackAnalysis() || !flagsLiveness()) {
       res_.reason = A_.fail;
       return false;
     }
-    frameSize_ = (-A_.minRsp + 15) & ~15;
+    frameSize_ = (rspAtEntry() - A_.minRsp + 15) & ~15;
     if (frameSize_ < 0) frameSize_ = 0;
-    promote_ = allowPromote && !A_.frameEscapes && !A_.hasCalls && !A_.dynamicFrameAccess && !A_.straddle;
+    promote_ = allowPromote && !cont_ && !A_.frameEscapes && !A_.hasCalls && !A_.dynamicFrameAccess && !A_.straddle;
     res_.frameSize = (uint32_t)frameSize_;
     res_.framePromoted = promote_;
     res_.deoptPoints.clear();
     res_.unsupported.clear();
     res_.foldedConsts.clear();
     res_.preciseDeopts = 0;
+    res_.nativeInsns = 0;
+    res_.nativeRvas.clear();
+    res_.loop = false;
+    res_.nativeCallees.clear();
     frame_ = nullptr;
     if (F_) F_->deleteBody();
     bb_.clear();
@@ -2416,13 +3126,15 @@ bool FnLifter::run(uint32_t entry) {
 
 Lifter::Lifter(const PEImage& pe, X86Decoder& dec, Module& m, LiftOptions opt) : pe_(pe), dec_(dec), m_(m), opt_(opt) {}
 
-FunctionResult Lifter::lift(uint32_t rva, const std::string& name, const std::set<uint32_t>& known) {
+FunctionResult Lifter::lift(uint32_t rva, const std::string& name, const std::set<uint32_t>& known,
+                            const std::set<uint32_t>& noCall, const Continuation* cont) {
   FunctionResult r;
   r.name = name;
-  FnLifter fl(pe_, dec_, m_, opt_, known, r);
-  if (!fl.run(rva)) {
+  FnLifter fl(pe_, dec_, m_, opt_, known, noCall, r);
+  if (!fl.run(rva, cont)) {
     r.ok = false;
-    if (Function* f = m_.getFunction(r.symbol)) f->eraseFromParent();
+    // Callers may still refer to it until the driver has lifted them again: keep the declaration.
+    if (Function* f = r.symbol.empty() ? nullptr : m_.getFunction(r.symbol)) f->deleteBody();
   }
   return r;
 }
