@@ -1,0 +1,269 @@
+diff --git a/src/wine/unix/unix_main.c b/src/wine/unix/unix_main.c
+index 0dbff93..debc278 100644
+--- a/src/wine/unix/unix_main.c
++++ b/src/wine/unix/unix_main.c
+@@ -78,6 +78,7 @@ static BOOL load_core(void)
+     *(void **)&wmgl.version = dlsym( handle, "wmgl_version" );
+     *(void **)&wmgl.surface_retain = dlsym( handle, "wmgl_surface_retain" );
+     *(void **)&wmgl.surface_still = dlsym( handle, "wmgl_surface_still" );
++    *(void **)&wmgl.surface_covered = dlsym( handle, "wmgl_surface_covered" );
+     *(void **)&wmgl.surface_set_output = dlsym( handle, "wmgl_surface_set_output" );
+     if (!dlsym( handle, "wmgl_log_write" ))
+         WMGL_ERR( "this WineMetalGL core is older than the module (it has no log): messages go to stderr\n" );
+diff --git a/src/wine/unix/unix_wgl.c b/src/wine/unix/unix_wgl.c
+index 945cd4c..c45df6b 100644
+--- a/src/wine/unix/unix_wgl.c
++++ b/src/wine/unix/unix_wgl.c
+@@ -266,6 +266,29 @@ static void window_output( struct window *window, const struct wmgl_window_place
+ }
+ 
+ /* A window's surface, made on first use and kept on its client area. */
++/* The core learns what hides the view: the holes and what the view's parents cut off. */
++static void window_covered( struct window *window, struct wmgl_placement *where )
++{
++    int rects[WMGL_WINDOW_MAX_HOLES + 4][4];
++    const int left = where->clip_x - where->x, top = where->clip_y - where->y;
++    const int right = left + where->clip_width, bottom = top + where->clip_height;
++    unsigned int i;
++
++    if (!wmgl.surface_covered || !window->surface || !wmgl_window_keeps_covered()) return;
++    for (i = 0; i < where->hole_count; i++)
++    {
++        rects[i][0] = where->holes[i].x - where->x;
++        rects[i][1] = where->holes[i].y - where->y;
++        rects[i][2] = where->holes[i].width;
++        rects[i][3] = where->holes[i].height;
++    }
++    memcpy( rects[i++], ((int[4]) { 0, 0, left, where->height }), sizeof(rects[0]) );
++    memcpy( rects[i++], ((int[4]) { right, 0, where->width - right, where->height }), sizeof(rects[0]) );
++    memcpy( rects[i++], ((int[4]) { 0, 0, where->width, top }), sizeof(rects[0]) );
++    memcpy( rects[i++], ((int[4]) { 0, bottom, where->width, where->height - bottom }), sizeof(rects[0]) );
++    where->picture = wmgl.surface_covered( window->surface, where->width, where->height, rects[0], i );
++}
++
+ static void *window_surface( const struct wmgl_window_placement *placement )
+ {
+     struct window *window = find_window( placement->hwnd, FALSE );
+@@ -294,8 +317,10 @@ static void *window_surface( const struct wmgl_window_placement *placement )
+         window->width = width;
+         window->height = height;
+         window_output( window, placement );
++        window_covered( window, &where );
+         return window->surface;
+     }
++    window_covered( window, &where );
+     wmgl_window_place( window->host, &where );
+     return window->surface;
+ }
+@@ -673,6 +698,7 @@ NTSTATUS wmgl_unix_place_window( void *args )
+         WMGL_TRACE( "window %#llx: %u child windows over it\n", (unsigned long long)params->window.hwnd,
+                     params->window.hole_count );
+         to_placement( &params->window, &where );
++        window_covered( window, &where );
+         wmgl_window_place( window->host, &where );
+         /* The window may have another size now. SOLIDWORKS shows what it draws after its document windows were
+          * tiled by way of the front buffer: no wglMakeCurrent or SwapBuffers would resize the surface, which
+diff --git a/src/wine/unix/unix_window.m b/src/wine/unix/unix_window.m
+index 4d39789..97efb20 100644
+--- a/src/wine/unix/unix_window.m
++++ b/src/wine/unix/unix_window.m
+@@ -110,6 +110,7 @@ struct left_hole
+     uint32_t hole_count;
+     int32_t hole_x, hole_y, hole_width, hole_height;  /* the client area they were made for */
+     int hole_wait;                  /* new holes: 1 waiting, 2 due */
++    uint64_t hole_waits;            /* which wait it is */
+     struct left_hole left[WMGL_WINDOW_MAX_HOLES];  /* holes kept until the next frame */
+     uint32_t left_count;
+     uint64_t latest_number;         /* of `latest` */
+@@ -123,6 +124,9 @@ struct left_hole
+ @implementation WineMetalGLHost
+ @end
+ 
++/* Those with a view in a Cocoa window (main thread). */
++static NSMutableArray<WineMetalGLHost *> *hosts;
++
+ static struct macdrv_functions_t *winemac_functions(void)
+ {
+     static struct macdrv_functions_t *functions;
+@@ -177,6 +181,17 @@ static int over_model_view(void)
+     return over;
+ }
+ 
++int wmgl_window_keeps_covered( void )
++{
++    static dispatch_once_t once;
++    static int keeps;
++    dispatch_once( &once, ^{
++        const char *value = getenv( "WINEMETALGL_KEEP_COVERED" );
++        keeps = over_model_view() && !(value && !strcmp( value, "0" ));
++    } );
++    return keeps;
++}
++
+ /* A frame is on the screen this long after its swap. */
+ #define FRAME_DELAY_MS 50
+ 
+@@ -271,6 +286,28 @@ static int covers_view( const struct wmgl_placement *placement, const struct wmg
+            hole->y + hole->height >= placement->clip_y + placement->clip_height;
+ }
+ 
++/* The view of another document window has a picture for all that shows of it, and no window over all of it:
++ * when it lies in a hole, it can be seen there at once. */
++static int shows_picture( const struct wmgl_placement *other, const struct wmgl_placement *placement,
++                          const struct wmgl_hole *hole )
++{
++    const struct wmgl_hole shown = { other->clip_x, other->clip_y, other->clip_width, other->clip_height };
++    uint32_t i;
++
++    if (other->top_level != placement->top_level || !other->visible || other->picture != WMGL_PICTURE_FITS ||
++        shown.width <= 0 || shown.height <= 0 || !inside( &shown, hole )) return 0;
++    for (i = 0; i < other->hole_count && i < WMGL_WINDOW_MAX_HOLES; i++)
++        if (covers_view( other, &other->holes[i] )) return 0;
++    return 1;
++}
++
++static int picture_in_hole( WineMetalGLHost *host, const struct wmgl_placement *placement, const struct wmgl_hole *hole )
++{
++    for (WineMetalGLHost *other in hosts)
++        if (other != host && shows_picture( &other->latest, placement, hole )) return 1;
++    return 0;
++}
++
+ /* The mask over SOLIDWORKS's model view, in the top-level window's client area. */
+ static void trace_holes( WineMetalGLHost *host )
+ {
+@@ -307,13 +344,16 @@ static void make_holes( WineMetalGLHost *host, NSView *content, const struct wmg
+     else if (over_model_view())
+     {
+         move_holes( host, placement );
+-        keep_left_holes( host, placement );
++        /* What was hidden has its picture: nothing to wait for. */
++        if (placement->picture == WMGL_PICTURE_FITS) host->left_count = 0;
++        else keep_left_holes( host, placement );
+         at_once = 1;
+     }
+     for (i = 0; i < placement->hole_count && i < WMGL_WINDOW_MAX_HOLES; i++)
+     {
+         if (host->hole_wait == 2 || (at_once && !covers_view( placement, &placement->holes[i] )) ||
+-            has_hole( host->holes, host->hole_count, &placement->holes[i] ))
++            has_hole( host->holes, host->hole_count, &placement->holes[i] ) ||
++            (at_once && picture_in_hole( host, placement, &placement->holes[i] )))
+             shown[count++] = placement->holes[i];
+         else
+             waiting = 1;
+@@ -322,8 +362,10 @@ static void make_holes( WineMetalGLHost *host, NSView *content, const struct wmg
+         host->hole_wait = 0;
+     else if (!host->hole_wait)
+     {
++        uint64_t wait = ++host->hole_waits;
+         host->hole_wait = 1;
+         dispatch_after( dispatch_time( DISPATCH_TIME_NOW, HOLE_DELAY_MS * NSEC_PER_MSEC ), dispatch_get_main_queue(), ^{
++            if (host->hole_waits != wait) return;
+             host->hole_wait = 2;
+             place_on_main_thread( host, host->latest, host->latest_number );
+         } );
+@@ -368,6 +410,18 @@ static void make_holes( WineMetalGLHost *host, NSView *content, const struct wmg
+     [CATransaction commit];
+ }
+ 
++/* This view has a picture now, or lost the window over it: others that wait to make room for it may go on. */
++static void end_hole_waits( WineMetalGLHost *host )
++{
++    static int ending;
++
++    if (ending || host->latest.picture != WMGL_PICTURE_FITS) return;
++    ending = 1;
++    for (WineMetalGLHost *other in hosts)
++        if (other != host && other->hole_wait == 1) place_on_main_thread( other, other->latest, other->latest_number );
++    ending = 0;
++}
++
+ /* Puts a host's view over its window's client area (main thread). */
+ static void place_on_main_thread( WineMetalGLHost *host, struct wmgl_placement placement, uint64_t number )
+ {
+@@ -395,6 +449,8 @@ static void place_on_main_thread( WineMetalGLHost *host, struct wmgl_placement p
+             host->view.layer = host->layer;
+             host->view.wantsLayer = YES;
+             [host->clip addSubview:host->view];
++            if (!hosts) hosts = [NSMutableArray array];
++            [hosts addObject:host];
+         }
+         /* A window given another parent takes its view along. */
+         if (host->clip.superview != content)
+@@ -415,6 +471,7 @@ static void place_on_main_thread( WineMetalGLHost *host, struct wmgl_placement p
+         host->clip.hidden = !placement.visible || placement.clip_width <= 0 || placement.clip_height <= 0;
+         host->layer.contentsScale = window.backingScaleFactor;
+         __atomic_store_n( &host->placed, 1, __ATOMIC_RELEASE );
++        end_hole_waits( host );
+         return;
+     }
+     /* Not there (yet): the next placement tries again. */
+@@ -506,6 +563,19 @@ void *wmgl_window_frame( void *handle )
+     if (!host || host->winemac_view || host->swv3_surface || host->presented == host->placements ||
+         !over_model_view()) return NULL;
+     number = host->presented = host->placements;
++    if (host->placement.picture)
++    {
++        const int32_t width = host->placement.width, height = host->placement.height;
++        return (__bridge_retained void *)[^{
++            if (host->latest.width != width || host->latest.height != height)
++            {
++                leave_holes( host, number );
++                return;
++            }
++            host->latest.picture = WMGL_PICTURE_FITS;
++            place_on_main_thread( host, host->latest, host->latest_number );
++        } copy];
++    }
+     return (__bridge_retained void *)[^{ leave_holes( host, number ); } copy];
+ }
+ 
+@@ -535,6 +605,7 @@ void wmgl_window_destroy( void *handle )
+     dispatch_async( dispatch_get_main_queue(), ^{
+         /* Placements still queued, or holes waiting, leave it off. */
+         host->gone = 1;
++        [hosts removeObject:host];
+         if (host->closing) [[NSNotificationCenter defaultCenter] removeObserver:host->closing];
+         [host->clip removeFromSuperview];
+     } );
+diff --git a/src/wine/unix/wmgl_unix.h b/src/wine/unix/wmgl_unix.h
+index b23b01e..f4ea6ad 100644
+--- a/src/wine/unix/wmgl_unix.h
++++ b/src/wine/unix/wmgl_unix.h
+@@ -34,6 +34,8 @@ struct wmgl_core
+     void (*surface_flush)( void *surface, unsigned int flags, int width, int height, int interval );
+     int (*surface_swap)( void *surface );
+     int (*surface_still)( void *surface, int sample, int count );  /* NULL on older cores */
++    /* NULL on older cores */
++    int (*surface_covered)( void *surface, int width, int height, const int *rects, unsigned int count );
+     void (*surface_set_output)( void *surface, int width, int height );  /* NULL: an older core */
+     void *(*context_create)( int format, void *share, const int *attribs, int *error );
+     void (*context_destroy)( void *context );
+diff --git a/src/wine/unix/wmgl_window.h b/src/wine/unix/wmgl_window.h
+index 4638827..caa98bc 100644
+--- a/src/wine/unix/wmgl_window.h
++++ b/src/wine/unix/wmgl_window.h
+@@ -26,7 +26,13 @@ struct wmgl_placement
+     int32_t visible;
+     uint32_t hole_count;
+     struct wmgl_hole holes[WMGL_WINDOW_MAX_HOLES];
++    /* What the core has shown of the view (wmgl_surface_covered): 0 when its frames have magenta under
++     * the holes; otherwise the picture is whole there, too. */
++    int32_t picture;
+ };
++#define WMGL_PICTURE_NONE   1  /* nothing yet */
++#define WMGL_PICTURE_OTHER  2  /* one of another size */
++#define WMGL_PICTURE_FITS   3
+ 
+ /* A CAMetalLayer over the window's client area (*layer), and the host that
+  * keeps it there (the result, NULL on failure): winemac's metal view where
+@@ -35,6 +41,9 @@ struct wmgl_placement
+  * which wmgl_window_place moves. */
+ void *wmgl_window_create( const struct wmgl_placement *placement, void *device, void **layer );
+ void wmgl_window_place( void *host, const struct wmgl_placement *placement );
++/* Whether the core is to keep the picture under the holes: over SOLIDWORKS's
++ * model view, unless WINEMETALGL_KEEP_COVERED is 0. */
++int wmgl_window_keeps_covered( void );
+ /* A frame of the window is about to be presented: NULL, or what
+  * wmgl_window_frame_presented takes afterwards (which frees it). */
+ void *wmgl_window_frame( void *host );
