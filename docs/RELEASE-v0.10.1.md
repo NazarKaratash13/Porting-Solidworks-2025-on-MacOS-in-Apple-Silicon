@@ -11,6 +11,8 @@ Everything else is as in [v0.10.0](RELEASE-v0.10.0.md): faster highlighting, fin
 
 **Checked.** In SOLIDWORKS 2025 on an Apple M4, a recovery file appeared after one minute, the interval set for the test, once the setting was filled. A copy of it opened with the unsaved change. That test set it through SOLIDWORKS itself.
 
+On the finished package: the launcher's code wrote the setting correctly in an empty Wine prefix and left a filled one alone. The signature holds, `update.json` verifies with the key that earlier versions trust, the engine modules are byte for byte those of v0.10.0, and the launcher's tests pass.
+
 **Not checked.**
 - SOLIDWORKS started from this exact package, and the update through the launcher.
 - Recovery after a real crash.
@@ -31,6 +33,8 @@ SOLIDWORKS снова создаёт файлы автовосстановлен
 Всё остальное как в [v0.10.0](RELEASE-v0.10.0.md#по-русски): быстрая подсветка, более тонкие тени, быстрые таблицы Excel, изменение размера окна за любой край и перенос файлов порта.
 
 **Проверено.** В SOLIDWORKS 2025 на Apple M4 с заполненной настройкой файл восстановления появился через минуту, такой интервал стоял в пробе. Его копия открылась с несохранённым изменением. В той пробе настройку заполнили через сам SOLIDWORKS.
+
+В готовом пакете: код лаунчера правильно записал настройку в пустом префиксе Wine и не тронул уже заполненную. Подпись цела, `update.json` проходит проверку ключом, которому доверяют прошлые версии, модули движка побайтно те же, что в v0.10.0, тесты лаунчера проходят.
 
 **Не проверено.**
 - Запуск SOLIDWORKS именно из этого пакета и обновление через лаунчер.
