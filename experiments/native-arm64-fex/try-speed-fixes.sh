@@ -82,8 +82,8 @@ build() {  # MODULE PATCH...
     built="$work/$module-$stamp.dll"
     [ -f "$built" ] && return
     echo "Building $module.dll (log: $work/build-$module.log)..."
-    # Not -I: build_pe.py imports build.py from its own folder.
-    "$python" -E -s "$cadnativeui/build_pe.py" "$lab" "$module" "$built.tmp" > "$work/build-$module.log" 2>&1 ||
+    # Not -I: build_pe.py imports build.py from its own folder. -B: cache files in the app break its signature.
+    "$python" -E -s -B "$cadnativeui/build_pe.py" "$lab" "$module" "$built.tmp" > "$work/build-$module.log" 2>&1 ||
         { tail -40 "$work/build-$module.log"; rm -f "$built.tmp"; exit 1; }
     mv "$built.tmp" "$built"
 }
