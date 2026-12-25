@@ -1,0 +1,9 @@
+[package]
+name = "frozen-deflate"
+description = "The deflate encoder of zlib at one fixed version, with its symbols renamed."
+version.workspace = true
+edition.workspace = true
+license = "MIT AND Zlib"
+
+[build-dependencies]
+cc = "1"

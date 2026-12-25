@@ -15,6 +15,12 @@ serde.workspace = true
 serde_json.workspace = true
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 sha2 = "0.10"
+libc = "0.2"
+git2 = { version = "0.20", default-features = false }
+# Reads and writes the packed streams of SOLIDWORKS documents (projects::document).
+frozen-deflate = { path = "../frozen-deflate" }
+miniz_oxide = "0.8"
+memchr = "2"
 unicode-normalization = "0.1"
 base64 = "0.22"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
