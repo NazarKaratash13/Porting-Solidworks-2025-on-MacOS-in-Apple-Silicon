@@ -49,7 +49,11 @@ FLAGS = dict.fromkeys((
            # A view nobody turns is drawn 16 more times, each shifted by a part of a pixel, and shows
            # their average (patches/cadmetalgl-still-samples.patch and -still-frames.patch):
            # more samples than any Apple GPU has, and none of their cost while it moves.
-           "WINEMETALGL_STILL_SAMPLES": "16"}
+           "WINEMETALGL_STILL_SAMPLES": "16",
+           # The shadow of the whole model is one 1024x1024 map, and its edges are staircases. This draws
+           # it twice as fine (patches/cadmetalgl-finer-shadows.patch; an older core ignores it).
+           # Up to 4; --gl-env WINEMETALGL_SHADOW_MAP_SCALE=1 leaves it as SOLIDWORKS asked.
+           "WINEMETALGL_SHADOW_MAP_SCALE": "2"}
 
 
 def digest(path):
@@ -627,6 +631,13 @@ def highlight_lines(product, cfg):
     return [f"[{product.file_key}\\Edges]", '"Dynamic Highlight"=dword:00000001', ""]
 
 
+# SOLIDWORKS draws the whole model again for each step of that highlight. A model that came out the same twice in a row is
+# kept instead (patches/cadmetalgl-scene-reuse.patch; an older core ignores it). Only for SOLIDWORKS, where it was tried:
+# FLAGS also serve the other programs. "scene_reuse": false in the config or --gl-env WINEMETALGL_SCENE_REUSE=0 turns it off.
+def graphics_flags(cfg):
+    return FLAGS | {"WINEMETALGL_SCENE_REUSE": "1" if cfg.get("scene_reuse", True) else "0"}
+
+
 FORCE_RENDER_SYSTEM = "Force RenderSystem"
 # Graphics presets of the Mac launcher: SOLIDWORKS's own options (Tools > Options > Display),
 # written before the session; the user can still change them in SOLIDWORKS.
@@ -1022,7 +1033,7 @@ def main():
               "glu32.dll": "glu32.dll"}
     env = {k:v for k,v in os.environ.items() if not k.startswith(
            ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_", "CADNATIVEUI_"))}
-    env.update(FLAGS)
+    env.update(graphics_flags(cfg))
     if args.gl_stats:
         env.update(WINEMETALGL_STATS="1", WINEMETALGL_LOG="perf:2")
     if args.gl_log:
@@ -1150,6 +1161,16 @@ def main():
                     # SOLIDWORKS hung opening an assembly. "flush_trylock": false waits as before.
                     if cfg.get("flush_trylock", True):
                         process_env["CADNATIVEUI_FLUSH_TRYLOCK"] = "1"
+                    # CADNATIVEUI_FRAME_EDGES: the main window is resized by a band inside each edge and
+                    # corner (ui-lab/CADNativeUI/win32u-solidworks-frame-edges.patch); before, only by a
+                    # line of one pixel. "frame_edges": false in the config does as before.
+                    if cfg.get("frame_edges", True):
+                        process_env["CADNATIVEUI_FRAME_EDGES"] = "1"
+                    # winemac.so drops a command of the macOS menu bar while a dialog of SOLIDWORKS has
+                    # disabled its window, or when its menu has changed (winemac-native-menu-target.patch).
+                    # "menu_guard": false delivers every command as before.
+                    if not cfg.get("menu_guard", True):
+                        process_env["CADNATIVEUI_MENU_GUARD"] = "0"
                     if com_bridge and cache and design_tables_enabled(cfg):
                         process_env["CADNATIVEUI_DESIGN_TABLES"] = "1"
                     if cfg.get("menu_icons", True) and cache:

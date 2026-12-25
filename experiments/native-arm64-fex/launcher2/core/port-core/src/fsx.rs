@@ -36,6 +36,14 @@ fn walk(path: &Path) -> u64 {
 }
 
 /// Writes `value` as pretty JSON, atomically.
+/// `path` led from the folder `from` to `to`; None when it does not lie in `from`.
+pub fn relocated(path: &str, from: &str, to: &str) -> Option<String> {
+    let inside = Path::new(path).strip_prefix(from).ok()?;
+    // Joining nothing would leave a slash at the end.
+    let new = if inside.as_os_str().is_empty() { Path::new(to).to_path_buf() } else { Path::new(to).join(inside) };
+    Some(new.to_string_lossy().to_string())
+}
+
 pub fn write_atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> crate::CoreResult<()> {
     crate::state::write_atomic(path, &serde_json::to_vec_pretty(value)?)
 }

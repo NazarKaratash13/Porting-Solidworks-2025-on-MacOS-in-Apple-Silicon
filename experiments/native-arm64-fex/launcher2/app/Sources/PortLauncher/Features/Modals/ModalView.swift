@@ -19,6 +19,9 @@ struct ModalView: View {
         case .welcome(let plan): WelcomeDialog(plan: plan)
         case .unavailable(let feature): UnavailableDialog(feature: feature)
         case .removeRecent(let entry): RemoveRecentDialog(entry: entry)
+        case .moveFiles: MoveFilesDialog()
+        case .restoreFolder(let kept): RestoreFolderDialog(kept: kept)
+        case .discardFolder(let kept): DiscardFolderDialog(kept: kept)
         }
     }
 }
@@ -182,47 +185,50 @@ struct LaunchWithoutFileDialog: View {
     }
 }
 
-/// Quick launch: the engine warms caches and fonts so later launches are faster.
+/// Quick launch: the .NET parts of SOLIDWORKS are compiled once, ahead of its next starts.
 struct PrepareDialog: View {
     @Environment(AppModel.self) private var model
     @Environment(Localizer.self) private var t
     let program: Program
-    @State private var stages: [String] = []
-    @State private var finished = false
+    @State private var running = false
+    @State private var fraction = 0.0
+    @State private var compiled: Int?
     @State private var failure: String?
 
     var body: some View {
         Dialog(title: t("settings.quick_launch"), subtitle: model.title(of: program)) {
             VStack(alignment: .leading, spacing: Space.m) {
                 Text(t("prepare.message")).font(Typography.body).foregroundStyle(Palette.sub).fixedSize(horizontal: false, vertical: true)
-                ForEach(["caches", "fonts", "check"], id: \.self) { stage in
-                    HStack(spacing: Space.s + 2) {
-                        if stages.contains(stage) {
-                            Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Palette.success)
-                        } else if stages.count == ["caches", "fonts", "check"].firstIndex(of: stage) && !finished && failure == nil {
-                            Spinner(size: 14)
-                        } else {
-                            Image(systemName: "circle").font(.system(size: 10)).foregroundStyle(Palette.sub)
-                        }
-                        Text(t("prepare.stage.\(stage)")).font(Typography.label).foregroundStyle(Palette.ink)
-                    }
-                    .frame(height: 24)
+                Text(t("prepare.note")).font(Typography.caption).foregroundStyle(Palette.sub).fixedSize(horizontal: false, vertical: true)
+                if running {
+                    ProgressView(value: fraction)
+                    Text(t("prepare.running")).font(Typography.label).foregroundStyle(Palette.ink)
                 }
-                if finished { StatusLabel(text: t("prepare.done"), tone: .success) }
-                if let failure { StatusLabel(text: t.optional("prepare.failed.\(failure)") ?? t("prepare.failed"), tone: .warning) }
+                if let compiled { StatusLabel(text: t(compiled == 0 ? "prepare.nothing" : "prepare.done"), tone: .success) }
+                if let failure {
+                    StatusLabel(text: t("prepare.failed"), tone: .warning)
+                    Text(t.optional("prepare.failed.\(failure)") ?? failure).font(Typography.caption).foregroundStyle(Palette.sub)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } footer: {
-            Button(finished || failure != nil ? t("action.done") : t("action.cancel")) { model.modal = nil }
-                .buttonStyle(finished ? .primary : .secondary)
+            if compiled != nil || failure != nil {
+                Button(t("action.done")) { model.modal = nil }.buttonStyle(.primary)
+            } else {
+                Button(t("action.cancel")) { model.modal = nil }.buttonStyle(.secondary)
+                Button(t("prepare.start")) { running = true }.buttonStyle(.primary).disabled(running)
+            }
         }
-        .task {
+        .task(id: running) {
+            guard running else { return }
             for await event in model.engine.prepare(program) {
                 switch event {
-                case .progress(let stage): stages.append(stage)
-                case .finished: finished = true
-                case .failed(let code): failure = code
+                case .progress(let value): fraction = value
+                case .finished(let count): compiled = count
+                case .failed(let reason): failure = reason
                 }
             }
+            if !Task.isCancelled { running = false }
         }
     }
 }

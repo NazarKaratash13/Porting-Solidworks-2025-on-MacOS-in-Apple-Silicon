@@ -7,7 +7,7 @@
 
 Run the Windows edition of SOLIDWORKS 2025 on a Mac with Apple Silicon, without a Windows virtual machine. RealView and Simulation work, and SOLIDWORKS files open, preview and turn in 3D in Finder.
 
-**[Download for Mac](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg)** · [All releases](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases) · [What's new in v0.9.1](docs/RELEASE-v0.9.1.md) · [Русская версия](README.ru.md)
+**[Download for Mac](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg)** · [All releases](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases) · [What's new in v0.10.0](docs/RELEASE-v0.10.0.md) · [Русская версия](README.ru.md)
 
 ![An assembly of 733 components with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
@@ -39,7 +39,7 @@ If you already have a compatible Wine prefix with SOLIDWORKS, choose **Use an ex
 - **Graphics.** RealView, shadows and ambient occlusion through CADMetalGL, an OpenGL driver on top of Metal. An assembly of 733 components turned at 26.4 FPS with all three on, in a 1800×943 view on an M4 (measured with v0.6.0). Edges are smoothed, and the picture gets sharper once the view stands still.
 - **Simulation.** Studies mesh, solve and plot results.
 - **Toolbox** with its standard parts in the Design Library.
-- **Design tables** in Excel for Mac, in both directions.
+- **Design tables** in Excel for Mac, in both directions. A new value reaches the model about a second after you enter it, without saving the workbook; new rows, new columns and cleared cells do when you save the workbook.
 - **Printing.** ⌘P prints a drawing through the macOS print dialog, at the right scale.
 - **Mac behaviour.** The macOS menu bar, Finder's Open and Save panels, ⌘ shortcuts with any keyboard layout, and a macOS window for every open document. Files can be anywhere on the Mac, including external disks.
 
@@ -54,7 +54,7 @@ If you already have a compatible Wine prefix with SOLIDWORKS, choose **Use an ex
 - **Files.** Recent documents with search and filters. Turn parts and assemblies in 3D and page through all sheets of a drawing without starting SOLIDWORKS.
 - **Drawings to PDF.** **Save as PDF…** writes every sheet as vector graphics, also without SOLIDWORKS.
 - **Programs.** Several SOLIDWORKS versions side by side, a five-step installer with a trial mode, and other Windows programs through **Other Program…**.
-- **Settings.** Graphics preset, edge smoothing, units of new documents, and the language of SOLIDWORKS.
+- **Settings.** Graphics preset, edge smoothing, units of new documents, and the language of SOLIDWORKS. The port's files can move to another folder or disk: the copy is compared with the original, and the old folder stays until you delete it.
 - **Updates.** Signed updates that keep your settings and can be undone ([how they work](docs/UPDATES.md)).
 - **Problem reports** with names, paths and serial numbers removed. You review them and send them yourself.
 - 14 languages, light and dark.
@@ -75,7 +75,7 @@ The previews use the display data SOLIDWORKS saves in the file. A file without t
 
 - **PDF without SOLIDWORKS** shows a drawing as it was last saved. Shaded views are drawn as lines, and drawings saved by SOLIDWORKS 2014 or earlier can't be converted. Small text in some title blocks can overlap. The launcher warns when part of a drawing is missing. [Details](experiments/native-arm64-fex/sw-drawing/README.md#limits).
 - **Large assemblies in the launcher** need memory: 1,860 components took up to 1.7 GB while shown.
-- **Shadows are rough.** Their edges can look stepped, and a stray dark wedge can appear on the empty background.
+- **Stray shadow.** A dark wedge with a straight edge can appear on the empty background of a part.
 - ***Smooth edges* in Settings** adds 4× anti-aliasing while the model moves and slows large assemblies down. The view has smooth edges without it.
 - **Windows Excel automation isn't available**, so Excel-based BOMs don't work, and *Save as Excel* for a BOM reports success but writes nothing. Export the BOM to CSV instead.
 - **Centerlines** in drawing views can be drawn solid.
