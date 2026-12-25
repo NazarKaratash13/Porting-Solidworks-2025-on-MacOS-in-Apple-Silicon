@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Buttons of the design: primary (red), secondary (raised face), plain (text only).
+/// Buttons of the design: primary (red), strong (the main action where red is kept for starting SOLIDWORKS),
+/// secondary (raised face), plain (text only).
 struct PortButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary, plain, destructive }
+    enum Kind { case primary, strong, secondary, plain, destructive }
     enum Size { case regular, small, large }
 
     var kind: Kind = .secondary
@@ -53,6 +54,7 @@ struct PortButtonStyle: ButtonStyle {
         var foreground: Color {
             switch kind {
             case .primary, .destructive: .white
+            case .strong: Palette.paper
             case .secondary: Palette.ink
             case .plain: hovering ? Palette.ink : Palette.sub
             }
@@ -62,6 +64,7 @@ struct PortButtonStyle: ButtonStyle {
             let pressed = configuration.isPressed
             switch kind {
             case .primary: return Palette.accent.opacity(pressed ? 0.8 : (hovering ? 0.92 : 1))
+            case .strong: return Palette.toggleOn.opacity(pressed ? 0.8 : (hovering ? 0.92 : 1))
             case .destructive: return Palette.warning.opacity(pressed ? 0.8 : 1)
             case .secondary: return pressed ? Palette.field : (hovering ? Palette.field.opacity(0.9) : Palette.face)
             case .plain: return pressed ? Palette.pressed : (hovering ? Palette.hover : .clear)

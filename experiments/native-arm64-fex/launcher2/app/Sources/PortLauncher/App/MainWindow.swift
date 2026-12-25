@@ -36,7 +36,11 @@ struct MainWindow: View {
                 for p in providers {
                     if let url = await p.droppedFileURL() { urls.append(url) }
                 }
-                model.open(urls: urls)
+                if model.page == .files, model.projects.section == .projects, urls.count == 1, urls[0].hasDirectoryPath {
+                    model.modal = .newProject(urls[0])
+                } else {
+                    model.open(urls: urls)
+                }
             }
             return true
         }
@@ -62,11 +66,11 @@ struct MainWindow: View {
         if let modal = model.modal {
             ZStack {
                 Palette.scrim.ignoresSafeArea()
-                    .onTapGesture { model.modal = nil }
+                    .onTapGesture { if model.projects.working == nil { model.modal = nil } }
                 ModalView(modal: modal)
                     .transition(.scale(scale: 0.97).combined(with: .opacity))
             }
-            .onExitCommand { model.modal = nil }
+            .onExitCommand { if model.projects.working == nil { model.modal = nil } }
             .transition(.opacity)
         }
     }

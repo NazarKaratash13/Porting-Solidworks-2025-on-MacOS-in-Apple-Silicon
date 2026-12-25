@@ -16,7 +16,8 @@
 ├──────────────────────────────┴───────────────────────────────┤
 │ port-core (Rust, staticlib) — port_core_call(method, json)   │
 │   settings · recents · catalog · i18n · updates · kit ·      │
-│   legacy (миграция 0.7.x) · activity · launchlog · redact    │
+│   projects · legacy (миграция 0.7.x) · activity ·            │
+│   launchlog · redact                                         │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -29,7 +30,7 @@ char *port_core_call(const char *method, const char *json);   // → {"ok": …}
 void  port_core_free(char *);
 ```
 
-Методы перечислены в `core/port-core/src/api.rs`: `core.*`, `catalog.products`, `settings.*`, `programs.*`, `migration.*`, `recents.*`, `activity.grid`, `updates.*`, `kit.inspect`, `fs.disk_usage`, `report.redact`, `launchlog.summarize`.
+Методы перечислены в `core/port-core/src/api.rs`: `core.*`, `catalog.products`, `settings.*`, `programs.*`, `migration.*`, `recents.*`, `projects.*`, `activity.grid`, `updates.*`, `kit.inspect`, `fs.disk_usage`, `report.redact`, `launchlog.summarize`.
 
 Как добавить метод:
 
@@ -45,6 +46,7 @@ void  port_core_free(char *);
 |---|---|---|
 | `settings.json` | папка данных | лаунчер (JSON merge patch, неизвестные ключи сохраняются) |
 | `recents.json` | папка данных | лаунчер; формат 0.7.x сохранён |
+| `projects.json`, `projects/<id>/` | папка данных | лаунчер: список проектов и история каждого ([PROJECTS.md](PROJECTS.md)) |
 | `programs-state.json` | папка данных | лаунчер (статусы, последний запуск) |
 | `config.json`, `usage.json`, `session.json` | папка 0.7.x | движок (launch.py) — лаунчер только читает |
 

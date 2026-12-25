@@ -256,6 +256,10 @@ fn held(key: &str, running: Option<&str>) -> bool {
     owners.iter().any(|o| running.contains(o))
 }
 
+pub fn solidworks_running() -> bool {
+    running_programs().is_none_or(|r| r.contains("sldworks.exe"))
+}
+
 fn running_programs() -> Option<String> {
     let out = std::process::Command::new("/bin/ps")
         .args(["-ax", "-o", "ucomm="])

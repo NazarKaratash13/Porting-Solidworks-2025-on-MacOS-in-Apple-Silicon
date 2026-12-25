@@ -93,10 +93,11 @@ pub fn run(roots: &Roots, id: &str, req: &Request) -> CoreResult<Version> {
             session.entry.name.clone(),
         ));
     }
+    let from = store.label(&source);
     let tree = store.write_tree(&target)?;
     if now != session.head_files()? {
         let current = store.write_tree(&now)?;
-        store.record(&current, Kind::BeforeRestore, "", &req.author, None)?;
+        store.record(&current, Kind::BeforeRestore, "", &req.author, Some(&from))?;
     }
     let mark = Interrupted {
         version: req.version.clone(),
@@ -107,7 +108,6 @@ pub fn run(roots: &Roots, id: &str, req: &Request) -> CoreResult<Version> {
             .unwrap_or_default(),
     };
     replace(&session, &scan, &now, &target, &mark)?;
-    let from = store.label(&source);
     let before = store.head()?;
     let commit = store.record(
         &tree,

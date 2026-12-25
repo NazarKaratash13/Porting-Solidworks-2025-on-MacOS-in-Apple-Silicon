@@ -32,7 +32,19 @@ struct SnapshotRunner {
         Shot(name: "welcome") { m in
             m.modal = (try? CoreAPI.migrationPlan(defaults: SystemServices.legacyDefaults())).map { .welcome($0) }
         },
-        Shot(name: "end") { $0.modal = nil },
+        Shot(name: "projects") { $0.modal = nil; $0.projects.showExample(); $0.go(.files) },
+        Shot(name: "projects-missing") { $0.projects.selectionID = "c" },
+        Shot(name: "project-files") { m in m.projects.open(m.projects.list[0], file: "Body.SLDPRT") },
+        Shot(name: "project-history") { $0.projects.tab = .history; $0.projects.versionID = "v11" },
+        Shot(name: "project-settings") { m in m.modal = .projectSettings(m.projects.list[0]) },
+        Shot(name: "project-new") { $0.modal = .newProject(nil) },
+        Shot(name: "project-restore") { m in
+            m.modal = .restoreVersion(RestoreRequest(project: m.projects.list[0], version: m.projects.versions[6], paths: nil))
+        },
+        Shot(name: "project-open-files") { m in
+            m.modal = .closeFiles(RestoreRequest(project: m.projects.list[0], version: m.projects.versions[6], paths: nil))
+        },
+        Shot(name: "end") { $0.modal = nil; $0.projects.close(); $0.projects.section = .recent },
     ]
 
     func run() async {

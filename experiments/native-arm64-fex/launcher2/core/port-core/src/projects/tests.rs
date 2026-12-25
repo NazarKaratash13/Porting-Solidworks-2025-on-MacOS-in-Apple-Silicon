@@ -48,6 +48,14 @@ impl Place {
         fs::read(self.project().join(path)).ok()
     }
 
+    /// Files as if nobody had touched them for a minute.
+    fn rest(&self) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        for f in scan::scan(&self.project()).unwrap().files.values() {
+            fs::File::open(&f.path).unwrap().set_modified(then).unwrap();
+        }
+    }
+
     fn create(&self) -> String {
         fs::create_dir_all(self.project()).unwrap();
         let req = CreateRequest {
@@ -327,8 +335,15 @@ fn automatic_versions_and_notes() {
     let p = Place::new("auto");
     p.put("A.SLDPRT", &part(1));
     let id = p.create();
+    assert_eq!(
+        code(autosave(&p.roots, &id, "")),
+        "file_busy",
+        "a file written this second"
+    );
+    p.rest();
     assert!(autosave(&p.roots, &id, "").unwrap().is_none());
     p.put("A.SLDPRT", &part(2));
+    p.rest();
     let a = autosave(&p.roots, &id, "").unwrap().unwrap();
     assert_eq!((a.number, a.kind, a.modified), (None, Kind::Auto, 1));
     assert!(
@@ -505,6 +520,7 @@ fn packs_repetition_away() {
         "too little to do"
     );
     p.put("A.SLDPRT", &doc(&text(8, 100_000)));
+    p.rest();
     autosave(&p.roots, &id, "").unwrap().unwrap();
     let out = free_space(&p.roots, &id).unwrap();
     assert!(out.packed && out.after < out.before / 3, "{out:?}");

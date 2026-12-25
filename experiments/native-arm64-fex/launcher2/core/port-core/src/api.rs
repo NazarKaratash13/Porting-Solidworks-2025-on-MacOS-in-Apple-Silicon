@@ -235,6 +235,8 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             )?;
             to(true)
         }
+        "projects.progress" => to(projects::progress(&arg::<String>(args, "path")?)),
+        "projects.solidworks_running" => to(projects::scan::solidworks_running()),
         "projects.history_size" => to(projects::history_size(&state::roots()?, &arg::<String>(args, "project")?)?),
         "projects.compact" => to(projects::compact::run(&state::roots()?, &arg::<String>(args, "project")?, false)?),
         "projects.free_space" => to(projects::free_space(&state::roots()?, &arg::<String>(args, "project")?)?),

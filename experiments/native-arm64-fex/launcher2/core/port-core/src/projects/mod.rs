@@ -27,6 +27,8 @@ use store::{Blob, Extra, Files, Kind, Note, State, Store, Version};
 
 /// How often a version starts again because a file changed while it was read.
 const ATTEMPTS: usize = 3;
+/// Seconds without a write before an automatic version is made.
+const QUIET: i64 = 10;
 /// Kept free on the disk beyond what an operation needs.
 const SPARE: u64 = 200 << 20;
 
@@ -188,6 +190,26 @@ fn change_registry<T>(
     Ok(out)
 }
 
+/// Bytes read and to read of each folder that is being saved, for a progress bar.
+static PROGRESS: std::sync::Mutex<BTreeMap<PathBuf, (u64, u64)>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+fn progress_of(root: &Path, value: Option<(u64, u64)>) {
+    let mut all = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    match value {
+        Some(v) => all.insert(root.to_path_buf(), v),
+        None => all.remove(root),
+    };
+}
+
+/// How far saving the folder at `path` is, 0 to 1; None when it is not being saved.
+pub fn progress(path: &str) -> Option<f64> {
+    let path = std::fs::canonicalize(path).ok()?;
+    let all = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    let (done, total) = *all.get(&path)?;
+    Some(done as f64 / total.max(1) as f64)
+}
+
 /// One project, locked for the time of a method.
 pub struct Session {
     pub entry: Entry,
@@ -250,6 +272,12 @@ impl Session {
 
     /// Reads the folder into the history: every file is stored, and none changed meanwhile.
     pub(crate) fn capture(&self) -> CoreResult<(Scan, Files)> {
+        let result = self.capture_steps();
+        progress_of(&self.root, None);
+        result
+    }
+
+    fn capture_steps(&self) -> CoreResult<(Scan, Files)> {
         let mut known = Known::load(&self.known_file());
         let mut busy = String::new();
         for attempt in 0..ATTEMPTS {
@@ -265,10 +293,13 @@ impl Session {
                 .sum();
             need_space(&self.home, new)?;
             let mut files = Files::new();
+            let mut done = 0;
             for (key, found) in &scan.files {
                 let blob = match known.get(key, found).filter(|b| self.store.has(b)) {
                     Some(blob) => blob,
                     None => {
+                        progress_of(&self.root, Some((done, new)));
+                        done += found.stamp.size;
                         let split = document_kind(key).is_some();
                         let blob = self
                             .store
@@ -699,6 +730,16 @@ pub fn autosave(roots: &Roots, id: &str, author: &str) -> CoreResult<Option<Vers
     let session = Session::open(roots, id)?;
     if !session.entry.automatic || restore::recover(&session)?.is_some() {
         return Ok(None);
+    }
+    // Somebody is saving right now: the next call takes the finished files.
+    let quiet = (now() - QUIET) * 1_000_000_000;
+    let scan = scan::scan(&session.root)?;
+    if scan
+        .files
+        .values()
+        .any(|f| (quiet..=quiet + 2 * QUIET * 1_000_000_000).contains(&f.stamp.modified))
+    {
+        return Err(CoreError::new("file_busy", session.entry.name.clone()));
     }
     let saved = match session.save(Kind::Auto, "", author) {
         Ok(v) => Some(v),

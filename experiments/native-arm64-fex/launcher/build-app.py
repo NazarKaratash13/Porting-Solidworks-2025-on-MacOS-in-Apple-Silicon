@@ -319,6 +319,8 @@ def main():
             "engine/compat: Wine builds of wbemprox and msvcp140_atomic_wait (LGPL-2.1) and the WPF shutdown "
             "helper (GCC Runtime Library Exception); glu32 (when present): Wine's glu32 (LGPL-2.1) with the NURBS "
             "renderer of Mesa GLU 9.0.3 (SGI Free Software License B 2.0, licenses/SGI-B-2.0.txt).\n"
+            "The launcher contains libgit2 (GPL-2.0 with a linking exception, licenses/libgit2-COPYING.txt) and "
+            "the zlib compressor (licenses/zlib.txt).\n"
             f"Source: {PROJECT}\n")
 
         identity = ["--sign", args.identity] if args.identity else ["--sign", "-"]

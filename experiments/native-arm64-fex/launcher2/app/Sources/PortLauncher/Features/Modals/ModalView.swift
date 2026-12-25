@@ -20,6 +20,12 @@ struct ModalView: View {
         case .unavailable(let feature): UnavailableDialog(feature: feature)
         case .removeRecent(let entry): RemoveRecentDialog(entry: entry)
         case .moveFiles: MoveFilesDialog()
+        case .newProject(let folder): NewProjectDialog(dropped: folder)
+        case .projectSettings(let project): ProjectSettingsDialog(project: project)
+        case .removeProject(let project): RemoveProjectDialog(project: project)
+        case .versionComment(let version): VersionCommentDialog(version: version)
+        case .restoreVersion(let request): RestoreVersionDialog(request: request)
+        case .closeFiles(let request): CloseFilesDialog(request: request)
         case .restoreFolder(let kept): RestoreFolderDialog(kept: kept)
         case .discardFolder(let kept): DiscardFolderDialog(kept: kept)
         }
