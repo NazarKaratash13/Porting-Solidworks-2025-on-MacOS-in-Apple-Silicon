@@ -1,0 +1,20 @@
+diff --git a/src/wine/unix/unix_window.m b/src/wine/unix/unix_window.m
+index e3aa9c1..51b6468 100644
+--- a/src/wine/unix/unix_window.m
++++ b/src/wine/unix/unix_window.m
+@@ -113,7 +113,14 @@ static struct macdrv_functions_t *winemac_functions(void)
+ {
+     static struct macdrv_functions_t *functions;
+     static dispatch_once_t once;
+-    dispatch_once( &once, ^{ functions = dlsym( RTLD_DEFAULT, "macdrv_functions" ); } );
++    /* Newer MetalSharp winemac modules (17.0) export the table for D3DMetal. Asking it for a
++     * window makes a client surface with a Cocoa view of its own, kept until the window goes, and no
++     * client_view comes back: the frames would go to our view with winemac's beside it. Our view also
++     * cuts out the panels above the model (holes), which winemac's does not. */
++    dispatch_once( &once, ^{
++        const char *use = getenv( "CADMETALGL_WINEMAC_VIEW" );
++        if (use && *use == '1') functions = dlsym( RTLD_DEFAULT, "macdrv_functions" );
++    } );
+     return functions;
+ }
+ 

@@ -1,0 +1,756 @@
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 3608731..90aa22f 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -30,6 +30,7 @@
+ #import "cocoa_window.h"
+ #import "cocoa_fullscreen.h"
+ #include "cocoa_native_menu.h"
++#include "cocoa_documents.h"
+ #include <IOKit/hidsystem/IOHIDLib.h>
+ #include <IOKit/hidsystem/IOHIDParameter.h>
+ 
+@@ -3318,6 +3319,11 @@ - (BOOL) applicationShouldHandleReopen:(NSApplication*)theApplication hasVisible
+         return YES;
+     }
+ 
++    - (NSMenu *) applicationDockMenu:(NSApplication *)sender
++    {
++        return [[WineDocuments shared] dockMenu];
++    }
++
+     - (NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication *)sender
+     {
+         NSApplicationTerminateReply ret = NSTerminateNow;
+@@ -3700,6 +3706,40 @@ void macdrv_set_native_menu_bar(WineWindow *window, CFArrayRef items, uint64_t h
+     });
+ }
+ 
++/***********************************************************************
++ *              macdrv_set_documents
++ *
++ * CADNativeUI: the documents in `window` (cocoa_documents.h).
++ */
++void macdrv_set_documents(WineWindow *window, CFArrayRef documents)
++{
++    NSArray *array = [(NSArray *)documents retain];
++    [window retain];
++    OnMainThreadAsync(^{
++        [[WineDocuments shared] setWindow:window documents:array];
++        [array release];
++        [window release];
++    });
++}
++
++/* CADNativeUI: what macOS lists a window as; on the main thread. */
++NSString *macdrv_listed_title(WineWindow *window, NSString *title)
++{
++    return [[WineDocuments shared] titleOf:window title:title];
++}
++
++/* CADNativeUI: a window goes away, and has gone; on the main thread. */
++void macdrv_window_hiding(WineWindow *window)
++{
++    [WineDocuments shared].windowGoing = YES;
++}
++
++void macdrv_window_hidden(WineWindow *window, BOOL closing)
++{
++    [WineDocuments shared].windowGoing = NO;
++    [[WineDocuments shared] window:window hidden:closing];
++}
++
+ /***********************************************************************
+  *              macdrv_show_native_panel
+  *
+diff --git a/dlls/winemac.drv/cocoa_documents.h b/dlls/winemac.drv/cocoa_documents.h
+new file mode 100644
+index 0000000..e41c809
+--- /dev/null
++++ b/dlls/winemac.drv/cocoa_documents.h
+@@ -0,0 +1,398 @@
++/*
++ * CADNativeUI: the documents of an MDI application as windows of macOS
++ *
++ * SOLIDWORKS has one window; its documents share it.  Windows still shows each
++ * of them as a window of its own on the taskbar.  Here every document other
++ * than the active one gets a window with its name and its last picture,
++ * exactly behind the main window: it is listed in the Dock menu, in Show All
++ * Windows and Mission Control, and Command-` reaches it.  Whatever makes such
++ * a window the key window activates the document, in the main window.
++ *
++ * Nothing is added while the application has one document.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#ifndef __WINE_COCOA_DOCUMENTS_H
++#define __WINE_COCOA_DOCUMENTS_H
++
++#import <AppKit/AppKit.h>
++#include <dlfcn.h>
++#import "cocoa_window.h"
++
++#define DOCUMENT_PICTURE_SECONDS 2.0
++#define DOCUMENT_SETTLE_SECONDS  0.4  /* after the main window has moved */
++#define DOCUMENT_PAUSE_SECONDS   0.7  /* without input before a picture */
++#define DOCUMENT_CHANGE_SECONDS  1.5  /* for the application to show the chosen document */
++
++@interface WineDocumentWindow : NSWindow
++@property (nonatomic) uint64_t document;
++@end
++
++@interface WineDocuments : NSObject
++{
++    WineWindow *window;
++    NSArray *documents;               /* dictionaries: "document", "title", "active" */
++    NSMutableDictionary *pictures;    /* by document: its last picture in the main window */
++    NSMutableDictionary *windows;     /* by document: WineDocumentWindow */
++    NSString *title;                  /* of the main window, as the application set it */
++    NSTimer *timer;
++    uint64_t active;
++    NSTimeInterval lastEvent;
++    NSTimeInterval chosen;
++}
++@property (nonatomic) BOOL windowGoing; /* a window of the application is being hidden */
+++ (WineDocuments *)shared;
++- (void)setWindow:(WineWindow *)newWindow documents:(NSArray *)newDocuments;
++- (NSString *)titleOf:(WineWindow *)aWindow title:(NSString *)newTitle;
++- (void)window:(WineWindow *)aWindow hidden:(BOOL)closing;
++- (void)choose:(uint64_t)document;
++- (NSMenu *)dockMenu;
++@end
++
++@implementation WineDocumentWindow
++
++    /* Not as the next best window when one of the application's goes away: only as the one chosen. */
++    - (BOOL)canBecomeKeyWindow { return ![WineDocuments shared].windowGoing; }
++    - (BOOL)canBecomeMainWindow { return NO; }
++    - (void)miniaturize:(id)sender { }
++    - (void)zoom:(id)sender { }
++
++    - (void)becomeKeyWindow
++    {
++        uint64_t document = self.document;
++        [super becomeKeyWindow];
++        /* AppKit is in the middle of its own change of the key window. */
++        dispatch_async(dispatch_get_main_queue(), ^{ [[WineDocuments shared] choose:document]; });
++    }
++
++@end
++
++static CGImageRef document_picture(NSWindow *window) CF_RETURNS_RETAINED;
++static CGImageRef document_picture(NSWindow *window)
++{
++    /* As winemac takes the Dock picture of a window without a surface: an application may picture its own windows. */
++    static CGImageRef (*create)(CGRect, CFArrayRef, CGWindowImageOption);
++    static dispatch_once_t once;
++    const void *number = (const void *)(uintptr_t)window.windowNumber;
++    CFArrayRef numbers;
++    CGImageRef image = NULL;
++
++    dispatch_once(&once, ^{ create = dlsym(RTLD_DEFAULT, "CGWindowListCreateImageFromArray"); });
++    if (!create || window.windowNumber <= 0 || !(numbers = CFArrayCreate(NULL, &number, 1, NULL))) return NULL;
++    image = create(CGRectNull, numbers, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
++    CFRelease(numbers);
++    return image;
++}
++
++@implementation WineDocuments
++
++    + (WineDocuments *)shared
++    {
++        static WineDocuments *shared;
++        static dispatch_once_t once;
++        dispatch_once(&once, ^{ shared = [[WineDocuments alloc] init]; });
++        return shared;
++    }
++
++    - (instancetype)init
++    {
++        if ((self = [super init]))
++        {
++            NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
++            pictures = [[NSMutableDictionary alloc] init];
++            windows = [[NSMutableDictionary alloc] init];
++            for (NSNotificationName name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification,
++                                              NSWindowDidDeminiaturizeNotification,
++                                              NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification])
++                [center addObserver:self selector:@selector(windowChanged:) name:name object:nil];
++            [center addObserver:self selector:@selector(windowShown:) name:NSWindowDidBecomeKeyNotification object:nil];
++            [center addObserver:self selector:@selector(windowLeaves:) name:NSWindowWillMiniaturizeNotification object:nil];
++            [center addObserver:self selector:@selector(place) name:NSApplicationDidUnhideNotification object:nil];
++            [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self selector:@selector(place)
++                                                                       name:NSWorkspaceActiveSpaceDidChangeNotification
++                                                                     object:nil];
++        }
++        return self;
++    }
++
++    - (NSDictionary *)entryFor:(uint64_t)document
++    {
++        for (NSDictionary *entry in documents)
++            if ([entry[@"document"] unsignedLongLongValue] == document) return entry;
++        return nil;
++    }
++
++    /* Whether the application's title names this document.  Of two windows of one document, "bolt.SLDPRT:1" and
++     * "bolt.SLDPRT:2", it gives the name alone. */
++    - (BOOL)title:(NSString *)aTitle names:(NSDictionary *)entry
++    {
++        NSString *name = entry[@"title"];
++        NSRange number = [name rangeOfString:@":[0-9]+$" options:NSRegularExpressionSearch];
++        if (number.location != NSNotFound) name = [name substringToIndex:number.location];
++        return name.length && [aTitle rangeOfString:name].location != NSNotFound;
++    }
++
++    /* "SOLIDWORKS Student Edition - Academic Use Only - [bolt.SLDPRT]": the name of the document is enough in
++     * lists under the name of the application. */
++    - (NSString *)titleOf:(WineWindow *)aWindow title:(NSString *)newTitle
++    {
++        NSDictionary *entry;
++
++        if (!window || aWindow != window) return newTitle;
++        [title autorelease];
++        title = [newTitle copy];
++        if (documents.count < 2) return newTitle;
++        if ((entry = [self entryFor:active]) && [self title:newTitle names:entry]) return entry[@"title"];
++        for (entry in documents)
++            if ([self title:newTitle names:entry]) return entry[@"title"];
++        return newTitle;
++    }
++
++    /* The documents stay while the main window is away (minimized, in a space of its own), their windows do not. */
++    - (BOOL)showsWindows
++    {
++        return documents.count > 1 && window && window.isVisible && !window.isMiniaturized &&
++               !(window.styleMask & NSWindowStyleMaskFullScreen) && ![NSApp isHidden];
++    }
++
++    - (void)hide:(NSWindow *)other
++    {
++        if (!other.isVisible) return;
++        [NSApp removeWindowsItem:other];
++        [other orderOut:nil];
++    }
++
++    - (void)place
++    {
++        NSWindow *above = window;
++        NSUInteger count = documents.count, first = 0, i;
++
++        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(place) object:nil];
++        if (![self showsWindows])
++        {
++            for (NSNumber *key in windows) [self hide:windows[key]];
++            return;
++        }
++        if (!window.isOnActiveSpace) return;
++        /* Behind the main window in the order they were opened, from the one after the active document:
++         * Command-` takes the next window, so it goes round all of them, and with Shift back. */
++        for (i = 0; i < count; i++) if ([documents[i][@"active"] boolValue]) first = i;
++        for (i = 1; i < count; i++)
++        {
++            NSDictionary *entry = documents[(first + i) % count];
++            WineDocumentWindow *other = windows[entry[@"document"]];
++            BOOL listed;
++
++            if (!other) continue;
++            if (other.isVisible && !other.isOnActiveSpace) [self hide:other]; /* the main window went to another space */
++            listed = other.isVisible;
++            if (!NSEqualRects(other.frame, window.frame)) [other setFrame:window.frame display:NO];
++            [other orderWindow:NSWindowBelow relativeTo:above.windowNumber];
++            /* Only listed windows are in the Dock menu, and AppKit lists none without a title bar. */
++            if (!listed) [NSApp addWindowsItem:other title:other.title filename:NO];
++            above = other;
++        }
++    }
++
++    - (void)windowChanged:(NSNotification *)note
++    {
++        if (!window || note.object != window || !windows.count) return;
++        /* They would show at the edges while the main window is dragged. */
++        for (NSNumber *key in windows) [self hide:windows[key]];
++        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(place) object:nil];
++        [self performSelector:@selector(place) withObject:nil afterDelay:DOCUMENT_SETTLE_SECONDS];
++    }
++
++    - (void)windowLeaves:(NSNotification *)note
++    {
++        if (!window || note.object != window) return;
++        [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(place) object:nil];
++        for (NSNumber *key in windows) [self hide:windows[key]];
++    }
++
++    - (void)windowShown:(NSNotification *)note
++    {
++        if (window && note.object == window && windows.count) [self place];
++    }
++
++    - (void)show:(CGImageRef)image in:(NSWindow *)other
++    {
++        CALayer *layer = other.contentView.layer;
++        [CATransaction begin];
++        [CATransaction setDisableActions:YES];
++        /* Until the document was looked at there is no picture of it, only the icon of the application. */
++        layer.contentsGravity = image ? kCAGravityResizeAspect : kCAGravityCenter;
++        layer.contents = image ? (id)image : (id)[NSApp applicationIconImage];
++        [CATransaction commit];
++    }
++
++    /* The picture a document leaves behind: taken while it is the active one. */
++    - (void)takePicture
++    {
++        NSDictionary *entry = [self entryFor:active];
++        CGImageRef image;
++
++        /* Not while the window shows another document than the last list of documents says. */
++        if (!entry || ![self showsWindows] || ![self title:title names:entry]) return;
++        if ([NSProcessInfo processInfo].systemUptime < chosen + DOCUMENT_CHANGE_SECONDS) return;
++        if (!(image = document_picture(window))) return;
++        pictures[@(active)] = (id)image;
++        CGImageRelease(image);
++    }
++
++    - (void)tick:(NSTimer *)aTimer
++    {
++        NSTimeInterval event = [NSApp currentEvent].timestamp;
++
++        /* In a pause after something was done, never while the view turns. */
++        if (![NSApp isActive] || event == lastEvent || [NSEvent pressedMouseButtons]) return;
++        if ([NSProcessInfo processInfo].systemUptime < event + DOCUMENT_PAUSE_SECONDS) return;
++        lastEvent = event;
++        [self takePicture];
++    }
++
++    - (WineDocumentWindow *)windowFor:(NSDictionary *)entry
++    {
++        WineDocumentWindow *other = [[[WineDocumentWindow alloc] initWithContentRect:window.frame
++                                                                           styleMask:NSWindowStyleMaskBorderless
++                                                                             backing:NSBackingStoreBuffered
++                                                                               defer:YES] autorelease];
++        other.releasedWhenClosed = NO;
++        other.document = [entry[@"document"] unsignedLongLongValue];
++        other.hasShadow = NO;
++        other.animationBehavior = NSWindowAnimationBehaviorNone;
++        other.collectionBehavior = NSWindowCollectionBehaviorManaged | NSWindowCollectionBehaviorParticipatesInCycle |
++                                   NSWindowCollectionBehaviorFullScreenNone;
++        other.backgroundColor = [NSColor colorWithWhite:0.94 alpha:1];
++        other.contentView.wantsLayer = YES;
++        return other;
++    }
++
++    - (void)setWindow:(WineWindow *)newWindow documents:(NSArray *)newDocuments
++    {
++        uint64_t previous = active;
++        NSMutableSet *gone = [NSMutableSet setWithArray:pictures.allKeys];
++
++        if (window != newWindow)
++        {
++            [window release];
++            window = [newWindow retain];
++            [title release];
++            title = [newWindow.title copy];
++        }
++        [documents autorelease];
++        documents = [newDocuments copy];
++        active = 0;
++        [gone addObjectsFromArray:windows.allKeys];
++        for (NSDictionary *entry in documents)
++        {
++            NSNumber *key = entry[@"document"];
++            [gone removeObject:key];
++            if ([entry[@"active"] boolValue]) active = key.unsignedLongLongValue;
++        }
++        if (documents.count < 2) [gone addObjectsFromArray:windows.allKeys];
++        for (NSNumber *key in gone)
++        {
++            [self hide:windows[key]];
++            [windows[key] close];
++            [windows removeObjectForKey:key];
++            if (![self entryFor:key.unsignedLongLongValue]) [pictures removeObjectForKey:key];
++        }
++        if (active) [self hide:windows[@(active)]];
++        if (documents.count > 1)
++        {
++            for (NSDictionary *entry in documents)
++            {
++                NSNumber *key = entry[@"document"];
++                if (key.unsignedLongLongValue == active) continue;
++                if (!windows[key]) windows[key] = [self windowFor:entry];
++                [(WineDocumentWindow *)windows[key] setTitle:entry[@"title"]];
++                if ([windows[key] isVisible]) [NSApp changeWindowsItem:windows[key] title:entry[@"title"] filename:NO];
++                [self show:(CGImageRef)pictures[key] in:windows[key]];
++            }
++        }
++        if (window && title.length)
++        {
++            NSString *shown = [self titleOf:window title:[[title copy] autorelease]];
++            if (![shown isEqualToString:window.title])
++            {
++                [window setTitle:shown];
++                if ([window isOrderedIn] && ![window isExcludedFromWindowsMenu])
++                    [NSApp changeWindowsItem:window title:shown filename:NO];
++            }
++        }
++        if (documents.count > 1 && !timer)
++            timer = [[NSTimer scheduledTimerWithTimeInterval:DOCUMENT_PICTURE_SECONDS target:self
++                                                    selector:@selector(tick:) userInfo:nil repeats:YES] retain];
++        else if (documents.count < 2 && timer)
++        {
++            [timer invalidate];
++            [timer release];
++            timer = nil;
++        }
++        if (previous != active) lastEvent = 0;
++        [self place];
++    }
++
++    - (void)window:(WineWindow *)aWindow hidden:(BOOL)closing
++    {
++        if (!window || aWindow != window) return;
++        if (closing) [self setWindow:nil documents:@[]];
++        else [self place];
++    }
++
++    - (void)choose:(uint64_t)document
++    {
++        macdrv_event *event;
++
++        if (!window || ![self entryFor:document]) return;
++        if (window.disabled)
++        {
++            /* A dialog is open: it keeps the keyboard, the documents stay. */
++            [self place];
++            [[[WineApplicationController sharedController] frontWineWindow] makeKeyAndOrderFront:nil];
++            return;
++        }
++        [self takePicture];
++        chosen = [NSProcessInfo processInfo].systemUptime;
++        event = macdrv_create_event(NATIVE_MENU_COMMAND, window);
++        event->native_menu_command.command = 0;
++        event->native_menu_command.request = NULL;
++        event->native_menu_command.document = document;
++        [window.queue postEvent:event];
++        macdrv_release_event(event);
++        if (window.isMiniaturized) [window deminiaturize:nil];
++        [window makeKeyAndOrderFront:nil];
++        [self place]; /* the chosen window may have come to the front */
++    }
++
++    - (void)chooseItem:(NSMenuItem *)item
++    {
++        [NSApp activateIgnoringOtherApps:YES];
++        [self choose:[item.representedObject unsignedLongLongValue]];
++    }
++
++    /* For the Dock while the documents have no windows; it lists windows itself. */
++    - (NSMenu *)dockMenu
++    {
++        NSMenu *menu;
++
++        if (documents.count < 2 || [self showsWindows]) return nil;
++        menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
++        for (NSDictionary *entry in documents)
++        {
++            NSMenuItem *item = [menu addItemWithTitle:entry[@"title"] action:@selector(chooseItem:) keyEquivalent:@""];
++            item.target = self;
++            item.representedObject = entry[@"document"];
++            item.state = [entry[@"active"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
++        }
++        return menu;
++    }
++
++@end
++
++#endif /* __WINE_COCOA_DOCUMENTS_H */
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index 288f0fd..99bfd6b 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -25,6 +25,12 @@
+ @class WineEventQueue;
+ 
+ 
++/* CADNativeUI: what macOS lists a window as (cocoa_app.m) */
++@class WineWindow;
++extern NSString *macdrv_listed_title(WineWindow *window, NSString *title);
++extern void macdrv_window_hiding(WineWindow *window);
++extern void macdrv_window_hidden(WineWindow *window, BOOL closing);
++
+ @interface WineWindow : NSPanel <NSWindowDelegate>
+ {
+     BOOL disabled;
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 1c656f2..239571b 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1897,6 +1897,7 @@ - (void) doOrderOut
+         }
+ 
+         pendingOrderOut = FALSE;
++        macdrv_window_hiding(self);
+         macdrv_cocoa_fullscreen_will_hide(self);
+ 
+         if ([self isMiniaturized])
+@@ -1923,6 +1924,7 @@ - (void) doOrderOut
+             [controller updateFullscreenWindows];
+         [controller adjustWindowLevels];
+         [NSApp removeWindowsItem:self];
++        macdrv_window_hidden(self, closing);
+ 
+         [queue discardEventsMatchingMask:event_mask_for_type(WINDOW_BROUGHT_FORWARD) |
+                                          event_mask_for_type(WINDOW_GOT_FOCUS) |
+@@ -2592,6 +2594,15 @@ - (void) sendEvent:(NSEvent*)event
+         }
+     }
+ 
++    /* CADNativeUI: AppKit does this only for windows with a title bar of macOS; the frame of SOLIDWORKS draws its own. */
++    - (void) performMiniaturize:(id)sender
++    {
++        NSButton *button = [self standardWindowButton:NSWindowMiniaturizeButton];
++
++        if (button && !button.hidden) [super performMiniaturize:sender];
++        else if (!disabled && ![self isMiniaturized]) [self miniaturize:sender];
++    }
++
+     - (void) miniaturize:(id)sender
+     {
+         /* When Stage Manager is enabled, miniaturize: just moves the app/window to
+@@ -3552,9 +3563,10 @@ void macdrv_set_cocoa_window_title(WineWindow *window, const unsigned short* tit
+     else
+         titleString = @"";
+     OnMainThreadAsync(^{
+-        [window setTitle:titleString];
++        NSString *listed = macdrv_listed_title(window, titleString);
++        [window setTitle:listed];
+         if ([window isOrderedIn] && ![window isExcludedFromWindowsMenu])
+-            [NSApp changeWindowsItem:window title:titleString filename:NO];
++            [NSApp changeWindowsItem:window title:listed filename:NO];
+     });
+ }
+ }
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index 6d625a1..1a4d904 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -251,6 +251,7 @@ extern void macdrv_ime_set_text(HWND hwnd, CFStringRef text, bool complete,
+     WineWindow         *cocoa_window;
+     WineContentView    *client_view;
+     struct window_rects rects;                  /* window rects in monitor DPI, relative to parent client area */
++    struct window_rects restored_rects;     /* CADNativeUI: the last ones while the window was not minimized */
+     HANDLE              drag_event;             /* event to signal that Cocoa-driven window dragging has ended */
+     unsigned int        on_screen : 1;          /* is window ordered in? (minimized or not) */
+     unsigned int        shaped : 1;             /* is window using a custom region shape? */
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 2f07ba6..afaab8d 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -244,6 +244,8 @@ static inline CGPoint cgpoint_win_from_mac_screen(CGPoint point)
+ extern void macdrv_set_application_icon(CFArrayRef images);
+ /* CADNativeUI: `items` describe the Win32 menu `handle` of `window` for the macOS menu bar */
+ extern void macdrv_set_native_menu_bar(WineWindow *window, CFArrayRef items, uint64_t handle);
++/* CADNativeUI: the documents of `window` (dictionaries "document", "title", "active") as windows of macOS */
++extern void macdrv_set_documents(WineWindow *window, CFArrayRef documents);
+ /* CADNativeUI: the Finder panel `request` (from the guest bridge) asks for, answered to the bridge */
+ extern void macdrv_show_native_panel(WineWindow *window, CFStringRef request);
+ /* CADNativeUI: what macOS calls this process (menu bar, Dock, Activity Monitor); set before start_cocoa_app */
+@@ -374,6 +376,7 @@ extern CGDisplayModeRef macdrv_find_notch_twin(CFArrayRef modes, CGDisplayModeRe
+ struct native_menu_command_event {
+     unsigned int    command;
+     CFStringRef     request;
++    uint64_t        document;   /* activate this document (HWND) instead */
+ };
+ 
+ typedef struct macdrv_event {
+diff --git a/dlls/winemac.drv/native_documents.h b/dlls/winemac.drv/native_documents.h
+new file mode 100644
+index 0000000..9d00730
+--- /dev/null
++++ b/dlls/winemac.drv/native_documents.h
+@@ -0,0 +1,118 @@
++/*
++ * CADNativeUI: the document windows of an MDI application, for cocoa_documents.h
++ *
++ * Part of event.c; works on the frame's thread like native_menu.h.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#define NATIVE_DOCUMENTS_MAX 64
++
++static HWND native_documents_client;
++static UINT64 native_documents_signature;
++
++struct native_document
++{
++    HWND hwnd;
++    LONG_PTR id;
++    WCHAR title[MAX_PATH];
++    int length;
++    BOOL active;
++};
++
++static HWND native_documents_find_client(HWND frame)
++{
++    static const WCHAR solidworks[] = {'s','w','M','d','i','C','l','i','e','n','t',0};
++    static const WCHAR standard[] = {'M','D','I','C','l','i','e','n','t',0};
++    const WCHAR *names[] = {solidworks, standard};
++    UNICODE_STRING name;
++    HWND client;
++    int i;
++
++    for (i = 0; i < ARRAY_SIZE(names); i++)
++    {
++        RtlInitUnicodeString(&name, names[i]);
++        if ((client = NtUserFindWindowEx(frame, 0, &name, NULL, 0))) return client;
++    }
++    return 0;
++}
++
++static void native_documents_update(HWND frame)
++{
++    struct native_document *list, entry;
++    UINT64 signature = 0xcbf29ce484222325ull;
++    CFMutableArrayRef array;
++    WineWindow *window;
++    HWND client = native_documents_client, child = 0;
++    int count = 0, steps = 0, i, j;
++
++    if (!client || !NtUserIsWindow(client) || NtUserGetAncestor(client, GA_ROOT) != frame)
++        client = native_documents_client = native_documents_find_client(frame);
++    if (!client || !(list = malloc(NATIVE_DOCUMENTS_MAX * sizeof(*list)))) return;
++
++    /* From the top of the z-order: the first document is the active one. */
++    while (count < NATIVE_DOCUMENTS_MAX && steps++ < 1000 && (child = NtUserFindWindowEx(client, child, NULL, NULL, 0)))
++    {
++        if (!(NtUserGetWindowLongW(child, GWL_EXSTYLE) & WS_EX_MDICHILD) ||
++            !(NtUserGetWindowLongW(child, GWL_STYLE) & WS_VISIBLE)) continue;
++        list[count].hwnd = child;
++        list[count].id = NtUserGetWindowLongPtrW(child, GWLP_ID);
++        list[count].length = NtUserInternalGetWindowText(child, list[count].title, ARRAY_SIZE(list[count].title));
++        list[count].active = !count;
++        if (list[count].length > 0) count++;
++    }
++    /* In the order they were opened. */
++    for (i = 1; i < count; i++)
++        for (j = i; j > 0 && list[j].id < list[j - 1].id; j--)
++        {
++            entry = list[j];
++            list[j] = list[j - 1];
++            list[j - 1] = entry;
++        }
++    for (i = 0; i < count; i++)
++    {
++        signature = native_menu_mix(signature, (UINT_PTR)list[i].hwnd);
++        signature = native_menu_mix(signature, list[i].active);
++        for (j = 0; j < list[i].length; j++) signature = native_menu_mix(signature, list[i].title[j]);
++    }
++    if (signature != native_documents_signature && (window = macdrv_get_cocoa_window(frame, FALSE)) &&
++        (array = CFArrayCreateMutable(NULL, count, &kCFTypeArrayCallBacks)))
++    {
++        for (i = 0; i < count; i++)
++        {
++            CFMutableDictionaryRef dict = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
++                                                                    &kCFTypeDictionaryValueCallBacks);
++            CFStringRef title = CFStringCreateWithCharacters(NULL, (const UniChar *)list[i].title, list[i].length);
++            if (dict && title)
++            {
++                native_menu_set_number(dict, CFSTR("document"), (UINT_PTR)list[i].hwnd);
++                native_menu_set_number(dict, CFSTR("active"), list[i].active);
++                CFDictionarySetValue(dict, CFSTR("title"), title);
++                CFArrayAppendValue(array, dict);
++            }
++            if (title) CFRelease(title);
++            if (dict) CFRelease(dict);
++        }
++        TRACE("frame %p: %d documents\n", frame, count);
++        native_documents_signature = signature;
++        macdrv_set_documents(window, array);
++        CFRelease(array);
++    }
++    free(list);
++}
++
++/* The window of a document was chosen in the Dock or with Command-`. */
++static void native_documents_activate(HWND frame, HWND document)
++{
++    HWND client = native_documents_client;
++
++    if (!client || !NtUserIsWindow(document) || NtUserGetAncestor(document, GA_PARENT) != client) return;
++    /* Behind a modal dialog the documents stay as they are. */
++    if (NtUserGetWindowLongW(frame, GWL_STYLE) & WS_DISABLED) return;
++    if (NtUserGetWindowLongW(document, GWL_STYLE) & WS_MINIMIZE)
++        NtUserPostMessage(client, WM_MDIRESTORE, (WPARAM)document, 0);
++    NtUserPostMessage(client, WM_MDIACTIVATE, (WPARAM)document, 0);
++}
+diff --git a/dlls/winemac.drv/native_menu.h b/dlls/winemac.drv/native_menu.h
+index c0e1b90..b2e721e 100644
+--- a/dlls/winemac.drv/native_menu.h
++++ b/dlls/winemac.drv/native_menu.h
+@@ -194,6 +194,8 @@ static void native_panel_show(HWND hwnd)
+     CFRelease(request);
+ }
+ 
++#include "native_documents.h"
++
+ /* Publish the menu when it changed; only on the frame's thread. */
+ static void native_menu_update(void)
+ {
+@@ -217,6 +219,7 @@ static void native_menu_update(void)
+         }
+     }
+     if (!hwnd || NtUserGetWindowThread(hwnd, NULL) != GetCurrentThreadId()) return;
++    if (hwnd == native_menu_hwnd) native_documents_update(hwnd);
+     if (!(menu = native_menu_of(hwnd))) return;
+ 
+     signature = native_menu_hash(menu, 0xcbf29ce484222325ull, 0, &budget);
+@@ -309,6 +312,11 @@ static void macdrv_native_menu_command(HWND hwnd, const macdrv_event *event)
+     DWORD_PTR result = 0;
+ 
+     if (!native_menu_enabled() || hwnd != native_menu_hwnd) return;
++    if (command->document)
++    {
++        native_documents_activate(hwnd, (HWND)(UINT_PTR)command->document);
++        return;
++    }
+     if (!command->request)
+     {
+         TRACE("WM_COMMAND %u to %p\n", command->command, hwnd);
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 8697401..9d3d137 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -670,6 +670,7 @@ static struct macdrv_win_data *macdrv_create_win_data(HWND hwnd, const struct wi
+ 
+     if (!(data = alloc_win_data(hwnd))) return NULL;
+     data->rects = *rects;
++    data->restored_rects = *rects;
+ 
+     if (parent == NtUserGetDesktopWindow())
+         create_cocoa_window(data);
+@@ -1632,7 +1633,9 @@ UINT macdrv_ShowWindow(HWND hwnd, INT cmd, RECT *rect, UINT swp)
+ 
+     macdrv_get_cocoa_window_frame(data->cocoa_window, &frame);
+     *rect = rect_from_cgrect(frame);
+-    *rect = window_rect_from_visible(&data->rects, *rect);
++    /* CADNativeUI: data->rects are still those of the minimized window, which has no borders. Taken from them,
++     * the window lost its borders every time it came back from the Dock. */
++    *rect = window_rect_from_visible(&data->restored_rects, *rect);
+     TRACE("rect %s -> %s\n", wine_dbgstr_cgrect(frame), wine_dbgstr_rect(rect));
+     swp &= ~(SWP_NOMOVE | SWP_NOCLIENTMOVE | SWP_NOSIZE | SWP_NOCLIENTSIZE);
+ 
+@@ -1882,6 +1885,7 @@ void macdrv_WindowPosChanged(HWND hwnd, HWND insert_after, HWND owner_hint, UINT
+ 
+     old_rects = data->rects;
+     data->rects = *new_rects;
++    if (!(new_style & WS_MINIMIZE)) data->restored_rects = *new_rects;
+ 
+     TRACE("win %p/%p new_rects %s style %08x flags %08x surface %p\n", hwnd, data->cocoa_window,
+           debugstr_window_rects(new_rects), new_style, swp_flags, surface);

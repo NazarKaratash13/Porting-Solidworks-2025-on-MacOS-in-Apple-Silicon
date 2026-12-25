@@ -1,0 +1,1633 @@
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 1d62001..3608731 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -29,6 +29,7 @@
+ #import "cocoa_headset.h"
+ #import "cocoa_window.h"
+ #import "cocoa_fullscreen.h"
++#include "cocoa_native_menu.h"
+ #include <IOKit/hidsystem/IOHIDLib.h>
+ #include <IOKit/hidsystem/IOHIDParameter.h>
+ 
+@@ -37,6 +38,52 @@
+ #pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
+ 
+ 
++char *native_app_name;
++
++/***********************************************************************
++ *              macdrv_name_app
++ *
++ * CADNativeUI: the name of the Windows application for macOS instead of the
++ * name of the Wine bundle.  The bundle dictionary and the process name are read
++ * when the application and its menu are made; the Dock, Activity Monitor and
++ * Force Quit ask Launch Services, where a running process renames itself the
++ * way Chromium names its helpers.
++ */
++void macdrv_name_app(void)
++{
++    static CFStringRef display_name_key;
++    static CFTypeRef (*current_asn)(void);
++    static OSStatus (*set_information)(int, CFTypeRef, CFStringRef, CFTypeRef, CFDictionaryRef *);
++    NSString *name = native_app_name ? [NSString stringWithUTF8String:native_app_name] : nil;
++    CFBundleRef services;
++
++    if (!name.length) return;
++    for (NSDictionary *info in @[[[NSBundle mainBundle] infoDictionary] ?: @{},
++                                 [[NSBundle mainBundle] localizedInfoDictionary] ?: @{}])
++    {
++        if (!info.count || ![info respondsToSelector:@selector(setObject:forKey:)]) continue;
++        @try
++        {
++            [(NSMutableDictionary *)info setObject:name forKey:@"CFBundleName"];
++            [(NSMutableDictionary *)info setObject:name forKey:@"CFBundleDisplayName"];
++        }
++        @catch (NSException *exception) {}
++    }
++    [[NSProcessInfo processInfo] setProcessName:name];
++    if (!NSApp) return;
++
++    if (!set_information && (services = CFBundleGetBundleWithIdentifier(CFSTR("com.apple.LaunchServices"))))
++    {
++        CFStringRef *key = CFBundleGetDataPointerForName(services, CFSTR("_kLSDisplayNameKey"));
++        current_asn = CFBundleGetFunctionPointerForName(services, CFSTR("_LSGetCurrentApplicationASN"));
++        display_name_key = key ? *key : NULL;
++        set_information = CFBundleGetFunctionPointerForName(services, CFSTR("_LSSetApplicationInformationItem"));
++    }
++    if (!set_information || !current_asn || !display_name_key) return;
++    CFTypeRef asn = current_asn();
++    if (asn) set_information(-2 /* kLSDefaultSessionID */, asn, display_name_key, (CFStringRef)name, NULL);
++}
++
+ static NSString* const WineAppWaitQueryResponseMode = @"WineAppWaitQueryResponseMode";
+ 
+ // Private notifications that are reliably dispatched when a window is moved by dragging its titlebar.
+@@ -616,6 +663,7 @@ - (void) dealloc
+ 
+     - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+     {
++        macdrv_name_app();
+         if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular)
+         {
+             NSMenu* mainMenu;
+@@ -694,6 +742,8 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+ 
+             [NSApp setMainMenu:mainMenu];
+             [NSApp setWindowsMenu:submenu];
++            [[WineNativeMenuBar shared] mainMenuReady];
++            macdrv_name_app();
+ 
+             [NSApp setApplicationIconImage:self.applicationIcon];
+         }
+@@ -3634,6 +3684,38 @@ void macdrv_set_application_icon(CFArrayRef images)
+     });
+ }
+ 
++/***********************************************************************
++ *              macdrv_set_native_menu_bar
++ *
++ * CADNativeUI: show the Win32 menu `handle` of `window` in the menu bar.
++ */
++void macdrv_set_native_menu_bar(WineWindow *window, CFArrayRef items, uint64_t handle)
++{
++    NSArray *array = [(NSArray *)items retain];
++    [window retain];
++    OnMainThreadAsync(^{
++        [[WineNativeMenuBar shared] setWindow:window items:array handle:handle];
++        [array release];
++        [window release];
++    });
++}
++
++/***********************************************************************
++ *              macdrv_show_native_panel
++ *
++ * CADNativeUI: a Finder panel for the file prompt the guest bridge answers.
++ */
++void macdrv_show_native_panel(WineWindow *window, CFStringRef request)
++{
++    NSString *text = [(NSString *)request copy];
++    [window retain];
++    OnMainThreadAsync(^{
++        [[WineNativeMenuBar shared] showPanel:text window:window];
++        [text release];
++        [window release];
++    });
++}
++
+ /***********************************************************************
+  *              macdrv_quit_reply
+  */
+diff --git a/dlls/winemac.drv/cocoa_event.m b/dlls/winemac.drv/cocoa_event.m
+index 7f782dd..7d03094 100644
+--- a/dlls/winemac.drv/cocoa_event.m
++++ b/dlls/winemac.drv/cocoa_event.m
+@@ -728,6 +728,10 @@ void macdrv_release_event(macdrv_event *event)
+             case WINDOW_GOT_FOCUS:
+                 [(NSMutableSet*)event->window_got_focus.tried_windows release];
+                 break;
++            case NATIVE_MENU_COMMAND:
++                if (event->native_menu_command.request)
++                    CFRelease(event->native_menu_command.request);
++                break;
+         }
+ 
+         [event->window release];
+@@ -777,6 +781,10 @@ void macdrv_release_query(macdrv_query *query)
+                 if (query->pasteboard_data.type)
+                     CFRelease(query->pasteboard_data.type);
+                 break;
++            case QUERY_NATIVE_MENU:
++                if (query->native_menu.items)
++                    CFRelease(query->native_menu.items);
++                break;
+         }
+         [query->window release];
+         free(query);
+diff --git a/dlls/winemac.drv/cocoa_main.m b/dlls/winemac.drv/cocoa_main.m
+index 08c2565..836a81c 100644
+--- a/dlls/winemac.drv/cocoa_main.m
++++ b/dlls/winemac.drv/cocoa_main.m
+@@ -52,7 +52,9 @@ static void run_cocoa_app(dispatch_semaphore_t sema, unsigned long long tickcoun
+     {
+         if (!NSApp)
+         {
++            macdrv_name_app();
+             [WineApplication sharedApplication];
++            macdrv_name_app();
+             created_app = TRUE;
+         }
+ 
+diff --git a/dlls/winemac.drv/cocoa_native_menu.h b/dlls/winemac.drv/cocoa_native_menu.h
+new file mode 100644
+index 0000000..bcff9db
+--- /dev/null
++++ b/dlls/winemac.drv/cocoa_native_menu.h
+@@ -0,0 +1,772 @@
++/*
++ * CADNativeUI: the Win32 menu of a frame window in the macOS menu bar,
++ * with Finder panels for opening, saving and Pack and Go (native_menu.h).
++ *
++ * The bar is rebuilt only when the Win32 side reports another structure,
++ * and never while a menu is open.  Opening a submenu asks the frame's
++ * thread for current states (WM_INITMENUPOPUP) for at most 250 ms; when
++ * the application is busy the last known items are shown.  Key equivalents
++ * are shown but left to Windows (with CADNATIVEUI_MAC_KEYS ⌘ is Ctrl).
++ *
++ * Every chosen item, also Open and Save, is a plain WM_COMMAND.  The panels
++ * come from the other side: SOLIDWORKS asks the guest bridge for a file name
++ * (PromptForFilenameNotify, whatever started the command: a menu, a toolbar,
++ * a key, closing an unsaved document), the bridge asks for a panel here and
++ * hands the answer back.  Nothing depends on the language of the menus; only
++ * command identifiers are compared, and they are the same in every language.
++ *
++ * Icons come from CADNATIVEUI_MENU_ICONS, a folder with <command>.png made by
++ * the launcher from the user's own SOLIDWORKS (menu_icons.py).
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++#include <limits.h>
++#include <objc/runtime.h>
++#include <stdlib.h>
++
++#define NATIVE_MENU_SEPARATOR   0x01
++#define NATIVE_MENU_DISABLED    0x02
++#define NATIVE_MENU_CHECKED     0x04
++#define NATIVE_MENU_RADIO       0x08
++#define NATIVE_MENU_DEFAULT     0x10
++
++/* Requests of the guest bridge (WM_COPYDATA dwData), see cadnativeui_bridge.c. */
++enum
++{
++    NATIVE_REQUEST_PANEL_RESULT = 6,
++};
++
++/* Answers in NATIVE_REQUEST_PANEL_RESULT. */
++enum
++{
++    NATIVE_PANEL_CANCELLED = 0,
++    NATIVE_PANEL_ACCEPTED = 1,
++    NATIVE_PANEL_WINDOWS_DIALOG = 2,
++};
++
++/* MFC and SOLIDWORKS command identifiers, the same in every language. */
++enum
++{
++    NATIVE_COMMAND_OPEN = 57601,
++    NATIVE_COMMAND_SAVE = 57603,
++    NATIVE_COMMAND_SAVE_AS = 57604,
++    NATIVE_COMMAND_NEW_WINDOW = 57648,
++    NATIVE_COMMAND_ABOUT = 57664,
++};
++
++#include "cocoa_native_strings.h"
++
++extern bool left_command_is_ctrl;
++
++static char native_menu_marker;
++
++@interface WineNativeSubmenu : NSMenu
++@property (nonatomic) uint64_t handle;
++@property (nonatomic) NSInteger position;
++@property (nonatomic) NSInteger fixedItems; /* leading macOS items kept on refresh */
++@end
++
++@implementation WineNativeSubmenu
++@end
++
++@interface WineNativeMenuBar : NSObject <NSMenuDelegate>
++{
++    WineWindow *window;
++    uint64_t barHandle;
++    NSArray *pending;
++    NSMutableArray *installed;
++    NSMenuItem *hiddenWindowItem;
++    BOOL tracking, begun, panelOpen;
++    NSMutableDictionary *icons;
++    NSString *iconFolder;
++}
+++ (WineNativeMenuBar *)shared;
++- (void)showPanel:(NSString *)request window:(WineWindow *)newWindow;
++- (void)setWindow:(WineWindow *)newWindow items:(NSArray *)items handle:(uint64_t)handle;
++- (void)mainMenuReady;
++@end
++
++static NSString *native_menu_title(NSString *text, NSString **accelerator)
++{
++    NSMutableString *title = [NSMutableString string];
++    NSRange tab = [text rangeOfString:@"\t"];
++    NSUInteger i;
++
++    if (accelerator) *accelerator = tab.location == NSNotFound ? nil : [text substringFromIndex:tab.location + 1];
++    if (tab.location != NSNotFound) text = [text substringToIndex:tab.location];
++    for (i = 0; i < text.length; i++)
++    {
++        unichar c = [text characterAtIndex:i];
++        if (c == '&')
++        {
++            if (i + 1 < text.length && [text characterAtIndex:i + 1] == '&') i++;
++            else continue;
++        }
++        [title appendFormat:@"%C", c];
++    }
++    return [title stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
++}
++
++/* "Ctrl+Shift+S" → ⇧⌘S for display; F-keys and single characters only. */
++static void native_menu_set_key(NSMenuItem *item, NSString *accelerator)
++{
++    NSArray *parts = [accelerator componentsSeparatedByString:@"+"];
++    NSEventModifierFlags mask = 0;
++    NSString *key = nil;
++    BOOL control = NO;
++
++    if (!accelerator.length || !left_command_is_ctrl) return;
++    for (NSString *raw in parts)
++    {
++        NSString *part = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
++        NSString *lower = part.lowercaseString;
++        if ([lower isEqualToString:@"ctrl"] || [lower isEqualToString:@"control"]) { mask |= NSEventModifierFlagCommand; control = YES; }
++        else if ([lower isEqualToString:@"shift"]) mask |= NSEventModifierFlagShift;
++        else if ([lower isEqualToString:@"alt"]) mask |= NSEventModifierFlagOption;
++        else if (part.length == 1) key = lower;
++        else if (part.length >= 2 && part.length <= 3 && [lower characterAtIndex:0] == 'f' &&
++                 [[part substringFromIndex:1] intValue] >= 1 && [[part substringFromIndex:1] intValue] <= 12)
++        {
++            unichar function = NSF1FunctionKey + [[part substringFromIndex:1] intValue] - 1;
++            key = [NSString stringWithCharacters:&function length:1];
++        }
++        else return;
++    }
++    if (!key || (!control && key.length == 1 && [key characterAtIndex:0] < 0xf700)) return;
++    item.keyEquivalent = key;
++    item.keyEquivalentModifierMask = mask;
++}
++
++static NSString *native_menu_canonical(NSString *path)
++{
++    char resolved[PATH_MAX];
++    if (!path.length || !realpath(path.fileSystemRepresentation, resolved)) return nil;
++    return [[NSFileManager defaultManager] stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
++}
++
++/* The Windows path of a Mac path, from the prefix's DOS drives (longest root wins). */
++static NSString *native_menu_windows_path(NSURL *url)
++{
++    NSString *prefix = [NSProcessInfo processInfo].environment[@"WINEPREFIX"];
++    NSString *devices = [prefix stringByAppendingPathComponent:@"dosdevices"];
++    NSString *folder = native_menu_canonical(url.path.stringByDeletingLastPathComponent);
++    NSString *best = nil, *bestRoot = nil, *relative;
++
++    if (!prefix.length || !folder || !url.isFileURL) return nil;
++    for (NSString *name in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:devices error:NULL])
++    {
++        NSString *root;
++        if (name.length != 2 || [name characterAtIndex:1] != ':' || ![[NSCharacterSet lowercaseLetterCharacterSet]
++                characterIsMember:[name characterAtIndex:0]])
++            continue;
++        if (!(root = native_menu_canonical([devices stringByAppendingPathComponent:name]))) continue;
++        if (!([folder isEqualToString:root] || [folder hasPrefix:[root stringByAppendingString:@"/"]])) continue;
++        if (!bestRoot || root.length > bestRoot.length) { bestRoot = root; best = name.uppercaseString; }
++    }
++    if (!best) return nil;
++    relative = [[folder substringFromIndex:bestRoot.length]
++                          stringByAppendingPathComponent:url.lastPathComponent];
++    relative = [relative stringByReplacingOccurrencesOfString:@"/" withString:@"\\"];
++    if (![relative hasPrefix:@"\\"]) relative = [@"\\" stringByAppendingString:relative];
++    return [best stringByAppendingString:relative];
++}
++
++/* The existing Mac folder of a Windows path such as H:\Models\a.sldprt. */
++static NSURL *native_menu_mac_folder(NSString *path)
++{
++    NSString *prefix = [NSProcessInfo processInfo].environment[@"WINEPREFIX"];
++    NSRange slash = [path rangeOfString:@"\\" options:NSBackwardsSearch];
++    NSString *folder, *drive;
++    BOOL directory = NO;
++
++    if (!prefix.length || path.length < 3 || [path characterAtIndex:1] != ':' || slash.location == NSNotFound)
++        return nil;
++    drive = [[path substringToIndex:2] lowercaseString];
++    folder = [[path substringWithRange:NSMakeRange(2, slash.location - 2)]
++                 stringByReplacingOccurrencesOfString:@"\\" withString:@"/"];
++    folder = [[[prefix stringByAppendingPathComponent:@"dosdevices"] stringByAppendingPathComponent:drive]
++                 stringByAppendingPathComponent:folder];
++    if (!(folder = native_menu_canonical(folder)) ||
++        ![[NSFileManager defaultManager] fileExistsAtPath:folder isDirectory:&directory] || !directory)
++        return nil;
++    return [NSURL fileURLWithPath:folder isDirectory:YES];
++}
++
++/* A document name SOLIDWORKS suggests, without its folder. */
++static NSString *native_menu_document_name(NSString *path)
++{
++    NSRange slash = [path rangeOfString:@"\\" options:NSBackwardsSearch];
++    return slash.location == NSNotFound ? path : [path substringFromIndex:NSMaxRange(slash)];
++}
++
++static BOOL native_menu_has_command(NSArray *items, int command)
++{
++    for (NSDictionary *entry in items)
++        if ([entry[@"id"] intValue] == command && !entry[@"menu"]) return YES;
++    return NO;
++}
++
++static void native_menu_alert(NSString *message, NSString *detail)
++{
++    NSAlert *alert = [[[NSAlert alloc] init] autorelease];
++    alert.messageText = message;
++    alert.informativeText = detail ?: @"";
++    [alert runModal];
++}
++
++@implementation WineNativeMenuBar
++
++    + (WineNativeMenuBar *)shared
++    {
++        static WineNativeMenuBar *shared;
++        static dispatch_once_t once;
++        dispatch_once(&once, ^{
++            NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
++            shared = [[WineNativeMenuBar alloc] init];
++            [center addObserver:shared selector:@selector(trackingBegan:) name:NSMenuDidBeginTrackingNotification object:nil];
++            [center addObserver:shared selector:@selector(trackingEnded:) name:NSMenuDidEndTrackingNotification object:nil];
++        });
++        return shared;
++    }
++
++    - (instancetype)init
++    {
++        if ((self = [super init]))
++        {
++            installed = [[NSMutableArray alloc] init];
++            icons = [[NSMutableDictionary alloc] init];
++            iconFolder = [[NSProcessInfo processInfo].environment[@"CADNATIVEUI_MENU_ICONS"] copy];
++        }
++        return self;
++    }
++
++    - (void)trackingBegan:(NSNotification *)note
++    {
++        if (note.object != [NSApp mainMenu]) return;
++        tracking = YES;
++        begun = NO;
++    }
++
++    - (void)trackingEnded:(NSNotification *)note
++    {
++        if (note.object != [NSApp mainMenu]) return;
++        tracking = NO;
++        begun = NO;
++        if (pending) [self performSelector:@selector(install) withObject:nil afterDelay:0];
++    }
++
++    - (void)setWindow:(WineWindow *)newWindow items:(NSArray *)items handle:(uint64_t)handle
++    {
++        if (window != newWindow)
++        {
++            [window release];
++            window = [newWindow retain];
++        }
++        barHandle = handle;
++        [pending release];
++        pending = [items copy];
++        [self install];
++    }
++
++    - (void)mainMenuReady
++    {
++        if (pending) [self install];
++    }
++
++    /* Drawn at 32 pixels: 16 points on a Retina display. */
++    - (NSImage *)iconFor:(NSInteger)command
++    {
++        NSNumber *key = @(command);
++        id icon = icons[key];
++
++        if (!iconFolder.length || command <= 0) return nil;
++        if (!icon)
++        {
++            NSString *path = [iconFolder stringByAppendingPathComponent:[NSString stringWithFormat:@"%ld.png", (long)command]];
++            icon = [[[NSImage alloc] initWithContentsOfFile:path] autorelease];
++            [icon setSize:NSMakeSize(16, 16)];
++            icons[key] = icon ?: [NSNull null];
++        }
++        return icon == [NSNull null] ? nil : icon;
++    }
++
++    - (NSMenuItem *)itemFor:(NSDictionary *)entry
++    {
++        int flags = [entry[@"flags"] intValue];
++        NSString *accelerator = nil, *title;
++        NSMenuItem *item;
++
++        if (flags & NATIVE_MENU_SEPARATOR) return [NSMenuItem separatorItem];
++        title = native_menu_title(entry[@"title"] ?: @"", &accelerator);
++        if (!title.length) return nil;
++        item = [[[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""] autorelease];
++        item.tag = [entry[@"id"] integerValue];
++        item.enabled = !(flags & NATIVE_MENU_DISABLED);
++        item.state = (flags & NATIVE_MENU_CHECKED) ? NSControlStateValueOn : NSControlStateValueOff;
++        item.representedObject = [NSValue valueWithPointer:&native_menu_marker];
++        if (entry[@"menu"])
++            item.submenu = [self submenuFor:entry title:title];
++        else
++        {
++            item.target = self;
++            item.action = @selector(chooseItem:);
++            item.image = [self iconFor:item.tag];
++            native_menu_set_key(item, accelerator);
++        }
++        return item;
++    }
++
++    - (void)fill:(NSMenu *)menu items:(NSArray *)items keep:(NSInteger)keep
++    {
++        BOOL separator = YES;
++
++        while (menu.numberOfItems > keep) [menu removeItemAtIndex:keep];
++        for (NSDictionary *entry in items)
++        {
++            NSMenuItem *item = [self itemFor:entry];
++            if (!item || (item.isSeparatorItem && separator)) continue;
++            separator = item.isSeparatorItem;
++            [menu addItem:item];
++        }
++        if (menu.numberOfItems > keep && [menu itemAtIndex:menu.numberOfItems - 1].isSeparatorItem)
++            [menu removeItemAtIndex:menu.numberOfItems - 1];
++    }
++
++    - (WineNativeSubmenu *)submenuFor:(NSDictionary *)entry title:(NSString *)title
++    {
++        WineNativeSubmenu *menu = [[[WineNativeSubmenu alloc] initWithTitle:title] autorelease];
++        menu.autoenablesItems = NO;
++        menu.delegate = self;
++        menu.handle = [entry[@"menu"] unsignedLongLongValue];
++        menu.position = [entry[@"position"] integerValue];
++        [self fill:menu items:entry[@"items"] keep:0];
++        return menu;
++    }
++
++    - (void)uninstall
++    {
++        for (NSMenuItem *item in installed)
++            [item.menu removeItem:item];
++        [installed removeAllObjects];
++        if (hiddenWindowItem)
++        {
++            NSMenu *main = [NSApp mainMenu];
++            [main addItem:hiddenWindowItem];
++            [NSApp setWindowsMenu:hiddenWindowItem.submenu];
++            [hiddenWindowItem release];
++            hiddenWindowItem = nil;
++        }
++    }
++
++    /* [app] [application menus…] [Window: macOS window items + application's] [Help] */
++    - (void)install
++    {
++        NSMenu *main = [NSApp mainMenu];
++        NSArray *items = pending;
++        NSMenuItem *help = nil, *windowItem = nil;
++        NSInteger index = 1;
++
++        if (!items || !main || tracking || panelOpen) return;
++        pending = nil;
++        [self uninstall];
++
++        for (NSDictionary *entry in items)
++        {
++            NSString *title = native_menu_title(entry[@"title"] ?: @"", NULL);
++            NSMenuItem *item;
++            if (!title.length || !entry[@"menu"]) continue;
++            item = [self itemFor:entry];
++            if (!item) continue;
++            if (!windowItem && native_menu_has_command(entry[@"items"], NATIVE_COMMAND_NEW_WINDOW))
++            {
++                WineNativeSubmenu *submenu = (WineNativeSubmenu *)item.submenu;
++                NSMenuItem *original = nil;
++                for (NSMenuItem *candidate in main.itemArray)
++                    if (candidate.submenu && candidate.submenu == [NSApp windowsMenu]) original = candidate;
++                if (original)
++                {
++                    NSInteger keep = 0;
++                    for (NSMenuItem *mac in original.submenu.itemArray)
++                    {
++                        if (!mac.action || mac.isSeparatorItem) continue;
++                        [submenu insertItem:[[mac copy] autorelease] atIndex:keep++];
++                    }
++                    [submenu insertItem:[NSMenuItem separatorItem] atIndex:keep++];
++                    submenu.fixedItems = keep;
++                    hiddenWindowItem = [original retain];
++                    [main removeItem:original];
++                    [NSApp setWindowsMenu:submenu];
++                }
++                windowItem = item;
++                continue;
++            }
++            if (!help && native_menu_has_command(entry[@"items"], NATIVE_COMMAND_ABOUT))
++            {
++                help = item;
++                continue;
++            }
++            [main insertItem:item atIndex:MIN(index, main.numberOfItems)];
++            index++;
++            [installed addObject:item];
++        }
++        for (NSMenuItem *item in @[windowItem ?: (id)[NSNull null], help ?: (id)[NSNull null]])
++        {
++            if ((id)item == [NSNull null]) continue;
++            [main addItem:item];
++            [installed addObject:item];
++        }
++        if (help) [NSApp setHelpMenu:help.submenu];
++        [items release];
++    }
++
++    /* Current states, as Win32 menu tracking would show them. */
++    - (void)menuNeedsUpdate:(NSMenu *)menu
++    {
++        WineNativeSubmenu *submenu = (WineNativeSubmenu *)menu;
++        macdrv_query *query;
++
++        if (![menu isKindOfClass:[WineNativeSubmenu class]] || !window || !submenu.handle) return;
++        query = macdrv_create_query();
++        query->type = QUERY_NATIVE_MENU;
++        query->window = (WineWindow *)[window retain];
++        query->native_menu.menu = submenu.handle;
++        query->native_menu.position = (int)submenu.position;
++        query->native_menu.begin = !begun;
++        begun = YES;
++        if ([window.queue query:query timeout:0.25] && query->native_menu.items)
++            [self fill:submenu items:(NSArray *)query->native_menu.items keep:submenu.fixedItems];
++        macdrv_release_query(query);
++    }
++
++    /* Keys go to Windows (an edit field keeps ⌘C).  The text field of an open
++     * Finder panel needs the actions an Edit menu would send; Open and Save are
++     * sent from here, so they also work with a non-Latin keyboard layout. */
++    - (BOOL)menuHasKeyEquivalent:(NSMenu *)menu forEvent:(NSEvent *)event target:(id *)target action:(SEL *)action
++    {
++        NSEventModifierFlags flags = event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagShift |
++                                                            NSEventModifierFlagOption | NSEventModifierFlagControl);
++        NSString *key = event.charactersIgnoringModifiers.lowercaseString;
++        /* A non-Latin layout gives щ for the O key; with ⌘ it gives the Latin letter. */
++        NSString *latin = event.characters.lowercaseString;
++
++        if (panelOpen)
++        {
++            NSString *letters = flags == NSEventModifierFlagCommand && (key.length == 1 || latin.length == 1) ?
++                                [key stringByAppendingString:latin] : @"";
++            SEL edit = [letters containsString:@"v"] ? @selector(paste:) : [letters containsString:@"c"] ? @selector(copy:) :
++                       [letters containsString:@"x"] ? @selector(cut:) : [letters containsString:@"a"] ? @selector(selectAll:) : NULL;
++            if (!edit) return NO;
++            *target = nil;
++            *action = edit;
++            return YES;
++        }
++        for (NSMenuItem *item in menu.itemArray)
++        {
++            if (item.submenu || !item.keyEquivalent.length || !item.enabled) continue;
++            if (item.tag != NATIVE_COMMAND_OPEN && item.tag != NATIVE_COMMAND_SAVE && item.tag != NATIVE_COMMAND_SAVE_AS)
++                continue;
++            if (item.keyEquivalentModifierMask != flags) continue;
++            if (![item.keyEquivalent isEqualToString:key] && ![item.keyEquivalent isEqualToString:latin]) continue;
++            *target = self;
++            *action = @selector(chooseItem:);
++            return YES;
++        }
++        return NO;
++    }
++
++    - (void)post:(unsigned int)command request:(NSString *)request
++    {
++        macdrv_event *event;
++        if (!window) return;
++        event = macdrv_create_event(NATIVE_MENU_COMMAND, window);
++        event->native_menu_command.command = command;
++        event->native_menu_command.request = request ? (CFStringRef)[request copy] : NULL;
++        [window.queue postEvent:event];
++        macdrv_release_event(event);
++    }
++
++    - (void)chooseItem:(NSMenuItem *)item
++    {
++        NSEvent *event = [NSApp currentEvent];
++
++        if (panelOpen || [NSApp modalWindow] || (event.type == NSEventTypeKeyDown && event.isARepeat)) return;
++        [self post:(unsigned int)item.tag request:nil];
++    }
++
++    /* Lines from the guest bridge: serial, "open" | "save" | "pack", document type (1 part, 2 assembly,
++     * 3 drawing, 0 any), cause (swPrompForFilenameCause_e), suggested name or path, a folder to start in. */
++    - (void)showPanel:(NSString *)request window:(WineWindow *)newWindow
++    {
++        NSArray *lines = [request componentsSeparatedByString:@"\n"];
++        NSString *serial, *mode;
++
++        if (lines.count < 6) return;
++        serial = lines[0];
++        mode = lines[1];
++        if (!window)
++            window = [newWindow retain];
++        if (panelOpen)
++        {
++            [self answer:serial status:NATIVE_PANEL_CANCELLED options:0 paths:nil];
++            return;
++        }
++        if ([mode isEqualToString:@"open"])
++            [self showOpenPanel:lines];
++        else if ([mode isEqualToString:@"save"])
++            [self showSavePanel:lines];
++        else if ([mode isEqualToString:@"pack"])
++            [self showPackAndGoPanel:lines];
++        else
++            [self answer:serial status:NATIVE_PANEL_WINDOWS_DIALOG options:0 paths:nil];
++    }
++
++    - (void)answer:(NSString *)serial status:(int)status options:(int)options paths:(NSArray *)paths
++    {
++        NSString *text = [NSString stringWithFormat:@"%@\n%d\n%d", serial, status, options];
++        if (paths.count) text = [text stringByAppendingFormat:@"\n%@", [paths componentsJoinedByString:@"\n"]];
++        [self post:NATIVE_REQUEST_PANEL_RESULT request:text];
++    }
++
++    - (void)finishPanel
++    {
++        panelOpen = NO;
++        if (pending) [self install];
++        [window makeKeyAndOrderFront:nil];
++    }
++
++    /* The button for the dialog of SOLIDWORKS itself, which has options a Finder panel cannot show. */
++    - (NSButton *)windowsDialogButton:(NSSavePanel *)panel frame:(NSRect)frame
++    {
++        NSButton *button = [NSButton buttonWithTitle:native_string(NATIVE_STRING_SOLIDWORKS_DIALOG)
++                                              target:self action:@selector(useWindowsDialog:)];
++        button.toolTip = native_string(NATIVE_STRING_SOLIDWORKS_DIALOG_TIP);
++        button.controlSize = NSControlSizeSmall;
++        button.font = [NSFont systemFontOfSize:[NSFont systemFontSizeForControlSize:NSControlSizeSmall]];
++        [button sizeToFit];
++        button.frame = NSMakeRect(NSMinX(frame), NSMinY(frame), NSWidth(button.frame), NSHeight(button.frame));
++        objc_setAssociatedObject(button, &native_menu_marker, panel, OBJC_ASSOCIATION_ASSIGN);
++        return button;
++    }
++
++    - (void)useWindowsDialog:(NSButton *)button
++    {
++        NSSavePanel *panel = objc_getAssociatedObject(button, &native_menu_marker);
++        button.state = NSControlStateValueOn;
++        objc_setAssociatedObject(panel, &native_menu_marker, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++        [panel cancel:nil];
++    }
++
++    - (int)cancelStatus:(NSSavePanel *)panel
++    {
++        return objc_getAssociatedObject(panel, &native_menu_marker) ? NATIVE_PANEL_WINDOWS_DIALOG : NATIVE_PANEL_CANCELLED;
++    }
++
++    - (void)showOpenPanel:(NSArray *)lines
++    {
++        NSOpenPanel *panel = [NSOpenPanel openPanel];
++        NSString *serial = lines[0];
++        int kind = [lines[2] intValue], cause = [lines[3] intValue];
++        NSArray *native = kind == 1 ? @[@"sldprt", @"prtdot", @"sldlfp"] : kind == 2 ? @[@"sldasm", @"asmdot"] :
++                          kind == 3 ? @[@"slddrw", @"drwdot"] : @[@"sldprt", @"sldasm", @"slddrw", @"prtdot", @"asmdot",
++                                                                  @"drwdot", @"sldlfp", @"sldblk"];
++        NSArray *foreign = @[@"step", @"stp", @"igs", @"iges", @"x_t", @"x_b", @"xmt_txt", @"xmt_bin", @"stl", @"3mf",
++                             @"obj", @"dxf", @"dwg", @"sat", @"prt", @"asm", @"ipt", @"iam", @"par", @"psm", @"3dxml",
++                             @"catpart", @"catproduct", @"vda", @"wrl", @"ifc", @"jt", @"3dm", @"cgr", @"ply", @"off"];
++        NSMutableArray *types = [NSMutableArray array];
++        NSView *accessory = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 420, 40)] autorelease];
++        BOOL command = cause <= 1 && !kind; /* File > Open: any number of documents, and imports */
++        NSURL *folder = native_menu_mac_folder(lines[4]);
++
++        for (NSString *type in command || cause == 15 /* swAddComponent */ ? [native arrayByAddingObjectsFromArray:foreign] : native)
++        {
++            [types addObject:type];
++            [types addObject:type.uppercaseString];
++        }
++        [accessory addSubview:[self windowsDialogButton:panel frame:NSMakeRect(16, 8, 300, 24)]];
++        panel.title = native_string(NATIVE_STRING_OPEN);
++        panel.canChooseFiles = YES;
++        panel.canChooseDirectories = NO;
++        panel.allowsMultipleSelection = command;
++        panel.accessoryView = accessory;
++        panel.accessoryViewDisclosed = YES;
++        if (folder) panel.directoryURL = folder;
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++        panel.allowedFileTypes = types;
++#pragma clang diagnostic pop
++        panelOpen = YES;
++        [panel beginWithCompletionHandler:^(NSModalResponse result) {
++            NSMutableArray *paths = [NSMutableArray array];
++            int status = result == NSModalResponseOK ? NATIVE_PANEL_ACCEPTED : [self cancelStatus:panel];
++            if (result == NSModalResponseOK)
++                for (NSURL *url in panel.URLs)
++                {
++                    NSString *path = native_menu_windows_path(url);
++                    if (path) [paths addObject:path];
++                }
++            if (result == NSModalResponseOK && paths.count < panel.URLs.count)
++                native_menu_alert(native_string(NATIVE_STRING_NO_ACCESS), native_string(NATIVE_STRING_NO_ACCESS_DETAIL));
++            if (status == NATIVE_PANEL_ACCEPTED && !paths.count) status = NATIVE_PANEL_CANCELLED;
++            [self answer:serial status:status options:0 paths:paths];
++            [self finishPanel];
++        }];
++    }
++
++    /* Formats as the SOLIDWORKS dialog names them, by document type: title, extension. */
++    - (NSArray *)formatsFor:(int)kind
++    {
++        NSArray *part = @[@[@"STEP AP214 (*.step)", @"step"], @[@"STEP AP203 (*.stp)", @"stp"], @[@"IGES (*.igs)", @"igs"],
++                          @[@"Parasolid (*.x_t)", @"x_t"], @[@"Parasolid Binary (*.x_b)", @"x_b"], @[@"STL (*.stl)", @"stl"],
++                          @[@"3D Manufacturing Format (*.3mf)", @"3mf"], @[@"Additive Manufacturing (*.amf)", @"amf"],
++                          @[@"Polygon File Format (*.ply)", @"ply"], @[@"ACIS (*.sat)", @"sat"], @[@"VRML (*.wrl)", @"wrl"],
++                          @[@"IFC (*.ifc)", @"ifc"], @[@"Adobe PDF (*.pdf)", @"pdf"], @[@"JPEG (*.jpg)", @"jpg"],
++                          @[@"PNG (*.png)", @"png"], @[@"TIFF (*.tif)", @"tif"]];
++        NSArray *drawing = @[@[@"Adobe PDF (*.pdf)", @"pdf"], @[@"DXF (*.dxf)", @"dxf"], @[@"DWG (*.dwg)", @"dwg"],
++                             @[@"JPEG (*.jpg)", @"jpg"], @[@"PNG (*.png)", @"png"], @[@"TIFF (*.tif)", @"tif"]];
++        switch (kind)
++        {
++        case 1: return [@[@[@"SOLIDWORKS (*.sldprt)", @"sldprt"], @[@"SOLIDWORKS Part Template (*.prtdot)", @"prtdot"],
++                          @[@"eDrawings (*.eprt)", @"eprt"]] arrayByAddingObjectsFromArray:part];
++        case 2: return [@[@[@"SOLIDWORKS (*.sldasm)", @"sldasm"], @[@"SOLIDWORKS Assembly Template (*.asmdot)", @"asmdot"],
++                          @[@"SOLIDWORKS Part (*.sldprt)", @"sldprt"], @[@"eDrawings (*.easm)", @"easm"]]
++                            arrayByAddingObjectsFromArray:part];
++        case 3: return [@[@[@"SOLIDWORKS (*.slddrw)", @"slddrw"], @[@"SOLIDWORKS Drawing Template (*.drwdot)", @"drwdot"],
++                          @[@"eDrawings (*.edrw)", @"edrw"]] arrayByAddingObjectsFromArray:drawing];
++        }
++        return nil;
++    }
++
++    - (void)showSavePanel:(NSArray *)lines
++    {
++        NSSavePanel *panel = [NSSavePanel savePanel];
++        NSString *serial = lines[0], *document = native_menu_document_name(lines[4]);
++        NSString *extension = document.pathExtension.lowercaseString;
++        int kind = [lines[2] intValue], cause = [lines[3] intValue];
++        NSArray *formats = [self formatsFor:kind];
++        NSURL *folder = native_menu_mac_folder(lines[4]);
++        NSPopUpButton *popup;
++        NSButton *copy;
++        NSView *accessory;
++        NSTextField *label;
++        NSInteger selected = 0;
++        BOOL known = NO;
++
++        if (!formats)
++        {
++            /* A block, a library or a file this panel has no formats for. */
++            [self answer:serial status:NATIVE_PANEL_WINDOWS_DIALOG options:0 paths:nil];
++            return;
++        }
++        if (cause > 1) formats = [formats subarrayWithRange:NSMakeRange(0, 1)];
++
++        popup = [[[NSPopUpButton alloc] initWithFrame:NSMakeRect(90, 62, 320, 26) pullsDown:NO] autorelease];
++        for (NSArray *format in formats)
++        {
++            [popup addItemWithTitle:format[0]];
++            popup.lastItem.representedObject = format[1];
++            if ([extension isEqualToString:format[1]])
++            {
++                selected = popup.numberOfItems - 1;
++                known = YES;
++            }
++        }
++        [popup selectItemAtIndex:selected];
++        copy = [NSButton checkboxWithTitle:native_string(NATIVE_STRING_SAVE_COPY) target:nil action:NULL];
++        copy.frame = NSMakeRect(90, 36, 400, 22);
++        copy.hidden = cause > 1;
++        copy.state = [lines[5] intValue] ? NSControlStateValueOn : NSControlStateValueOff;
++        accessory = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 500, 96)] autorelease];
++        label = [NSTextField labelWithString:native_string(NATIVE_STRING_FORMAT)];
++        label.frame = NSMakeRect(10, 66, 76, 18);
++        label.alignment = NSTextAlignmentRight;
++        [accessory addSubview:label];
++        [accessory addSubview:popup];
++        [accessory addSubview:copy];
++        [accessory addSubview:[self windowsDialogButton:panel frame:NSMakeRect(90, 6, 300, 24)]];
++
++        panel.title = native_string(NATIVE_STRING_SAVE_AS);
++        panel.accessoryView = accessory;
++        panel.canCreateDirectories = YES;
++        panel.extensionHidden = NO;
++        if (folder) panel.directoryURL = folder;
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++        panel.allowedFileTypes = @[popup.selectedItem.representedObject];
++        popup.target = self;
++        popup.action = @selector(formatChanged:);
++        objc_setAssociatedObject(popup, &native_menu_marker, panel, OBJC_ASSOCIATION_ASSIGN);
++#pragma clang diagnostic pop
++        panel.nameFieldStringValue = known ? document.stringByDeletingPathExtension : document;
++        panelOpen = YES;
++        [panel beginWithCompletionHandler:^(NSModalResponse result) {
++            NSString *path = result == NSModalResponseOK ? native_menu_windows_path(panel.URL) : nil;
++            int status = result == NSModalResponseOK ? NATIVE_PANEL_ACCEPTED : [self cancelStatus:panel];
++            if (result == NSModalResponseOK && !path)
++            {
++                native_menu_alert(native_string(NATIVE_STRING_NO_ACCESS), native_string(NATIVE_STRING_NO_ACCESS_DETAIL));
++                status = NATIVE_PANEL_CANCELLED;
++            }
++            /* 2: swSaveAsOptions_Copy */
++            [self answer:serial status:status options:copy.state == NSControlStateValueOn ? 2 : 0 paths:path ? @[path] : nil];
++            [self finishPanel];
++        }];
++    }
++
++    - (void)formatChanged:(NSPopUpButton *)popup
++    {
++        NSSavePanel *panel = objc_getAssociatedObject(popup, &native_menu_marker);
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++        panel.allowedFileTypes = @[popup.selectedItem.representedObject];
++#pragma clang diagnostic pop
++    }
++
++    - (void)showPackAndGoPanel:(NSArray *)lines
++    {
++        NSOpenPanel *panel = [NSOpenPanel openPanel];
++        NSString *serial = lines[0];
++        NSURL *folder = native_menu_mac_folder(lines[4]);
++        NSView *accessory = [[[NSView alloc] initWithFrame:NSMakeRect(0, 0, 420, 136)] autorelease];
++        enum native_string titles[] = {NATIVE_STRING_DRAWINGS, NATIVE_STRING_TOOLBOX,
++                                       NATIVE_STRING_SIMULATION, NATIVE_STRING_FLATTEN};
++        NSMutableArray *boxes = [NSMutableArray array];
++        NSInteger i;
++
++        for (i = 0; i < 4; i++)
++        {
++            NSButton *box = [NSButton checkboxWithTitle:native_string(titles[i]) target:nil action:NULL];
++            box.frame = NSMakeRect(20, 110 - i * 24, 380, 22);
++            box.state = i == 3 ? NSControlStateValueOn : NSControlStateValueOff;
++            [accessory addSubview:box];
++            [boxes addObject:box];
++        }
++        [accessory addSubview:[self windowsDialogButton:panel frame:NSMakeRect(20, 6, 300, 24)]];
++        panel.title = native_string(NATIVE_STRING_PACK_AND_GO);
++        panel.message = native_string(NATIVE_STRING_PACK_MESSAGE);
++        panel.prompt = native_string(NATIVE_STRING_PACK_AND_GO);
++        panel.canChooseFiles = NO;
++        panel.canChooseDirectories = YES;
++        panel.canCreateDirectories = YES;
++        panel.allowsMultipleSelection = NO;
++        panel.accessoryView = accessory;
++        panel.accessoryViewDisclosed = YES;
++        if (folder) panel.directoryURL = folder;
++        panelOpen = YES;
++        [panel beginWithCompletionHandler:^(NSModalResponse result) {
++            NSString *path = result == NSModalResponseOK ?
++                native_menu_windows_path([panel.URL URLByAppendingPathComponent:@"."]) : nil;
++            int status = result == NSModalResponseOK ? NATIVE_PANEL_ACCEPTED : [self cancelStatus:panel], mask = 0;
++
++            for (NSInteger bit = 0; bit < (NSInteger)boxes.count; bit++)
++                if ([boxes[bit] state] == NSControlStateValueOn) mask |= 1 << bit;
++            if (result == NSModalResponseOK && !path)
++            {
++                native_menu_alert(native_string(NATIVE_STRING_NO_ACCESS), native_string(NATIVE_STRING_NO_ACCESS_DETAIL));
++                status = NATIVE_PANEL_CANCELLED;
++            }
++            [self answer:serial status:status options:mask paths:path ? @[[path substringToIndex:path.length - 2]] : nil];
++            [self finishPanel];
++        }];
++    }
++
++@end
+diff --git a/dlls/winemac.drv/cocoa_native_strings.h b/dlls/winemac.drv/cocoa_native_strings.h
+new file mode 100644
+index 0000000..588d09f
+--- /dev/null
++++ b/dlls/winemac.drv/cocoa_native_strings.h
+@@ -0,0 +1,132 @@
++/*
++ * CADNativeUI: texts of the Finder panels in the languages SOLIDWORKS comes in.
++ *
++ * The launcher starts the session with LANG set to the SOLIDWORKS interface
++ * language, so the panels speak the language of the menus they come from.
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++enum native_string
++{
++    NATIVE_STRING_OPEN,
++    NATIVE_STRING_SAVE_AS,
++    NATIVE_STRING_PACK_AND_GO,
++    NATIVE_STRING_FORMAT,
++    NATIVE_STRING_SAVE_COPY,
++    NATIVE_STRING_SOLIDWORKS_DIALOG,
++    NATIVE_STRING_SOLIDWORKS_DIALOG_TIP,
++    NATIVE_STRING_NO_ACCESS,
++    NATIVE_STRING_NO_ACCESS_DETAIL,
++    NATIVE_STRING_DRAWINGS,
++    NATIVE_STRING_TOOLBOX,
++    NATIVE_STRING_SIMULATION,
++    NATIVE_STRING_FLATTEN,
++    NATIVE_STRING_PACK_MESSAGE,
++    NATIVE_STRING_COUNT
++};
++
++static const struct
++{
++    const char *language; /* prefix of LANG */
++    const char *text[NATIVE_STRING_COUNT];
++} native_strings[] =
++{
++    {"en", {"Open", "Save As", "Pack and Go", "Format:", "Save as a copy and keep working on the original",
++            "SOLIDWORKS Options…", "Use the SOLIDWORKS dialog with all its options",
++            "SOLIDWORKS can't reach this location.",
++            "Choose a place in your home folder or in the SOLIDWORKS workspace.",
++            "Include drawings", "Include Toolbox components", "Include simulation results",
++            "Flatten to a single folder", "Choose the folder for the document and every file it references."}},
++    {"ru", {"Открыть", "Сохранить как", "Pack and Go", "Формат:", "Сохранить как копию и продолжить работу с оригиналом",
++            "Параметры SOLIDWORKS…", "Открыть окно SOLIDWORKS со всеми параметрами",
++            "SOLIDWORKS не видит эту папку.",
++            "Выберите место в домашней папке или в рабочей папке SOLIDWORKS.",
++            "Включить чертежи", "Включить компоненты Toolbox", "Включить результаты Simulation",
++            "Собрать всё в одну папку", "Выберите папку для документа и всех файлов, на которые он ссылается."}},
++    {"zh_TW", {"開啟", "另存新檔", "Pack and Go", "格式：", "另存為副本並繼續編輯原始檔案",
++            "SOLIDWORKS 選項…", "使用包含所有選項的 SOLIDWORKS 對話方塊",
++            "SOLIDWORKS 無法存取此位置。", "請選擇個人專屬檔案夾或 SOLIDWORKS 工作檔案夾中的位置。",
++            "包含工程圖", "包含 Toolbox 零組件", "包含模擬結果", "整合至單一資料夾", "選擇文件及其所有參考檔案的資料夾。"}},
++    {"zh", {"打开", "另存为", "Pack and Go", "格式：", "另存为副本并继续编辑原文件",
++            "SOLIDWORKS 选项…", "使用包含全部选项的 SOLIDWORKS 对话框",
++            "SOLIDWORKS 无法访问此位置。", "请选择个人文件夹或 SOLIDWORKS 工作文件夹中的位置。",
++            "包括工程图", "包括 Toolbox 零部件", "包括模拟结果", "平展到单一文件夹", "选择文档及其所有参考文件的文件夹。"}},
++    {"de", {"Öffnen", "Speichern unter", "Pack and Go", "Format:", "Als Kopie speichern und am Original weiterarbeiten",
++            "SOLIDWORKS Optionen …", "Das SOLIDWORKS Dialogfeld mit allen Optionen verwenden",
++            "SOLIDWORKS kann auf diesen Ort nicht zugreifen.",
++            "Wählen Sie einen Ort in Ihrem Benutzerordner oder im SOLIDWORKS Arbeitsordner.",
++            "Zeichnungen einschließen", "Toolbox Komponenten einschließen", "Simulationsergebnisse einschließen",
++            "In einem Ordner zusammenfassen", "Wählen Sie den Ordner für das Dokument und alle referenzierten Dateien."}},
++    {"fr", {"Ouvrir", "Enregistrer sous", "Composition à emporter", "Format :",
++            "Enregistrer une copie et continuer avec l’original",
++            "Options SOLIDWORKS…", "Utiliser la boîte de dialogue SOLIDWORKS avec toutes ses options",
++            "SOLIDWORKS ne peut pas accéder à cet emplacement.",
++            "Choisissez un emplacement dans votre dossier de départ ou dans le dossier de travail SOLIDWORKS.",
++            "Inclure les mises en plan", "Inclure les composants Toolbox", "Inclure les résultats de simulation",
++            "Réunir dans un seul dossier", "Choisissez le dossier pour le document et tous les fichiers référencés."}},
++    {"it", {"Apri", "Salva con nome", "Pack and Go", "Formato:", "Salva come copia e continua con l’originale",
++            "Opzioni SOLIDWORKS…", "Usa la finestra di dialogo SOLIDWORKS con tutte le opzioni",
++            "SOLIDWORKS non può accedere a questa posizione.",
++            "Scegli una posizione nella cartella Inizio o nella cartella di lavoro SOLIDWORKS.",
++            "Includi i disegni", "Includi i componenti Toolbox", "Includi i risultati della simulazione",
++            "Raccogli in una sola cartella", "Scegli la cartella per il documento e tutti i file a cui fa riferimento."}},
++    {"ja", {"開く", "指定保存", "Pack and Go", "フォーマット：", "コピーとして保存して元のファイルで作業を続ける",
++            "SOLIDWORKS オプション…", "すべてのオプションがある SOLIDWORKS のダイアログを使う",
++            "SOLIDWORKS はこの場所にアクセスできません。",
++            "ホームフォルダまたは SOLIDWORKS の作業フォルダ内の場所を選んでください。",
++            "図面を含める", "Toolbox 構成部品を含める", "シミュレーション結果を含める",
++            "1 つのフォルダにまとめる", "ドキュメントと参照ファイルを保存するフォルダを選んでください。"}},
++    {"ko", {"열기", "다른 이름으로 저장", "Pack and Go", "포맷:", "사본으로 저장하고 원본에서 계속 작업",
++            "SOLIDWORKS 옵션…", "모든 옵션이 있는 SOLIDWORKS 대화상자 사용",
++            "SOLIDWORKS가 이 위치에 접근할 수 없습니다.",
++            "홈 폴더 또는 SOLIDWORKS 작업 폴더 안의 위치를 선택하십시오.",
++            "도면 포함", "Toolbox 부품 포함", "시뮬레이션 결과 포함", "단일 폴더로 모으기",
++            "문서와 참조하는 모든 파일을 저장할 폴더를 선택하십시오."}},
++    {"es", {"Abrir", "Guardar como", "Pack and Go", "Formato:", "Guardar como copia y seguir con el original",
++            "Opciones de SOLIDWORKS…", "Usar el cuadro de diálogo de SOLIDWORKS con todas sus opciones",
++            "SOLIDWORKS no puede acceder a esta ubicación.",
++            "Elija una ubicación en su carpeta de inicio o en la carpeta de trabajo de SOLIDWORKS.",
++            "Incluir dibujos", "Incluir componentes de Toolbox", "Incluir resultados de simulación",
++            "Reunir en una sola carpeta", "Elija la carpeta para el documento y todos los archivos a los que hace referencia."}},
++    {"pt", {"Abrir", "Salvar como", "Pack and Go", "Formato:", "Salvar como cópia e continuar no original",
++            "Opções do SOLIDWORKS…", "Usar a caixa de diálogo do SOLIDWORKS com todas as opções",
++            "O SOLIDWORKS não consegue acessar este local.",
++            "Escolha um local na sua pasta pessoal ou na pasta de trabalho do SOLIDWORKS.",
++            "Incluir desenhos", "Incluir componentes do Toolbox", "Incluir resultados de simulação",
++            "Reunir em uma única pasta", "Escolha a pasta para o documento e todos os arquivos que ele referencia."}},
++    {"pl", {"Otwórz", "Zapisz jako", "Pack and Go", "Format:", "Zapisz jako kopię i pracuj dalej na oryginale",
++            "Opcje SOLIDWORKS…", "Użyj okna SOLIDWORKS ze wszystkimi opcjami",
++            "SOLIDWORKS nie ma dostępu do tego miejsca.",
++            "Wybierz miejsce w katalogu domowym lub w folderze roboczym SOLIDWORKS.",
++            "Dołącz rysunki", "Dołącz komponenty Toolbox", "Dołącz wyniki symulacji",
++            "Zbierz w jednym folderze", "Wybierz folder dla dokumentu i wszystkich plików, do których się odwołuje."}},
++    {"cs", {"Otevřít", "Uložit jako", "Pack and Go", "Formát:", "Uložit jako kopii a pokračovat v originálu",
++            "Možnosti SOLIDWORKS…", "Použít dialog SOLIDWORKS se všemi možnostmi",
++            "SOLIDWORKS nemá k tomuto umístění přístup.",
++            "Vyberte umístění ve své domovské složce nebo v pracovní složce SOLIDWORKS.",
++            "Zahrnout výkresy", "Zahrnout součásti Toolbox", "Zahrnout výsledky simulace",
++            "Sloučit do jedné složky", "Vyberte složku pro dokument a všechny soubory, na které odkazuje."}},
++    {"tr", {"Aç", "Farklı Kaydet", "Pack and Go", "Biçim:", "Kopya olarak kaydet ve özgün dosyayla devam et",
++            "SOLIDWORKS Seçenekleri…", "Tüm seçenekleriyle SOLIDWORKS iletişim kutusunu kullan",
++            "SOLIDWORKS bu konuma erişemiyor.",
++            "Ana klasörünüzde veya SOLIDWORKS çalışma klasöründe bir konum seçin.",
++            "Teknik resimleri dahil et", "Toolbox bileşenlerini dahil et", "Simülasyon sonuçlarını dahil et",
++            "Tek klasörde topla", "Belge ve başvurduğu tüm dosyalar için klasörü seçin."}},
++};
++
++static NSString *native_string(enum native_string key)
++{
++    static int language = -1;
++    if (language < 0)
++    {
++        const char *lang = getenv("LANG");
++        language = 0;
++        for (size_t i = 0; lang && i < sizeof(native_strings) / sizeof(native_strings[0]); i++)
++            if (!strncmp(lang, native_strings[i].language, strlen(native_strings[i].language)))
++            {
++                language = (int)i;
++                break;
++            }
++    }
++    return [NSString stringWithUTF8String:native_strings[language].text[key]];
++}
+diff --git a/dlls/winemac.drv/event.c b/dlls/winemac.drv/event.c
+index ace5a44..4c32c7c 100644
+--- a/dlls/winemac.drv/event.c
++++ b/dlls/winemac.drv/event.c
+@@ -68,6 +68,7 @@ static const char *dbgstr_event(int type)
+         "WINDOW_ON_HEADSET",
+         "WINDOW_RESIZE_ENDED",
+         "WINDOW_RESTORE_REQUESTED",
++        "NATIVE_MENU_COMMAND",
+     };
+     C_ASSERT(ARRAYSIZE(event_names) == NUM_EVENT_TYPES);
+ 
+@@ -117,6 +118,7 @@ static macdrv_event_mask get_event_mask(DWORD mask)
+         event_mask |= event_mask_for_type(APP_QUIT_REQUESTED);
+         event_mask |= event_mask_for_type(DISPLAYS_CHANGED);
+         event_mask |= event_mask_for_type(LOST_PASTEBOARD_OWNERSHIP);
++        event_mask |= event_mask_for_type(NATIVE_MENU_COMMAND);
+         event_mask |= event_mask_for_type(STATUS_ITEM_MOUSE_BUTTON);
+         event_mask |= event_mask_for_type(STATUS_ITEM_MOUSE_MOVE);
+         event_mask |= event_mask_for_type(WINDOW_DID_UNMINIMIZE);
+@@ -250,6 +252,8 @@ static BOOL query_drag_drop_drag(macdrv_query *query)
+ }
+ 
+ 
++#include "native_menu.h"
++
+ /***********************************************************************
+  *              macdrv_query_event
+  *
+@@ -294,6 +298,10 @@ static void macdrv_query_event(HWND hwnd, const macdrv_event *event)
+             TRACE("QUERY_MIN_MAX_INFO\n");
+             success = query_min_max_info(hwnd);
+             break;
++        case QUERY_NATIVE_MENU:
++            TRACE("QUERY_NATIVE_MENU\n");
++            success = query_native_menu(hwnd, query);
++            break;
+         default:
+             FIXME("unrecognized query type %d\n", query->type);
+             break;
+@@ -358,6 +366,9 @@ void macdrv_handle_event(const macdrv_event *event)
+     case MOUSE_SCROLL:
+         macdrv_mouse_scroll(hwnd, event);
+         break;
++    case NATIVE_MENU_COMMAND:
++        macdrv_native_menu_command(hwnd, event);
++        break;
+     case QUERY_EVENT:
+     case QUERY_EVENT_NO_PREEMPT_WAIT:
+         macdrv_query_event(hwnd, event);
+@@ -443,6 +454,8 @@ BOOL macdrv_ProcessEvents(DWORD mask)
+ 
+     if (!data) return FALSE;
+ 
++    native_menu_poll();
++
+     if (data->current_event && data->current_event->type != QUERY_EVENT &&
+         data->current_event->type != QUERY_EVENT_NO_PREEMPT_WAIT &&
+         data->current_event->type != APP_QUIT_REQUESTED &&
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index 0e5e13b..6d625a1 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -143,6 +143,7 @@ static inline RECT rect_from_cgrect(CGRect cgrect)
+     WM_MACDRV_REMOVE_REMOTE_CHILD,
+     WM_MACDRV_SET_REMOTE_CURSOR,
+     WM_MACDRV_INACTIVE_WINDOW_COMMAND,
++    WM_MACDRV_NATIVE_MENU = WM_WINE_FIRST_DRIVER_MSG + 0x40, /* from the CADNativeUI bridge, which knows the number */
+ };
+ 
+ struct macdrv_thread_data
+@@ -202,6 +203,7 @@ extern void macdrv_SetLayeredWindowAttributes(HWND hwnd, COLORREF key, BYTE alph
+ extern UINT macdrv_ShowWindow(HWND hwnd, INT cmd, RECT *rect, UINT swp);
+ extern LRESULT macdrv_SysCommand(HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT *pos);
+ extern void macdrv_UpdateLayeredWindow(HWND hwnd, BYTE alpha, UINT flags);
++extern void macdrv_native_menu_request(HWND hwnd);
+ extern LRESULT macdrv_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+ extern BOOL macdrv_WindowPosChanging(HWND hwnd, UINT swp_flags, BOOL shaped, const struct window_rects *rects);
+ extern BOOL macdrv_GetWindowStyleMasks(HWND hwnd, UINT style, UINT ex_style, UINT *style_mask, UINT *ex_style_mask);
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index a4b819b..2f07ba6 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -242,6 +242,13 @@ static inline CGPoint cgpoint_win_from_mac_screen(CGPoint point)
+ extern void macdrv_window_rejected_focus(const struct macdrv_event *event);
+ extern void macdrv_beep(void);
+ extern void macdrv_set_application_icon(CFArrayRef images);
++/* CADNativeUI: `items` describe the Win32 menu `handle` of `window` for the macOS menu bar */
++extern void macdrv_set_native_menu_bar(WineWindow *window, CFArrayRef items, uint64_t handle);
++/* CADNativeUI: the Finder panel `request` (from the guest bridge) asks for, answered to the bridge */
++extern void macdrv_show_native_panel(WineWindow *window, CFStringRef request);
++/* CADNativeUI: what macOS calls this process (menu bar, Dock, Activity Monitor); set before start_cocoa_app */
++extern char *native_app_name;
++extern void macdrv_name_app(void);
+ extern void macdrv_quit_reply(int reply);
+ extern bool macdrv_using_input_method(void);
+ extern void macdrv_set_mouse_capture_window(WineWindow *window);
+@@ -343,6 +350,7 @@ extern CGDisplayModeRef macdrv_find_notch_twin(CFArrayRef modes, CGDisplayModeRe
+     WINDOW_ON_HEADSET,  /* MetalSharp: the window is on a screen of its own in a headset, or no more (cocoa_headset.m) */
+     WINDOW_RESIZE_ENDED,
+     WINDOW_RESTORE_REQUESTED,
++    NATIVE_MENU_COMMAND,
+     NUM_EVENT_TYPES
+ };
+ 
+@@ -362,6 +370,12 @@ extern CGDisplayModeRef macdrv_find_notch_twin(CFArrayRef modes, CGDisplayModeRe
+     MACDRV_TABLET_PUCK,
+ };
+ 
++/* CADNativeUI: a macOS menu item chosen; `request` (owned) goes to the guest bridge. */
++struct native_menu_command_event {
++    unsigned int    command;
++    CFStringRef     request;
++};
++
+ typedef struct macdrv_event {
+     int                 refs;
+     int                 deliver;
+@@ -470,6 +484,7 @@ extern CGDisplayModeRef macdrv_find_notch_twin(CFArrayRef modes, CGDisplayModeRe
+             bool    keep_frame;
+             CGRect  frame;
+         }                                           window_restore_requested;
++        struct native_menu_command_event            native_menu_command;
+     };
+ } macdrv_event;
+ 
+@@ -482,6 +497,7 @@ extern CGDisplayModeRef macdrv_find_notch_twin(CFArrayRef modes, CGDisplayModeRe
+     QUERY_RESIZE_SIZE,
+     QUERY_RESIZE_START,
+     QUERY_MIN_MAX_INFO,
++    QUERY_NATIVE_MENU,
+     NUM_QUERY_TYPES
+ };
+ 
+@@ -506,6 +522,12 @@ extern CGDisplayModeRef macdrv_find_notch_twin(CFArrayRef modes, CGDisplayModeRe
+             unsigned int    from_left : 1;
+             unsigned int    from_top : 1;
+         }                                           resize_size;
++        struct {
++            uint64_t        menu;
++            int             position;
++            bool            begin;
++            CFArrayRef      items;
++        }                                           native_menu;
+     };
+ } macdrv_query;
+ 
+diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
+index c93ca3d..f2d82f3 100644
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -352,6 +352,13 @@ static void setup_options(void)
+     if (!get_config_key(hkey, appkey, "RightCommandIsCtrl", buffer, sizeof(buffer)))
+         right_command_is_ctrl = IS_OPTION_TRUE(buffer[0]);
+ 
++    /* CADNativeUI: Command keys are Control (⌘S reaches Windows as Ctrl+S), left Option is Alt. */
++    {
++        const char *mac_keys = getenv("CADNATIVEUI_MAC_KEYS");
++        if (mac_keys && mac_keys[0] == '1' && !mac_keys[1])
++            left_command_is_ctrl = right_command_is_ctrl = left_option_is_alt = true;
++    }
++
+     if (left_command_is_ctrl && right_command_is_ctrl && !left_option_is_alt && !right_option_is_alt)
+         WARN("Both Command keys have been mapped to Control. There is no way to "
+              "send an Alt key to Windows applications. Consider enabling "
+@@ -480,6 +487,37 @@ static void load_strings(struct localized_string *str)
+ }
+ 
+ 
++/***********************************************************************
++ *              setup_app_name
++ *
++ * CADNativeUI: with CADNATIVEUI_APP_NAME="SOLIDWORKS 2025" macOS shows this name for
++ * CADNATIVEUI_APP_EXE (SLDWORKS.exe) and "SOLIDWORKS 2025 (sldProcMon)" for its helpers,
++ * instead of the Wine bundle's.
++ */
++static void setup_app_name(void)
++{
++    const char *name = getenv("CADNATIVEUI_APP_NAME"), *exe = getenv("CADNATIVEUI_APP_EXE");
++    const WCHAR *image = RtlGetCurrentPeb()->ProcessParameters->ImagePathName.Buffer, *p;
++    char base[64];
++    size_t length, i;
++
++    if (!name || !name[0] || strlen(name) > 128 || !image) return;
++    if ((p = wcsrchr(image, '\\'))) image = p + 1;
++    for (i = 0; image[i] && i < sizeof(base) - 1; i++) base[i] = image[i] < 0x80 ? (char)image[i] : '_';
++    base[i] = 0;
++    length = strlen(name) + sizeof(base) + 4;
++    if (!(native_app_name = malloc(length))) return;
++    if (exe && !strcasecmp(base, exe))
++        strcpy(native_app_name, name);
++    else
++    {
++        char *dot = strrchr(base, '.');
++        if (dot) *dot = 0;
++        snprintf(native_app_name, length, "%s (%s)", name, base);
++    }
++}
++
++
+ /***********************************************************************
+  *              macdrv_init
+  */
+@@ -504,6 +542,7 @@ static NTSTATUS macdrv_init(void *arg)
+     init_win_context();
+     setup_options();
+     load_strings(params->strings);
++    setup_app_name();
+ 
+     if (!macdrv_start_cocoa_app(NtGetTickCount()))
+     {
+diff --git a/dlls/winemac.drv/native_menu.h b/dlls/winemac.drv/native_menu.h
+new file mode 100644
+index 0000000..4a45305
+--- /dev/null
++++ b/dlls/winemac.drv/native_menu.h
+@@ -0,0 +1,325 @@
++/*
++ * CADNativeUI: a Win32 application menu in the macOS menu bar.
++ *
++ * Opt-in with CADNATIVEUI_NATIVE_MENU=1.  The application's frame window names
++ * its menu in the window property "CADNativeUI.MenuBar" (SOLIDWORKS keeps its
++ * menu off the window and draws its own bar; a guest helper copies the handle
++ * from IFrame::GetMenu).  A window with a regular SetMenu menu works as is.
++ *
++ * Everything here runs on the frame's own thread: the menu is read where the
++ * application changes it, WM_INITMENUPOPUP reaches MFC as from Win32 menu
++ * tracking, and a chosen item is posted as WM_COMMAND exactly as user32 posts
++ * it.  Cocoa never blocks on the application except for a refresh of one
++ * submenu, bounded by a short timeout.
++ *
++ * The guest bridge asks for a Finder panel by naming a serial number in the
++ * frame's property "CADNativeUI.Panel" and the request in its own window text;
++ * taking the property away tells it that the panel is coming.
++ *
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++#define NATIVE_MENU_SEPARATOR   0x01
++#define NATIVE_MENU_DISABLED    0x02
++#define NATIVE_MENU_CHECKED     0x04
++#define NATIVE_MENU_RADIO       0x08
++#define NATIVE_MENU_DEFAULT     0x10
++
++#define NATIVE_MENU_MAX_DEPTH   6
++#define NATIVE_MENU_MAX_ITEMS   4000
++#define NATIVE_MENU_POLL_MS     400
++
++static const WCHAR native_menu_property[] =
++    {'C','A','D','N','a','t','i','v','e','U','I','.','M','e','n','u','B','a','r',0};
++/* On the bridge's own window: the frame it belongs to. */
++static const WCHAR native_frame_property[] =
++    {'C','A','D','N','a','t','i','v','e','U','I','.','F','r','a','m','e',0};
++static const WCHAR native_panel_property[] =
++    {'C','A','D','N','a','t','i','v','e','U','I','.','P','a','n','e','l',0};
++static const WCHAR native_menu_bridge_class[] =
++    {'C','A','D','N','a','t','i','v','e','U','I','.','B','r','i','d','g','e',0};
++
++/* Only touched on the frame's thread. */
++static HWND native_menu_hwnd;
++static HMENU native_menu_handle;
++static UINT64 native_menu_signature;
++
++static BOOL native_menu_enabled(void)
++{
++    static int enabled = -1;
++    if (enabled < 0)
++    {
++        const char *value = getenv("CADNATIVEUI_NATIVE_MENU");
++        enabled = value && value[0] == '1' && !value[1];
++    }
++    return enabled;
++}
++
++static int native_menu_count(HMENU menu)
++{
++    INT_PTR count = menu ? (INT_PTR)NtUserGetMenuItemCount(menu) : -1;
++    return (count < 0 || count > 1024) ? -1 : (int)count;
++}
++
++static HMENU native_menu_of(HWND hwnd)
++{
++    HMENU menu;
++
++    if (!hwnd || (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD)) return 0;
++    if (!(menu = (HMENU)NtUserGetProp(hwnd, native_menu_property)))
++        menu = (HMENU)NtUserGetWindowLongPtrW(hwnd, GWLP_ID);
++    return native_menu_count(menu) > 0 ? menu : 0;
++}
++
++static BOOL native_menu_item(HMENU menu, int pos, MENUITEMINFOW *info, WCHAR *text, UINT size)
++{
++    memset(info, 0, sizeof(*info));
++    info->cbSize = sizeof(*info);
++    info->fMask = MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING;
++    info->dwTypeData = text;
++    info->cch = size;
++    text[0] = 0;
++    if (!NtUserThunkedMenuItemInfo(menu, pos, MF_BYPOSITION, NtUserGetMenuItemInfoW, info, NULL))
++        return FALSE;
++    text[size - 1] = 0;
++    return TRUE;
++}
++
++static UINT64 native_menu_mix(UINT64 hash, UINT64 value)
++{
++    return (hash ^ value) * 0x100000001b3ull;
++}
++
++/* Structure and labels only: MFC changes states on WM_INITMENUPOPUP, and a
++ * state change must not rebuild the macOS bar while it is open. */
++static UINT64 native_menu_hash(HMENU menu, UINT64 hash, int depth, int *budget)
++{
++    int i, count = native_menu_count(menu);
++
++    hash = native_menu_mix(hash, (UINT_PTR)menu);
++    hash = native_menu_mix(hash, count);
++    if (count < 0 || depth > NATIVE_MENU_MAX_DEPTH) return hash;
++    for (i = 0; i < count && --*budget > 0; i++)
++    {
++        MENUITEMINFOW info;
++        WCHAR text[256], *p;
++        if (!native_menu_item(menu, i, &info, text, ARRAY_SIZE(text))) continue;
++        hash = native_menu_mix(hash, info.fType);
++        hash = native_menu_mix(hash, info.wID);
++        for (p = text; *p; p++) hash = native_menu_mix(hash, *p);
++        if (info.hSubMenu) hash = native_menu_hash(info.hSubMenu, hash, depth + 1, budget);
++    }
++    return hash;
++}
++
++static void native_menu_set_number(CFMutableDictionaryRef dict, CFStringRef key, SInt64 value)
++{
++    CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt64Type, &value);
++    if (!number) return;
++    CFDictionarySetValue(dict, key, number);
++    CFRelease(number);
++}
++
++static CFArrayRef native_menu_items(HMENU menu, int depth, int *budget)
++{
++    CFMutableArrayRef array;
++    int i, count = native_menu_count(menu);
++
++    if (count < 0 || depth > NATIVE_MENU_MAX_DEPTH) return NULL;
++    if (!(array = CFArrayCreateMutable(NULL, count, &kCFTypeArrayCallBacks))) return NULL;
++    for (i = 0; i < count && --*budget > 0; i++)
++    {
++        MENUITEMINFOW info;
++        WCHAR text[256];
++        CFMutableDictionaryRef item;
++        CFStringRef title;
++        CFArrayRef children;
++        int flags = 0;
++
++        if (!native_menu_item(menu, i, &info, text, ARRAY_SIZE(text))) continue;
++        if (!(item = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
++                                               &kCFTypeDictionaryValueCallBacks)))
++            break;
++        if (info.fType & MFT_SEPARATOR) flags |= NATIVE_MENU_SEPARATOR;
++        if (info.fState & (MFS_DISABLED | MFS_GRAYED)) flags |= NATIVE_MENU_DISABLED;
++        if (info.fState & MFS_CHECKED) flags |= NATIVE_MENU_CHECKED;
++        if (info.fType & MFT_RADIOCHECK) flags |= NATIVE_MENU_RADIO;
++        if (info.fState & MFS_DEFAULT) flags |= NATIVE_MENU_DEFAULT;
++        native_menu_set_number(item, CFSTR("flags"), flags);
++        native_menu_set_number(item, CFSTR("id"), info.wID);
++        native_menu_set_number(item, CFSTR("position"), i);
++        if ((title = CFStringCreateWithCharacters(NULL, (const UniChar *)text, wcslen(text))))
++        {
++            CFDictionarySetValue(item, CFSTR("title"), title);
++            CFRelease(title);
++        }
++        if (info.hSubMenu)
++        {
++            native_menu_set_number(item, CFSTR("menu"), (UINT_PTR)info.hSubMenu);
++            if ((children = native_menu_items(info.hSubMenu, depth + 1, budget)))
++            {
++                CFDictionarySetValue(item, CFSTR("items"), children);
++                CFRelease(children);
++            }
++        }
++        CFArrayAppendValue(array, item);
++        CFRelease(item);
++    }
++    return array;
++}
++
++static HWND native_menu_bridge(void)
++{
++    UNICODE_STRING name;
++    RtlInitUnicodeString(&name, native_menu_bridge_class);
++    return NtUserFindWindowEx(HWND_MESSAGE, 0, &name, NULL, 0);
++}
++
++/* A Finder panel the guest bridge waits for, on the frame's thread. */
++static void native_panel_show(HWND hwnd)
++{
++    WCHAR text[2048];
++    WineWindow *window;
++    CFStringRef request;
++    HWND bridge;
++    int length;
++
++    if (!NtUserGetProp(hwnd, native_panel_property)) return;
++    if (!(window = macdrv_get_cocoa_window(hwnd, FALSE)) || !(bridge = native_menu_bridge())) return;
++    NtUserRemoveProp(hwnd, native_panel_property);
++    if ((length = NtUserInternalGetWindowText(bridge, text, ARRAY_SIZE(text))) <= 0) return;
++    if (!(request = CFStringCreateWithCharacters(NULL, (const UniChar *)text, length))) return;
++    TRACE("panel %s\n", debugstr_wn(text, length));
++    macdrv_show_native_panel(window, request);
++    CFRelease(request);
++}
++
++/* Publish the menu when it changed; only on the frame's thread. */
++static void native_menu_update(void)
++{
++    HWND hwnd, foreground;
++    HMENU menu;
++    UINT64 signature;
++    WineWindow *window;
++    CFArrayRef items;
++    int budget = NATIVE_MENU_MAX_ITEMS;
++
++    hwnd = native_menu_hwnd;
++    if (!hwnd || !NtUserIsWindow(hwnd))
++    {
++        /* The bridge names the frame even while another application is in front. */
++        HWND bridge = native_menu_bridge();
++        hwnd = bridge ? NtUserGetProp(bridge, native_frame_property) : 0;
++        if (!hwnd || !NtUserIsWindow(hwnd))
++        {
++            if (!(foreground = NtUserGetForegroundWindow())) return;
++            hwnd = NtUserGetAncestor(foreground, GA_ROOTOWNER);
++        }
++    }
++    if (!hwnd || NtUserGetWindowThread(hwnd, NULL) != GetCurrentThreadId()) return;
++    if (!(menu = native_menu_of(hwnd))) return;
++
++    signature = native_menu_hash(menu, 0xcbf29ce484222325ull, 0, &budget);
++    if (hwnd == native_menu_hwnd && menu == native_menu_handle && signature == native_menu_signature)
++        return;
++    if (!(window = macdrv_get_cocoa_window(hwnd, FALSE))) return;
++
++    budget = NATIVE_MENU_MAX_ITEMS;
++    if (!(items = native_menu_items(menu, 0, &budget))) return;
++    TRACE("hwnd %p menu %p: %ld top-level items\n", hwnd, menu, CFArrayGetCount(items));
++    native_menu_hwnd = hwnd;
++    native_menu_handle = menu;
++    native_menu_signature = signature;
++    macdrv_set_native_menu_bar(window, items, (UINT_PTR)menu);
++    CFRelease(items);
++}
++
++/***********************************************************************
++ *              native_menu_poll
++ *
++ * Called when a thread takes driver events, at most every NATIVE_MENU_POLL_MS.
++ */
++static void native_menu_poll(void)
++{
++    static __thread DWORD last;
++    DWORD now = NtGetTickCount();
++
++    if (!native_menu_enabled() || now - last < NATIVE_MENU_POLL_MS) return;
++    last = now;
++    native_menu_update();
++}
++
++/***********************************************************************
++ *              macdrv_native_menu_request
++ *
++ * WM_MACDRV_NATIVE_MENU from the guest bridge: there is a menu or a panel to
++ * show.  Polling would miss it while macOS sends this thread no events, which
++ * is the rule as long as another application is in front.
++ */
++void macdrv_native_menu_request(HWND hwnd)
++{
++    if (!native_menu_enabled() || NtUserGetWindowThread(hwnd, NULL) != GetCurrentThreadId()) return;
++    native_panel_show(hwnd);
++    native_menu_update();
++}
++
++/***********************************************************************
++ *              query_native_menu
++ *
++ * Bring one submenu up to date the way Win32 menu tracking does, then
++ * return its items.
++ */
++static BOOL query_native_menu(HWND hwnd, macdrv_query *query)
++{
++    HMENU menu = (HMENU)(UINT_PTR)query->native_menu.menu;
++    int budget = NATIVE_MENU_MAX_ITEMS;
++
++    if (!native_menu_enabled() || hwnd != native_menu_hwnd || native_menu_count(menu) < 0) return FALSE;
++    if (query->native_menu.begin)
++        send_message(hwnd, WM_INITMENU, (WPARAM)native_menu_handle, 0);
++    send_message(hwnd, WM_INITMENUPOPUP, (WPARAM)menu, MAKELPARAM(query->native_menu.position, FALSE));
++    query->native_menu.items = native_menu_items(menu, 0, &budget);
++    return query->native_menu.items != NULL;
++}
++
++/***********************************************************************
++ *              macdrv_native_menu_command
++ *
++ * A macOS menu item was chosen: post WM_COMMAND as user32 does after
++ * menu tracking.  A request for the guest bridge (Finder open/save) is
++ * handed over in WM_COPYDATA.
++ */
++static void macdrv_native_menu_command(HWND hwnd, const macdrv_event *event)
++{
++    const struct native_menu_command_event *command = &event->native_menu_command;
++    COPYDATASTRUCT data;
++    HWND bridge;
++    CFIndex length;
++    WCHAR *text;
++    DWORD_PTR result = 0;
++
++    if (!native_menu_enabled() || hwnd != native_menu_hwnd) return;
++    if (!command->request)
++    {
++        TRACE("WM_COMMAND %u to %p\n", command->command, hwnd);
++        NtUserPostMessage(hwnd, WM_COMMAND, MAKEWPARAM(command->command, 0), 0);
++        return;
++    }
++
++    if (!(bridge = native_menu_bridge()))
++    {
++        WARN("the CADNativeUI bridge is not running\n");
++        return;
++    }
++    length = CFStringGetLength(command->request);
++    if (!(text = malloc((length + 1) * sizeof(WCHAR)))) return;
++    CFStringGetCharacters(command->request, CFRangeMake(0, length), (UniChar *)text);
++    text[length] = 0;
++    data.dwData = command->command;
++    data.cbData = (length + 1) * sizeof(WCHAR);
++    data.lpData = text;
++    if (!send_message_timeout(bridge, WM_COPYDATA, (WPARAM)hwnd, (LPARAM)&data,
++                              SMTO_ABORTIFHUNG, 5000, &result) || !result)
++        WARN("the CADNativeUI bridge did not accept request %u\n", command->command);
++    free(text);
++}
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index fd38668..8697401 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1722,6 +1722,9 @@ LRESULT macdrv_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+         activate_on_following_focus();
+         TRACE("WM_MACDRV_ACTIVATE_ON_FOLLOWING_FOCUS time %u\n", activate_on_focus_time);
+         return 0;
++    case WM_MACDRV_NATIVE_MENU:
++        macdrv_native_menu_request(hwnd);
++        return 0;
+     case WM_MACDRV_INACTIVE_WINDOW_COMMAND:
+         perform_inactive_window_command(hwnd, wp, lp);
+         return 0;

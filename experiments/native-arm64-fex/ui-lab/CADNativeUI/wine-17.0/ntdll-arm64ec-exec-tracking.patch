@@ -1,0 +1,110 @@
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 073d6b3..ad1f86b 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -37,6 +37,7 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(seh);
+ WINE_DECLARE_DEBUG_CHANNEL(relay);
++WINE_DECLARE_DEBUG_CHANNEL(virtual);
+ 
+ /* xtajit64.dll functions */
+ static void     (WINAPI *pBTCpu64FlushInstructionCache)(const void*,SIZE_T);
+@@ -1051,12 +1052,79 @@ NTSTATUS SYSCALL_API NtTerminateThread( HANDLE handle, LONG exit_code )
+     return syscall_NtTerminateThread( handle, exit_code );
+ }
+ 
++/* CADNativeUI: FEX keeps its own list of executable memory and raises "execute access" for x64 code outside
++ * it.  Two ways it fell out of step with the real protections, and SOLIDWORKS died with execute access in
++ * Parasolid code while it opened an assembly; only with CADNATIVEUI_EXEC_TRACKING=1 (launch.py sets it). */
++static BOOL exec_tracking(void)
++{
++    static int enabled = -1;
++
++    if (enabled < 0)
++    {
++        WCHAR buffer[8];
++        UNICODE_STRING name = RTL_CONSTANT_STRING( L"CADNATIVEUI_EXEC_TRACKING" ), value;
++
++        value.Buffer = buffer;
++        value.MaximumLength = sizeof(buffer);
++        enabled = !RtlQueryEnvironmentVariable_U( NULL, &name, &value ) && value.Length && buffer[0] == '1';
++    }
++    return enabled;
++}
++
++/* 1. FEX drops the executable ranges of the allocation that holds an unmapped address before the call.  For
++ * free memory that allocation base is NULL, so everything from 0 to the end of the free region lost execute.
++ * Such a call fails with STATUS_NOT_MAPPED_VIEW and changes no memory: FEX hears only of mapped views. */
++static BOOL is_mapped_view( void *addr )
++{
++    static LONG reported;
++    MEMORY_BASIC_INFORMATION info;
++
++    if (!exec_tracking()) return TRUE;
++    if (NtQueryVirtualMemory( NtCurrentProcess(), addr, MemoryBasicInformation, &info, sizeof(info), NULL ))
++        return TRUE;
++    if (info.AllocationBase && (info.Type == MEM_IMAGE || info.Type == MEM_MAPPED)) return TRUE;
++    if (InterlockedIncrement( &reported ) <= 20)
++        ERR_(virtual)( "%p is not in a mapped view (state %#lx, type %#lx); the emulator is not told of its unmap\n",
++                       addr, info.State, info.Type );
++    return FALSE;
++}
++
++/* 2. Whatever else leaves FEX's list behind: on Windows an instruction fetch from a committed executable page
++ * never faults.  When the page FEX refused is executable to Wine, FEX is given its protection again and the
++ * instruction runs again; a page that is not executable (or a fault that repeats) is dispatched as before. */
++static BOOL retry_execute_fault( const EXCEPTION_RECORD *rec, const CONTEXT *context )
++{
++    static void *last;
++    static LONG repeats, reported;
++    MEMORY_BASIC_INFORMATION info;
++    void *rip = (void *)context->Rip;
++
++    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || rec->NumberParameters < 2 ||
++        rec->ExceptionInformation[0] != EXCEPTION_EXECUTE_FAULT || rec->ExceptionInformation[1] != context->Rip)
++        return FALSE;
++    if (!pNotifyMemoryProtect || !exec_tracking()) return FALSE;
++    if (NtQueryVirtualMemory( NtCurrentProcess(), rip, MemoryBasicInformation, &info, sizeof(info), NULL ))
++        return FALSE;
++    if (info.State != MEM_COMMIT || (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)) ||
++        !(info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
++        return FALSE;
++    if (InterlockedExchangePointer( &last, rip ) != rip) repeats = 0;
++    else if (InterlockedIncrement( &repeats ) > 3) return FALSE;
++    if (!enter_syscall_callback()) return FALSE;
++    pNotifyMemoryProtect( info.BaseAddress, info.RegionSize, info.Protect, TRUE, STATUS_SUCCESS );
++    leave_syscall_callback();
++    if (InterlockedIncrement( &reported ) <= 20)
++        ERR_(virtual)( "x64 code at %p (%p-%p, protect %#lx) was not executable to the emulator; running it again\n",
++                       rip, info.BaseAddress, (char *)info.BaseAddress + info.RegionSize, info.Protect );
++    return TRUE;
++}
++
+ NTSTATUS SYSCALL_API NtUnmapViewOfSection( HANDLE process, void *addr )
+ {
+     BOOL is_current = RtlIsCurrentProcess( process );
+     NTSTATUS status;
+ 
+-    if (is_current && pNotifyUnmapViewOfSection && enter_syscall_callback())
++    if (is_current && pNotifyUnmapViewOfSection && is_mapped_view( addr ) && enter_syscall_callback())
+     {
+         pNotifyUnmapViewOfSection( addr, FALSE, 0 );
+         status = syscall_NtUnmapViewOfSection( process, addr );
+@@ -1072,7 +1140,7 @@ NTSTATUS SYSCALL_API NtUnmapViewOfSectionEx( HANDLE process, void *addr, ULONG f
+     BOOL is_current = RtlIsCurrentProcess( process );
+     NTSTATUS status;
+ 
+-    if (is_current && pNotifyUnmapViewOfSection && enter_syscall_callback())
++    if (is_current && pNotifyUnmapViewOfSection && is_mapped_view( addr ) && enter_syscall_callback())
+     {
+         pNotifyUnmapViewOfSection( addr, FALSE, 0 );
+         status = syscall_NtUnmapViewOfSectionEx( process, addr, flags );
+@@ -1499,6 +1567,7 @@ static void * __attribute__((used)) prepare_exception_arm64ec( EXCEPTION_RECORD
+         context_x64_to_arm( arm_ctx, context );
+         arm_ctx->ContextFlags = flags;
+     }
++    if (retry_execute_fault( rec, &context->AMD64_Context )) NtContinue( &context->AMD64_Context, FALSE );
+     /* call x64 dispatcher if the thunk or the function pointer was modified */
+     if (pWow64PrepareForException || memcmp( KiUserExceptionDispatcher_thunk, KiUserExceptionDispatcher_orig,
+                                              sizeof(KiUserExceptionDispatcher_orig) ))
