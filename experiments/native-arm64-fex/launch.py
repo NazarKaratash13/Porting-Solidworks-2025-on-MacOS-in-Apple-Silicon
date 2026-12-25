@@ -467,6 +467,13 @@ def highlight_lines(product, cfg):
     return [f"[{product.file_key}\\Edges]", '"Dynamic Highlight"=dword:00000001', ""]
 
 
+# SOLIDWORKS draws the whole model again for each step of that highlight. A model that came out the same twice in a row is
+# kept instead (patches/cadmetalgl-scene-reuse.patch; an older core ignores it). Only for SOLIDWORKS, where it was tried:
+# FLAGS also serve the other programs. "scene_reuse": false in the config or --gl-env WINEMETALGL_SCENE_REUSE=0 turns it off.
+def graphics_flags(cfg):
+    return FLAGS | {"WINEMETALGL_SCENE_REUSE": "1" if cfg.get("scene_reuse", True) else "0"}
+
+
 FORCE_RENDER_SYSTEM = "Force RenderSystem"
 # Graphics presets of the Mac launcher: SOLIDWORKS's own options (Tools > Options > Display),
 # written before the session; the user can still change them in SOLIDWORKS.
@@ -862,7 +869,7 @@ def main():
               "glu32.dll": "glu32.dll"}
     env = {k:v for k,v in os.environ.items() if not k.startswith(
            ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_", "CADNATIVEUI_"))}
-    env.update(FLAGS)
+    env.update(graphics_flags(cfg))
     if args.gl_stats:
         env.update(WINEMETALGL_STATS="1", WINEMETALGL_LOG="perf:2")
     if args.gl_log:
