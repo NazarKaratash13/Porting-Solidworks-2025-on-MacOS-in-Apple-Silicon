@@ -1,0 +1,87 @@
+diff --git a/src/wine/include/wmgl_wine.h b/src/wine/include/wmgl_wine.h
+index c33f56ae..3a798323 100644
+--- a/src/wine/include/wmgl_wine.h
++++ b/src/wine/include/wmgl_wine.h
+@@ -55,7 +55,7 @@ struct wmgl_pixel_format
+ };
+ 
+ /* Child windows a window's layer leaves room for (wmgl_window_placement). */
+-#define WMGL_MAX_HOLES 32
++#define WMGL_MAX_HOLES 128
+ 
+ struct wmgl_rect
+ {
+diff --git a/src/wine/pe/winemetalgl.c b/src/wine/pe/winemetalgl.c
+index 5506a8ff..2c6ebbb4 100644
+--- a/src/wine/pe/winemetalgl.c
++++ b/src/wine/pe/winemetalgl.c
+@@ -612,7 +612,8 @@ BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, LPVOID reserved )
+ /* Windows that have had a drawable, so their drawables go when they are
+  * destroyed: no window message reaches this module. */
+ static SRWLOCK windows_lock = SRWLOCK_INIT;
+-static HWND windows[256];
++#define MAX_WINDOWS 256
++static HWND windows[MAX_WINDOWS];
+ static unsigned int window_count, window_checks;
+ 
+ /* TRUE: the window is new here. */
+@@ -664,13 +665,13 @@ static BOOL is_tracked( HWND hwnd )
+     return found;
+ }
+ 
+-/* The windows that have a drawable, up to `max`. */
+-static unsigned int tracked_windows( HWND *hwnds, unsigned int max )
++/* The windows that have a drawable. */
++static unsigned int tracked_windows( HWND hwnds[MAX_WINDOWS] )
+ {
+     unsigned int i, count;
+ 
+     AcquireSRWLockShared( &windows_lock );
+-    for (i = count = 0; i < window_count && count < max; i++) hwnds[count++] = windows[i];
++    for (i = count = 0; i < window_count; i++) hwnds[count++] = windows[i];
+     ReleaseSRWLockShared( &windows_lock );
+     return count;
+ }
+@@ -881,11 +882,14 @@ static void CALLBACK child_window_event( HWINEVENTHOOK hook, DWORD event, HWND h
+ {
+     struct wmgl_place_window_params params;
+     BOOL going = event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY;
+-    HWND parent, drawables[16];
++    HWND parent, drawables[MAX_WINDOWS];
+     unsigned int i, count;
+ 
+     if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
+-    if (!(GetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD) || !(parent = GetAncestor( hwnd, GA_PARENT ))) return;
++    /* Of the parent, whose children changed places without moving: only Wine
++     * with win32u-solidworks-reorder-event.patch says so. */
++    if (event == EVENT_OBJECT_REORDER) parent = hwnd;
++    else if (!(GetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD) || !(parent = GetAncestor( hwnd, GA_PARENT ))) return;
+     if (is_tracked( parent ))
+     {
+         hwnd_placement( parent, going ? hwnd : NULL, &params.window );
+@@ -897,9 +901,10 @@ static void CALLBACK child_window_event( HWINEVENTHOOK hook, DWORD event, HWND h
+      * view; SetWindowRgn, which moves nothing, sends a location change). A
+      * drawable that is not drawing (a model at rest) would keep its old holes
+      * until its next swap. */
+-    if (!going && event != EVENT_OBJECT_SHOW && event != EVENT_OBJECT_LOCATIONCHANGE) return;
++    if (!going && event != EVENT_OBJECT_SHOW && event != EVENT_OBJECT_LOCATIONCHANGE &&
++        event != EVENT_OBJECT_REORDER) return;
+     if (!zorder_clip_enabled()) return;
+-    count = tracked_windows( drawables, sizeof(drawables) / sizeof(drawables[0]) );
++    count = tracked_windows( drawables );
+     for (i = 0; i < count; i++)
+     {
+         if (!IsChild( parent, drawables[i] )) continue;
+diff --git a/src/wine/unix/wmgl_window.h b/src/wine/unix/wmgl_window.h
+index ed0c8bce..46388278 100644
+--- a/src/wine/unix/wmgl_window.h
++++ b/src/wine/unix/wmgl_window.h
+@@ -7,7 +7,7 @@
+ #include <stdint.h>
+ 
+ /* WMGL_MAX_HOLES and struct wmgl_rect of wmgl_wine.h. */
+-#define WMGL_WINDOW_MAX_HOLES 32
++#define WMGL_WINDOW_MAX_HOLES 128
+ 
+ struct wmgl_hole
+ {

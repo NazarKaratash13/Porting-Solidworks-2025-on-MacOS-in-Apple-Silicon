@@ -15,22 +15,32 @@ keywords, edited in Excel for Mac:
 - Saving the workbook applies what changed in it to the model: dimensions, suppressed features and
   components, component configurations, materials, colours, custom properties, and new configurations for
   new rows. One Undo in SOLIDWORKS takes it all back.
+- An edit not saved yet is read from the open Excel window ("live": false in "design_tables" turns this off),
+  as soon as the user pauses after a key or a click. Only the time of the input is known, never which key.
+  Only new values of cells the model already agreed with are taken from there: a new row, a new column, a
+  cleared cell and a cell that makes no sense wait for the save. The workbook file is not saved for the user.
+  When Excel closes the workbook without saving, the user chooses which side is right.
 - With "update_table" on, a change made in SOLIDWORKS goes into the workbook: into the open window when
   Excel has it open (macOS asks once for permission), otherwise into the file.
 
 The last state in which table and model agreed is remembered for every cell, so that each side only sends
 what changed on it. A formula is never overwritten.
 """
+from ctypes import c_double, c_int32, c_uint32, CDLL
 import json
 import math
 import os
 from pathlib import Path
 import re
+import select
 import struct
 import subprocess as sp
+import sys
 from threading import Event, Thread
 import time
 from typing import NamedTuple
+import unicodedata
+from urllib.parse import unquote
 from xml.parsers.expat import ExpatError
 import zipfile
 
@@ -69,6 +79,12 @@ PART_NUMBER = {2: "$CONFIGURATION", 1: "$DOCUMENT", 4: "$PARENT"}
 
 EVERYTHING = 24  # a new table lists all dimensions of a model that has no more than this
 MOST_PARAMETERS, SECONDS_TO_LIST = 3000, 25
+# Seconds between looks into the Excel window: when input is noticed (a look follows it anyway), when it
+# cannot be noticed, and after a look that Excel did not answer.
+LOOK, LOOK_BLIND, LOOK_AGAIN = 5, 1, 10
+TICK, QUIET = 0.1, 0.12  # how often input is checked while a table is open in Excel, and the pause that ends it
+SLOW, PATIENCE = 5, 3  # a model that takes longer to change waits for this pause in the input
+MARGIN, MOST_CELLS = (20, 5), 20000  # rows and columns read beyond the saved table; a larger one waits for a save
 NOT_FEATURES = re.compile(r"Folder$|Light$|Cabinet$|^(OriginProfileFeature|RefPlane|RefAxis|RefPoint|CoordSys|MateGroup|"
                           r"Reference|ReferencePattern|ProfileFeature|3DProfileFeature|Attribute|AnnotationViewFeat|"
                           r"NativeConfigurationTableFeature|DesignTableFeature)$")
@@ -195,12 +211,14 @@ class Change(NamedTuple):
 
 
 class Table:
-    """The design table of a workbook."""
+    """The design table of a workbook; `view` holds the cells of its sheet as the Excel window has them now."""
 
-    def __init__(self, data, words):
+    def __init__(self, data, words, view=None):
         self.book, self.words = xlsx.Workbook(data), words
         name, self.header_row, self.first = self.book.names.get(FAMILY, (None, 2, 1))
         self.sheet = self.book.sheet(name) or self.book.sheets[0]
+        if view:
+            self.sheet.cells, self.sheet.formulas = dict(view.cells), set(view.formulas)
         self.columns, self.rows, self.duplicates = {}, {}, []
         for (row, column), value in sorted(self.sheet.cells.items()):
             if row == self.header_row and column > self.first:
@@ -601,6 +619,13 @@ def new_table(model, words):
     return xlsx.new_workbook(sheets, {FAMILY: (main, 2, 1), LIST: (others, 2, 1)})
 
 
+class View(NamedTuple):
+    """What the Excel window holds: "saved" (as the file), "unsaved" (`cells` count), "closed", "away" (not asked), "unreadable" or "denied"."""
+    state: str
+    cells: dict = {}
+    formulas: frozenset = frozenset()
+
+
 class Excel:
     """Microsoft Excel for Mac."""
 
@@ -640,6 +665,177 @@ class Excel:
             lines.append(f"if not (has formula of {cell}) then set value of {cell} to {cls.literal(change.value)}")
         return "\n".join([*lines, f"if wasSaved then save {book}", "end timeout", "end tell", ""])
 
+    # Started once and asked over its standard input, because starting osascript takes longer than the look.
+    # A request is [book, sheet, area, seconds, only in front], an answer ["closed"], ["saved"], ["away"],
+    # ["error", number, text] or ["cells", path, formulas, [[row, column, value of a formula]]], both as one
+    # line of JSON. "away" means that the input was for another program: Excel is not in front and was not at
+    # the request before either, so that an edit followed by a quick switch to SOLIDWORKS still counts.
+    # `formula` gives a constant as Excel stores it, whatever the number format and the language are.
+    READER = """use framework "Foundation"
+use scripting additions
+
+property wasInFront : true
+
+on look(bookName, sheetName, cellArea, waitSeconds, onlyInFront)
+if application id "com.microsoft.Excel" is not running then return {"closed"}
+try
+set isInFront to ((path to frontmost application) as text) ends with "Microsoft Excel.app:"
+set isAway to onlyInFront and not isInFront and not wasInFront
+set wasInFront to isInFront
+if isAway then return {"away"}
+tell application id "com.microsoft.Excel"
+with timeout of waitSeconds seconds
+if saved of workbook bookName then return {"saved"}
+set bookPath to (full name of workbook bookName) as text
+set allFormulas to formula of range cellArea of worksheet sheetName of workbook bookName
+end timeout
+end tell
+set hasFormulas to false
+repeat with i from 1 to count of allFormulas
+repeat with oneFormula in item i of allFormulas
+if (contents of oneFormula) starts with "=" then set hasFormulas to true
+end repeat
+end repeat
+if hasFormulas then
+tell application id "com.microsoft.Excel"
+with timeout of waitSeconds seconds
+set allValues to value of range cellArea of worksheet sheetName of workbook bookName
+end timeout
+end tell
+end if
+set foundValues to {}
+if hasFormulas then
+repeat with i from 1 to count of allFormulas
+set rowFormulas to item i of allFormulas
+set rowValues to item i of allValues
+repeat with j from 1 to count of rowFormulas
+set oneFormula to item j of rowFormulas
+if class of oneFormula is text and oneFormula starts with "=" then
+set oneValue to item j of rowValues
+if class of oneValue is not in {integer, real, boolean, text} then set oneValue to missing value
+set end of foundValues to {i, j, oneValue}
+end if
+end repeat
+end repeat
+end if
+return {"cells", bookPath, allFormulas, foundValues}
+on error errorText number errorNumber
+return {"error", errorNumber, errorText}
+end try
+end look
+
+set requests to current application's NSFileHandle's fileHandleWithStandardInput()
+set answers to current application's NSFileHandle's fileHandleWithStandardOutput()
+set lineEnd to (current application's NSString's stringWithString:linefeed)'s dataUsingEncoding:4
+repeat
+set request to requests's availableData()
+if (request's |length|()) as integer is 0 then exit repeat
+set asked to (current application's NSJSONSerialization's JSONObjectWithData:request options:0 |error|:(missing value)) as list
+set found to my look(item 1 of asked, item 2 of asked, item 3 of asked, item 4 of asked, (item 5 of asked) as boolean)
+answers's writeData:(current application's NSJSONSerialization's dataWithJSONObject:found options:0 |error|:(missing value))
+answers's writeData:lineEnd
+end repeat
+"""
+    MOST_ANSWERS = 2000  # then a new reader starts: AppleScript does not give memory back while it runs
+    reader, answered = None, 0
+
+    @classmethod
+    def ask_reader(cls, request, timeout):
+        """One answer of the reader as text; raises OSError when there is none."""
+        if cls.reader and (cls.reader.poll() is not None or cls.answered >= cls.MOST_ANSWERS):
+            cls.stop()
+        if cls.reader is None:
+            cls.reader = sp.Popen(["/usr/bin/osascript", "-e", cls.READER], stdin=sp.PIPE, stdout=sp.PIPE,
+                                  stderr=sp.DEVNULL, bufsize=0)
+            cls.answered = 0
+        try:
+            cls.reader.stdin.write(json.dumps(request).encode() + b"\n")
+            answer, until = bytearray(), time.monotonic() + timeout
+            while not answer.endswith(b"\n"):
+                if not select.select([cls.reader.stdout], [], [], max(0, until - time.monotonic()))[0]:
+                    raise TimeoutError
+                part = os.read(cls.reader.stdout.fileno(), 1 << 16)
+                if not part:
+                    raise BrokenPipeError
+                answer += part
+        except OSError:
+            cls.stop()  # a late answer must not be taken for the next one
+            raise
+        cls.answered += 1
+        return answer.decode()
+
+    @classmethod
+    def stop(cls):
+        """End the reader, if there is one. Excel stays as it is."""
+        reader, cls.reader = cls.reader, None
+        if reader:
+            reader.kill()
+            reader.wait()
+            reader.stdin.close()
+            reader.stdout.close()
+
+    seconds_since = None
+
+    @classmethod
+    def idle(cls):
+        """Seconds since a key or the mouse button was last pressed in any program; None when macOS does not say.
+
+        macOS tells only the time, not which key, and needs no permission for that."""
+        if cls.seconds_since is None:
+            cls.seconds_since = False
+            if sys.platform == "darwin":
+                try:
+                    function = CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+                                    ).CGEventSourceSecondsSinceLastEventType
+                    function.restype, function.argtypes = c_double, (c_int32, c_uint32)
+                    cls.seconds_since = staticmethod(function)
+                except (OSError, AttributeError):
+                    pass
+        if cls.seconds_since is False:
+            return None
+        return min(cls.seconds_since(0, event) for event in (1, 2, 10))  # button down and up, key down
+
+    @staticmethod
+    def same_file(shown, path):
+        """Whether the path Excel shows (POSIX, with colons, or a OneDrive address) ends like this one."""
+        def tail(parts):
+            return [unicodedata.normalize("NFC", part).casefold() for part in parts[-2:]]
+
+        return tail(re.split("[/:]", unquote(shown) if "://" in shown else shown)) == tail(path.parts)
+
+    @classmethod
+    def view(cls, path, sheet, area, patient=False, in_front=False):
+        """The cells of `area` (it starts at A1) in the open window. Changes nothing in Excel.
+
+        With `in_front` Excel is not asked while the user works in another program; the state is then "away".
+        `patient` leaves the user time to answer macOS, which asks once whether Excel may be controlled."""
+        seconds = 60 if patient else 2
+        try:
+            return cls.parse_view(cls.ask_reader([path.name, sheet, area, seconds, in_front], seconds + 3), path)
+        except OSError:
+            return View("unreadable")
+
+    @classmethod
+    def parse_view(cls, text, path):
+        try:
+            kind, *rest = json.loads(text)
+            if kind in ("saved", "closed", "away"):
+                return View(kind)
+            if kind != "cells":
+                return View("denied" if rest[0] == -1743 else "unreadable")
+            shown, formulas, values = rest
+            if not cls.same_file(shown, path):  # another workbook of the same name
+                return View("unreadable")
+            cells = {(row, column): value for row, line in enumerate(formulas, 1)
+                     for column, value in enumerate(line, 1) if value not in (None, "")}
+            for row, column, value in values:
+                cells.pop((row, column), None)
+                if value not in (None, ""):
+                    cells[row, column] = value
+            return View("unsaved", cells, frozenset((row, column) for row, column, _ in values))
+        except (ValueError, TypeError, AttributeError, IndexError):
+            return View("unreadable")
+
     @classmethod
     def write(cls, path, changes):
         """Change the open workbook; False when macOS or Excel does not let us."""
@@ -656,11 +852,23 @@ class Link:
     def __init__(self, model, workbook, base=None, left_out=()):
         self.model, self.workbook = model, Path(workbook)  # Windows path, Mac path
         self.base = base  # {(configuration, column key): value} when they last agreed; None before that
+        self.given = {}  # {(configuration, column key): time of the model's file when the model got the value}
         self.left_out = set(left_out)  # configurations whose rows the user removed
         self.seen = None  # state of the workbook file when last read
         self.active = False
         self.sent, self.reported = {}, None
         self.due, self.pause = 0, 3
+        self.look_due, self.area = 0, None  # when to look into the Excel window; (stamp, sheet, cells to read)
+        self.draft = self.applied = None  # the unsaved cells seen last, and those the model has got
+        self.ahead = False  # the model holds an edit that the workbook file does not
+        self.window = {}  # {(configuration, column key): value the unsaved window has from the model, not the file}
+        self.lived = set()  # the cells whose unsaved edits went to the model
+        self.cost = 0  # seconds the last edit took in SOLIDWORKS
+
+    def forget_window(self):
+        """The workbook file counts again, not what the Excel window held before."""
+        self.draft = self.applied = None
+        self.ahead, self.window, self.lived = False, {}, set()
 
     def stamp(self):
         try:
@@ -671,13 +879,16 @@ class Link:
 
     def stored(self):
         base = None if self.base is None else [[*cell, value] for cell, value in self.base.items()]
-        return {"model": self.model, "workbook": str(self.workbook), "base": base, "left_out": sorted(self.left_out)}
+        return {"model": self.model, "workbook": str(self.workbook), "base": base, "left_out": sorted(self.left_out),
+                "given": [[*cell, stamp] for cell, stamp in self.given.items()]}
 
     @classmethod
     def restored(cls, item):
         base = item.get("base")
-        return cls(item["model"], item["workbook"],
+        link = cls(item["model"], item["workbook"],
                    None if base is None else {(name, key): value for name, key, value in base}, item.get("left_out", ()))
+        link.given = {(name, key): stamp for name, key, stamp in item.get("given", ())}
+        return link
 
 
 class DesignTables:
@@ -695,6 +906,8 @@ class DesignTables:
         self.session = session
         self.bridge, self.links, self.open_documents = None, {}, None
         self.unsaved, self.messages = None, []
+        self.answered = self.denied = False  # Excel let us read its window; macOS forbids it
+        self.input_seen, self.nudged = 0, False  # the last input known; it has ended and Excel was not asked yet
         self.documents_due = time.monotonic() + 20  # SOLIDWORKS is still starting
         for folder in requests:  # of an earlier session
             for path in folder.glob("*.request") if folder.is_dir() else ():
@@ -712,7 +925,7 @@ class DesignTables:
     def run(self, stopped):
         try:
             # SOLIDWORKS does not exit while a reference to it is held: stop once its window has closed.
-            while not stopped.wait(0.5) and self.session():
+            while not self.rest(stopped) and self.session():
                 try:
                     self.step()
                 except ComError as error:
@@ -726,7 +939,28 @@ class DesignTables:
         finally:
             self.disconnect()
 
+    def rest(self, stopped):
+        """Wait for the next step: half a second, or until the user has entered something while Excel has a
+        table open. Returns whether to stop."""
+        until = time.monotonic() + 0.5
+        tables = [link for link in self.links.values() if link.active and self.excel.has_open(link.workbook)]
+        if not tables or not self.live or self.denied or self.excel.idle() is None:
+            return stopped.wait(0.5)
+        # Values entered while SOLIDWORKS works on the first are taken together anyway. Only a model that is
+        # busy for long waits until a series of them ends.
+        quiet = PATIENCE if max(link.cost for link in tables) > SLOW else QUIET
+        while time.monotonic() < until:
+            idle = self.excel.idle()
+            last = time.monotonic() - idle
+            if last > self.input_seen + 0.03 and idle >= quiet:
+                self.input_seen, self.nudged = last, True
+                break
+            if stopped.wait(TICK):
+                return True
+        return stopped.is_set()
+
     def disconnect(self):
+        self.excel.stop()
         if self.bridge:
             self.bridge.close()
         self.bridge, self.open_documents = None, None
@@ -768,6 +1002,7 @@ class DesignTables:
                     for link in list(self.links.values()):
                         if link.active:
                             self.follow(link)
+                self.nudged = False
         finally:
             self.bridge.release()
 
@@ -859,6 +1094,8 @@ class DesignTables:
             # A table the model itself holds never knows better than the model.
             self.reconcile(link, model, prefer="model")
         else:
+            if not link.active:
+                self.forget_lost(link)
             self.reconcile(link, model, prefer=None)
         link.active = True
         self.save()
@@ -879,6 +1116,7 @@ class DesignTables:
         for link in self.links.values():
             document = application.call("GetOpenDocumentByName", link.model)
             if document and not link.active and link.workbook.is_file():
+                self.forget_lost(link)
                 self.reconcile(link, Model(document, self.words), prefer=None)
                 link.active = True
                 self.save()
@@ -889,12 +1127,27 @@ class DesignTables:
         stamp = link.stamp()
         if stamp is None:
             return  # Excel replaces the file when it saves; a deleted one is simply no longer followed
-        changed = stamp != link.seen
+        changed, view, discarded = stamp != link.seen, None, False
         if changed:
             time.sleep(0.3)
             if link.stamp() != stamp:
                 return  # still being written
-        elif not self.reverse or time.monotonic() < link.due:
+        elif self.live:
+            if self.nudged or time.monotonic() >= link.look_due:
+                view = self.look(link)
+                if link.stamp() != stamp:
+                    return  # saved meanwhile: the file is read next time
+                if view.state == "unsaved" and view != link.draft:
+                    link.draft = view
+                    if not self.nudged:
+                        return  # the user may still be at it: take it once two looks agree
+                discarded = link.ahead and view.state in ("saved", "closed")
+                if view.state != "unsaved":
+                    view = None
+            if link.ahead and not (view or discarded):
+                return  # the window is ahead of the file and cannot be seen now
+        edited = changed or view is not None and view != link.applied
+        if not (edited or discarded) and (not self.reverse or time.monotonic() < link.due):
             return
         document = self.application.call("GetOpenDocumentByName", link.model)
         if not document:
@@ -902,20 +1155,64 @@ class DesignTables:
             return
         started = time.monotonic()
         model = Model(document, self.words)
-        if changed:
-            link.sent.clear()
-        self.exchange(link, model, apply=changed)
+        if discarded:  # closed without saving what the model already has: the user says which side is right
+            self.reconcile(link, model, prefer=None)
+        else:
+            if changed:
+                link.forget_window()
+            if edited:
+                link.sent.clear()
+                link.applied = view
+            count = self.exchange(link, model, apply=edited, view=view)
+            link.ahead = view is not None and (link.ahead or count > 0)
+            if count:
+                link.cost = time.monotonic() - started
+                idle = self.excel.idle()
+                print(f"Design table: SOLIDWORKS took {link.cost:.2f} s"
+                      + ("" if idle is None else f", {idle:.2f} s after the last key or click"), flush=True)
         # Reading costs SOLIDWORKS time: a large table is read less often.
         link.pause = min(30, max(2, 12 * (time.monotonic() - started)))
         link.due = time.monotonic() + link.pause
+
+    def look(self, link):
+        """The Excel window of the workbook as a View; "closed" when Excel does not have it open."""
+        started, due = time.monotonic(), link.look_due
+        link.look_due = started + (LOOK_BLIND if self.excel.idle() is None else LOOK)
+        if not self.excel.has_open(link.workbook):
+            return View("closed")
+        stamp = link.stamp()
+        if link.area is None or link.area[0] != stamp:
+            sheet = Table(link.workbook.read_bytes(), self.words).sheet
+            rows, columns = (max((cell[index] for cell in sheet.cells), default=1) + MARGIN[index] for index in (0, 1))
+            link.area = stamp, sheet.name, f"A1:{xlsx.reference(rows, columns)}" if rows * columns <= MOST_CELLS else None
+        _, sheet, area = link.area
+        view = self.excel.view(link.workbook, sheet, area, patient=not self.answered,
+                               in_front=self.nudged and started < due) if area else View("unreadable")
+        if view.state in ("saved", "unsaved"):
+            self.answered, self.denied = True, False
+            if view.state == "unsaved" and view != link.draft:
+                print(f"Design table: Excel read in {time.monotonic() - started:.2f} s", flush=True)
+        elif view.state == "away":
+            link.look_due = due
+        elif view.state != "closed":  # a cell is being typed into, a dialog is open, or macOS forbids it
+            link.look_due = time.monotonic() + LOOK_AGAIN
+            if view.state == "denied" and not self.denied:
+                self.denied = True
+                self.status(link, self.words.texts["locked"])
+        return view
+
+    @property
+    def live(self):
+        return self.options().get("live", True) is not False
 
     @property
     def reverse(self):
         return self.options().get("update_table", True) is not False
 
     def reconcile(self, link, model, prefer):
-        """Bring both sides together when a table is opened."""
+        """Bring both sides together when a table is opened, or closed without saving."""
         link.sent.clear()
+        link.forget_window()
         table, cells, _ = self.compare(link, model)
         values = model.read(table.columns.values())
         to_model, _ = merge(cells, values, link.base or {}, model.configurations, True)
@@ -934,59 +1231,116 @@ class DesignTables:
             link.base = {}
         self.exchange(link, model, apply=prefer != "model", fill=True)
 
-    def compare(self, link, model):
-        """(table, {cell: (column, value)}, [(configuration, column, reason)] for cells that make no sense)."""
-        link.seen = link.stamp()
-        table = Table(link.workbook.read_bytes(), self.words)
+    def model_stamp(self, link):
+        try:
+            return self.mac_path(link.model).stat().st_mtime_ns
+        except (OSError, AttributeError):
+            return None
+
+    def forget_lost(self, link):
+        """The model is open again. What the table gave it is gone if its file was not saved since: both sides
+        no longer agree on that, and taking the model's old value for a change would undo the user's table."""
+        stamp = self.model_stamp(link)
+        for cell, given in link.given.items():
+            if given == stamp:
+                (link.base or {}).pop(cell, None)
+        link.given = {}
+
+    def compare(self, link, model, view=None):
+        """(table, {cell: (column, value)}, [(configuration, column, reason)] for cells that make no sense).
+
+        Of a `view` only cells that hold something sensible count: the user may still be working on the rest."""
+        if view is None:
+            link.seen = link.stamp()
+        table = Table(link.workbook.read_bytes(), self.words, view)
         cells, problems = {}, []
         for name in table.rows:
             for number, column in table.columns.items():
+                if view and table.raw(name, number) is None:
+                    continue
                 try:
                     cells[name, column.key] = (column, interpret(column, table.raw(name, number), self.words))
                 except ValueError as error:
-                    problems.append((name, column, str(error)))
+                    if view is None:
+                        problems.append((name, column, str(error)))
         return table, cells, problems
 
-    def exchange(self, link, model, apply, fill=False):
-        """One round in both directions; `apply` sends the table to the model, `fill` forces the way back."""
-        table, cells, problems = self.compare(link, model)
+    def exchange(self, link, model, apply, fill=False, view=None):
+        """One round in both directions; `apply` sends the table to the model, `fill` forces the way back.
+        Returns how many changes the model got."""
+        table, cells, problems = self.compare(link, model, view)
+        if view and not (table.rows and table.columns):
+            return 0  # the table is being moved to another place of the sheet
         known = {cell[0] for cell in link.base or {}}
         columns = list(table.columns.values())
-        values = model.read(columns)
+        numbers = {column.key: number for number, column in table.columns.items()}
+        # What the model gave the window is no edit of the user there; `link.base` keeps what the file agreed on.
+        base = (link.base or {}) | (link.window if view else {})
+        quick = bool(view and apply)
+        marks = [time.monotonic()]
+        # An edit in the window needs only the columns it is in; the rest is read after the rebuild.
+        values = model.read([column for column in columns if any(
+            (name, column.key) in cells and (name, column.key) in base
+            and not same(column, cells[name, column.key][1], base[name, column.key])
+            for name in table.rows)] if quick else columns)
         reverse = self.reverse or fill
         count = 0
         if apply:
-            count = self.apply(link, model, table, cells, values, known, problems, reverse)
+            count = self.apply(link, model, table, cells, values, known, problems, base, reverse, view, marks)
+            if quick and not count:
+                return 0  # both sides agree on it; the next regular round reads the whole model
             if count:
                 values = model.read(columns)
+                marks.append(time.monotonic())
+                print("Design table: read, write, rebuild, read again: "
+                      + ", ".join(f"{end - start:.2f}" for start, end in zip(marks, marks[1:])) + " s", flush=True)
                 model.configurations = model.document.call("GetConfigurationNames") or []
-            problems += [("", column, model.trouble[column.key]) for column in columns if column.key in model.trouble]
-        _, to_table = merge(cells, values, link.base or {}, model.configurations, reverse)
-        outgoing = self.outgoing(link, model, table, values, to_table, known, reverse)
+            if view is None:
+                problems += [("", column, model.trouble[column.key]) for column in columns
+                             if column.key in model.trouble]
+        _, to_table = merge(cells, values, base, model.configurations, reverse)
+        outgoing = self.outgoing(link, model, table, values, to_table, known, reverse, view)
         agreed = {cell: value for cell, (column, value) in cells.items()
                   if cell in values and same(column, value, values[cell][1])}
         before = dict(link.base or {})
+        if view:
+            from_model = {cell: value for cell, value in agreed.items() if cell not in link.lived}
+            link.window |= from_model
+            agreed = {cell: value for cell, value in agreed.items() if cell not in from_model}
         link.base = {cell: value for cell, value in before.items()
                      if cell[0] in table.rows or cell[0] in model.configurations} | agreed
         if count:
             self.status(link, self.words.texts["applied"].format(count=count))
         if outgoing:
-            self.send(link, table, outgoing)
-        if apply:
+            if self.send(link, table, outgoing, view) and view:
+                fixed = {cell for cell in to_table if table.fixed(cell[0], numbers[cell[1]])}
+                link.window |= {cell: value for cell, value in to_table.items() if cell not in fixed}
+        if apply and view is None:
             self.report(link, problems)
+        elif problems:  # no message box while the user is in Excel; saving brings it
+            self.status(link, self.problem_lines(problems)[0])
         if link.base != before:
             self.save()
+        return count
 
-    def apply(self, link, model, table, cells, values, known, problems, reverse):
-        """The table's changes, as one step of Undo. Returns how many there were."""
+    def apply(self, link, model, table, cells, values, known, problems, base, reverse, view=None, marks=None):
+        """The table's changes, as one step of Undo. Returns how many there were.
+
+        Of a `view` only cells the user changed since both sides agreed are taken, and no new rows: a name
+        that is still being corrected would leave a configuration behind."""
         fresh = [name for name in table.rows if name not in model.configurations and not (reverse and name in known)]
-        to_model, _ = merge(cells, values, link.base or {}, model.configurations, reverse)
+        to_model, _ = merge(cells, values, base, model.configurations, reverse or view is not None)
+        if view:
+            fresh = []
+            to_model = {cell: value for cell, value in to_model.items() if cell in base}
         # A property written as an expression, such as "SW-Mass@...", already is what the cell says.
         changes = {cell: (cells[cell][0], value) for cell, value in to_model.items()
                    if model.expressions.get(cell) != value}
         if not (fresh or changes):
             return 0
         kinds = {column.kind: number for number, column in table.columns.items()}
+        marks = [] if marks is None else marks  # the times at which each stage ends
+        marks.append(time.monotonic())
         try:
             model.extension.call("StartRecordingUndoObject")
             recording = True
@@ -1008,7 +1362,14 @@ class DesignTables:
                     else:  # left blank: the new configuration fills it in
                         link.base = (link.base or {}) | {cell: cells[cell][1]}
             problems += model.write(changes)
+            if view:
+                link.lived |= set(changes)
+            stamp = self.model_stamp(link)
+            link.given |= {cell: stamp for cell in {*changes, *((name, column.key) for name in fresh
+                                                                for column in table.columns.values())}}
+            marks.append(time.monotonic())
             model.document.call("EditRebuild3")
+            marks.append(time.monotonic())
         finally:
             if recording:
                 try:
@@ -1018,7 +1379,7 @@ class DesignTables:
                         raise
         return len(fresh) + len(changes)
 
-    def outgoing(self, link, model, table, values, to_table, known, reverse):
+    def outgoing(self, link, model, table, values, to_table, known, reverse, view=None):
         """The cells to set in the workbook."""
         numbers = {column.key: number for number, column in table.columns.items()}
         sheet, changes = table.sheet.name, []
@@ -1052,7 +1413,7 @@ class DesignTables:
                         put(rows[name], number, values[name, key][1])
         number = table.next_column()
         present = set(numbers)
-        for header, mark in table.wanted():
+        for header, mark in () if view else table.wanted():
             column = parse_header(header, self.words)
             if column and column.key not in present:
                 found = model.read([column])
@@ -1066,9 +1427,11 @@ class DesignTables:
             changes.append(mark)
         return [change for change in changes if link.sent.get(change[:3], self) != change.value]
 
-    def send(self, link, table, changes):
+    def send(self, link, table, changes, view=None):
         if self.excel.has_open(link.workbook) and self.excel.running():
             done = self.excel.write(link.workbook, changes)
+        elif view:
+            return False  # closed meanwhile: these places belong to the window, not to the file
         else:
             new_column = table.next_column()
             for change in changes:
@@ -1078,12 +1441,17 @@ class DesignTables:
         # What was sent and not yet saved in Excel must not be sent again, refused or not.
         link.sent.update({change[:3]: change.value for change in changes})
         self.status(link, self.words.texts["updated"].format(count=len(changes)) if done else self.words.texts["locked"])
+        return done
+
+    def problem_lines(self, problems):
+        key = sorted({(name, column.header, reason) for name, column, reason in problems})
+        return [" · ".join(part for part in (name, header, self.words.texts[reason]) if part) for name, header, reason in key]
 
     def report(self, link, problems):
         """Tell the user which cells did not reach the model, once for the same cells."""
         key = sorted({(name, column.header, reason) for name, column, reason in problems})
         if key and key != link.reported:
-            lines = [" · ".join(part for part in (name, header, self.words.texts[reason]) if part) for name, header, reason in key]
+            lines = self.problem_lines(problems)
             text = "\n".join([self.words.texts["problems"], "", *lines[:15], *(["…"] if len(lines) > 15 else [])])
             self.status(link, text)
             self.ask(text)

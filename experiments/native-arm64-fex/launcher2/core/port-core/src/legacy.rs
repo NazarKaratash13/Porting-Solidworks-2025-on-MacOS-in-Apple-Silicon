@@ -486,6 +486,20 @@ pub fn remove_custom(roots: &Roots, id: &str) -> CoreResult<()> {
     crate::fsx::write_atomic_json(&own_file(roots), &own)
 }
 
+/// Leads the programs the user added from a moved folder to its new place. Their ids stay, so that settings and
+/// launch results still belong to them.
+pub fn moved(roots: &Roots, from: &str, to: &str) -> CoreResult<()> {
+    let mut own = read_own(roots);
+    let mut changed = false;
+    for path in own.iter_mut().flat_map(|p| [&mut p.prefix, &mut p.executable]).flatten() {
+        if let Some(new) = crate::fsx::relocated(path, from, to) {
+            *path = new;
+            changed = true;
+        }
+    }
+    if changed { crate::fsx::write_atomic_json(&own_file(roots), &own) } else { Ok(()) }
+}
+
 pub fn require<'a>(list: &'a ProgramList, id: &str) -> CoreResult<&'a Program> {
     list.programs.iter().find(|p| p.id == id).ok_or_else(|| CoreError::new("unknown_program", id.to_string()))
 }
@@ -580,6 +594,27 @@ mod tests {
         assert_eq!(ansys_release("v252"), Some((2025, "R2".into())));
         assert_eq!(ansys_release("v2711"), None);
         assert_eq!(ansys_release("ANSYS Student"), None);
+    }
+
+    #[test]
+    fn added_programs_follow_a_moved_prefix() {
+        let (dir, roots) = scratch("moved");
+        let prefix = dir.join("prefix");
+        std::fs::create_dir_all(prefix.join("drive_c/Games")).unwrap();
+        std::fs::write(prefix.join("system.reg"), b"WINE REGISTRY").unwrap();
+        let (inside, outside) = (prefix.join("drive_c/Games/a.exe"), dir.join("prefix-b.exe"));
+        std::fs::write(&inside, b"MZ").unwrap();
+        std::fs::write(&outside, b"MZ").unwrap();
+        let text = |p: &Path| p.to_string_lossy().to_string();
+        let first = add_custom(&roots, "", &text(&inside), &text(&prefix)).unwrap();
+        let second = add_custom(&roots, "", &text(&outside), &text(&prefix)).unwrap();
+        moved(&roots, &text(&prefix), "/new/place").unwrap();
+        let own = read_own(&roots);
+        let of = |id: &str| own.iter().find(|p| p.id == id).unwrap();
+        assert_eq!(of(&first.id).prefix.as_deref(), Some("/new/place"));
+        assert_eq!(of(&first.id).executable.as_deref(), Some("/new/place/drive_c/Games/a.exe"));
+        assert_eq!(of(&second.id).executable, Some(text(&outside)), "only whole folder names match");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

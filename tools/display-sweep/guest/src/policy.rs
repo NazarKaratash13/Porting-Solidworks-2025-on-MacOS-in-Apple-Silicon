@@ -21,6 +21,13 @@ pub const DENY: &[&str] = &[
     "holetable", "weldtable", "drawingview", "titleblock", "title_block", "drawsheet",
 ];
 
+/// More names left out by the careful mode, on an installation the user works in: program settings
+/// and their libraries, licence and subscription, and commands that make documents of their own.
+pub const CAREFUL_DENY: &[&str] = &[
+    "option", "setting", "units", "keyboard", "shortcut", "instant", "snap", "autorelation", "toolbox", "library", "spell",
+    "template", "default", "language", "performance", "benchmark", "subscri", "serial", "transfer", "register", "make",
+];
+
 /// Whole names (after swCommands_) of toolbars and CommandManager tabs. They are not commands:
 /// run as one, they show or hide a toolbar or hold a flyout open, and on 19.12–20.12 ten of them in
 /// a row (Features … Surfaces) did not return and cost a restart each. Matched exactly, not as parts.
@@ -89,13 +96,24 @@ pub fn selections(name: &str) -> [&'static str; 2] {
 /// Forbidden by name (the list above or --deny), whatever --only says; --allow lifts it.
 pub fn forbidden(name: &str, options: &Options) -> bool {
     let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    if left_to_the_user(&short, options) {
+        return true;
+    }
     if options.allow.iter().any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(&short)) {
         return false;
     }
     toolbar(name) || DENY.iter().any(|d| short.contains(d)) || options.deny.iter().any(|d| short.contains(&d.to_ascii_lowercase()))
 }
 
+/// The careful mode's own list, which nothing lifts.
+fn left_to_the_user(short: &str, options: &Options) -> bool {
+    options.careful && CAREFUL_DENY.iter().any(|d| short.contains(d))
+}
+
 pub struct Options {
+    /// On an installation the user works in: CAREFUL_DENY, stop at the first hang or stuck
+    /// dialog, and wait while a document that is not the walk's own is open.
+    pub careful: bool,
     pub contexts: Vec<String>,
     pub limit: usize,
     pub only: Vec<String>,
@@ -134,6 +152,28 @@ pub struct Options {
     pub deep: bool,
 }
 
+/// Registry values under HKCU\Software\SolidWorks: (subkey, name) to (type, bytes).
+pub type Settings = std::collections::BTreeMap<(String, String), (u32, Vec<u8>)>;
+
+/// What SOLIDWORKS writes down about its own sessions. Not settings: put back, "SW Event Log"
+/// would tell the next start that the last one did not finish (seen on the Mac on 23.12).
+fn session_record(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.contains("sw event log") || path.contains("addin performance")
+}
+
+/// The values that differ between two snapshots, session records left out.
+pub fn changed(before: &Settings, after: &Settings) -> Vec<(String, String)> {
+    let keys: std::collections::BTreeSet<&(String, String)> = before.keys().chain(after.keys()).collect();
+    keys.into_iter().filter(|k| !session_record(&k.0) && before.get(*k) != after.get(*k)).cloned().collect()
+}
+
+/// Of the values the walk changed and put back, those that SOLIDWORKS wrote again on its way out.
+/// Everything else it writes while quitting is its own and stays.
+pub fn rewritten(walk: &[(String, String)], before: &Settings, now: &Settings) -> Vec<(String, String)> {
+    walk.iter().filter(|k| before.get(*k) != now.get(*k)).cloned().collect()
+}
+
 /// The order file: "context<TAB>command<TAB>rank" per line.
 pub fn parse_order(text: &str) -> std::collections::BTreeMap<(String, String), u8> {
     text.lines()
@@ -156,6 +196,9 @@ pub fn parse_skip(text: &str) -> std::collections::BTreeSet<(String, String)> {
 
 pub fn allowed(name: &str, options: &Options) -> bool {
     let short = name.trim_start_matches("swCommands_").to_ascii_lowercase();
+    if left_to_the_user(&short, options) {
+        return false;
+    }
     if options.allow.iter().any(|a| a.eq_ignore_ascii_case(name) || a.eq_ignore_ascii_case(&short)) {
         return true;
     }
@@ -175,7 +218,7 @@ mod tests {
     use super::*;
 
     fn options() -> Options {
-        Options { contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true, order: Default::default(), late_ms: 1500, stress: false, deep: false }
+        Options { careful: false, contexts: vec![], limit: 0, only: vec![], deny: vec![], allow: vec![], plan: false, out_dir: String::new(), views: false, tlb: None, host: false, use_open_document: false, skip: Default::default(), wait_com: 0, seq_start: 0, command_seconds: 45, reference: None, select: true, order: Default::default(), late_ms: 1500, stress: false, deep: false }
     }
 
     #[test]
@@ -198,6 +241,34 @@ mod tests {
         assert!(allowed("swCommands_Fillet", &o) && !allowed("swCommands_InsertSurfaceFillet", &o));
         o.allow = vec!["swCommands_Print".into()];
         assert!(allowed("swCommands_Print", &o));
+    }
+
+    #[test]
+    fn the_careful_mode_leaves_settings_and_new_documents_alone() {
+        let mut o = options();
+        o.careful = true;
+        o.allow = vec!["swCommands_Options".into()];
+        for name in ["swCommands_Options", "swCommands_Instant3D", "swCommands_Units", "swCommands_MakeDrawingFromPart", "swCommands_QuickSnaps", "swCommands_ToolboxSettings", "swCommands_Print"] {
+            assert!(!allowed(name, &o) && forbidden(name, &o), "{name}");
+        }
+        for name in ["swCommands_Fillet", "swCommands_Mass_Properties", "swCommands_Measure", "swCommands_InsertSurfaceFillet"] {
+            assert!(allowed(name, &o), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_solidworks_writes_on_exit_stays_and_what_the_walk_changed_goes_back() {
+        let values = |list: &[(&str, &str, u8)]| -> Settings { list.iter().map(|(p, n, v)| ((p.to_string(), n.to_string()), (4, vec![*v]))).collect() };
+        // Snapshots: while running before the walk, after the walk, after SOLIDWORKS quit.
+        let before = values(&[("2025\\View", "Grid", 0), ("2025\\SW Event Log", "Finished Last Time", 0), ("2025\\General", "Sessions", 7)]);
+        let after = values(&[("2025\\View", "Grid", 1), ("2025\\SW Event Log", "Finished Last Time", 0), ("2025\\General", "Sessions", 7)]);
+        let walk = changed(&before, &after);
+        assert_eq!(walk, [("2025\\View".to_string(), "Grid".to_string())]);
+        let quit = values(&[("2025\\View", "Grid", 1), ("2025\\SW Event Log", "Finished Last Time", 1), ("2025\\General", "Sessions", 8)]);
+        // Only the walk's own change is put back again; the exit's 0 → 1 and the counter stay.
+        assert_eq!(rewritten(&walk, &before, &quit), walk);
+        assert!(rewritten(&walk, &before, &before).is_empty());
+        assert!(!changed(&before, &quit).iter().any(|k| k.0.ends_with("SW Event Log")));
     }
 
     #[test]

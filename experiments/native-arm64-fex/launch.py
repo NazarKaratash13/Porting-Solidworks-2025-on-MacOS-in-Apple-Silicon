@@ -42,7 +42,19 @@ FLAGS = dict.fromkeys((
            # 3900 bytes (for Quake III-era fixed buffers). The cut drops GL_ARB_shader_objects and
            # GL_ARB_vertex_shader, so RealView stayed "on" without its shaders. SOLIDWORKS reads
            # the whole string, as it does from Windows drivers.
-           "WINEMETALGL_EXTENSIONS_LENGTH": "0"}
+           "WINEMETALGL_EXTENSIONS_LENGTH": "0",
+           # Edges of the 3D view are smoothed as a frame is shown (SMAA, patches/
+           # cadmetalgl-smooth-present.patch; an older core ignores it). Views with --smooth-view
+           # have smooth edges already and are left alone. --gl-env WINEMETALGL_SMAA=0 turns it off.
+           "WINEMETALGL_SMAA": "1",
+           # A view nobody turns is drawn 16 more times, each shifted by a part of a pixel, and shows
+           # their average (patches/cadmetalgl-still-samples.patch and -still-frames.patch):
+           # more samples than any Apple GPU has, and none of their cost while it moves.
+           "WINEMETALGL_STILL_SAMPLES": "16",
+           # The shadow of the whole model is one 1024x1024 map, and its edges are staircases. This draws
+           # it twice as fine (patches/cadmetalgl-finer-shadows.patch; an older core ignores it).
+           # Up to 4; --gl-env WINEMETALGL_SHADOW_MAP_SCALE=1 leaves it as SOLIDWORKS asked.
+           "WINEMETALGL_SHADOW_MAP_SCALE": "2"}
 
 
 def digest(path):
@@ -89,11 +101,56 @@ def lock(path, patience=45, pause=0.5):
         yield
 
 
+def set_aside(path):
+    """Keep a file nobody can vouch for under a new name instead of overwriting it."""
+    kept = path.with_name(f".swv3-fex-unknown-{path.name}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
+    path.rename(kept)
+    return kept
+
+
+def recover_staged_dll(source, target):
+    """Undo a substitution that a killed or crashed session left, before staging it again.
+
+    staged_dll keeps the replaced module as .swv3-fex-original-NAME (a hard link made before the
+    swap) or, for a module that was not there, a .swv3-fex-added-NAME marker. The original always
+    goes back. A target that is not the candidate is set aside under a new name rather than lost."""
+    original = target.with_name(f".swv3-fex-original-{target.name}")
+    added = target.with_name(f".swv3-fex-added-{target.name}")
+    for stage in target.parent.glob(".swv3-stage-*"):
+        if stage.is_file() and not stage.is_symlink():
+            stage.unlink()  # a (part of a) candidate copy that was never swapped in; the swap moves it away
+    notes = []
+    if original.is_symlink() or (original.exists() and not original.is_file()) or (added.exists() and original.exists()):
+        raise RuntimeError(f"Interrupted module substitution with unexpected files: restore {target.name} by hand")
+    if original.is_file():
+        if target.is_file() and not target.is_symlink() and os.path.samefile(original, target):
+            original.unlink()  # killed between the link and the swap: the target is still the original
+        else:
+            if target.is_symlink() or target.exists():
+                if not target.is_file() or target.is_symlink() or digest(target) != digest(source):
+                    notes.append(f"kept {set_aside(target).name}")
+            original.replace(target)
+        notes.insert(0, f"restored the original {target.name}")
+    elif added.exists():
+        if target.is_file() and not target.is_symlink():
+            if digest(target) == digest(source):
+                target.unlink()
+            else:
+                notes.append(f"kept {set_aside(target).name}")
+        added.unlink()
+        notes.insert(0, f"removed the added {target.name}")
+    if notes:
+        print(f"Recovered an interrupted module substitution ({'; '.join(notes)})", flush=True)
+    return notes
+
+
 @contextmanager
 def staged_dll(source, target, original_known=None):
     if target.resolve() != target or not source.is_file() or source.resolve() != source:
         raise RuntimeError(f"Invalid candidate or target for {target.name}")
+    recover_staged_dll(source, target)
     original = target.with_name(f".swv3-fex-original-{target.name}")
+    added = target.with_name(f".swv3-fex-added-{target.name}")
     if original.exists() or original.is_symlink() or target.with_name(f".memory-p0-original-{target.name}").exists():
         raise RuntimeError("Interrupted module substitution: restore the original first")
     existed = target.is_file()
@@ -111,6 +168,8 @@ def staged_dll(source, target, original_known=None):
         shutil.copyfile(source, temp)
         if existed:
             original.hardlink_to(target)
+        else:
+            added.touch()  # so a crash before the clean exit can still remove the module
         temp.replace(target)
         try:
             yield
@@ -119,8 +178,118 @@ def staged_dll(source, target, original_known=None):
                 original.replace(target)
             else:
                 target.unlink()
+                added.unlink(missing_ok=True)
     finally:
         temp.unlink(missing_ok=True)
+
+
+PROFILE_JOURNAL = "transaction.json"
+CURRENT_HEADER = "[" + CURRENT.replace("HKCU", "HKEY_CURRENT_USER", 1) + "]"
+
+
+def write_profile_journal(txn, **state):
+    """The phase of a graphics-profile transaction, written atomically so a crash leaves the old or the new one."""
+    temp = txn / (PROFILE_JOURNAL + ".tmp")
+    temp.write_text(json.dumps(state, sort_keys=True))
+    os.replace(temp, txn / PROFILE_JOURNAL)
+
+
+def read_profile_journal(txn):
+    try:
+        state = json.loads((txn / PROFILE_JOURNAL).read_text())
+    except FileNotFoundError:
+        return None  # a transaction of an older launcher
+    except (OSError, ValueError) as error:
+        raise RuntimeError(f"Unreadable graphics-profile journal, backup retained: {txn}") from error
+    if not isinstance(state, dict) or state.get("phase") not in ("started", "exported"):
+        raise RuntimeError(f"Unknown graphics-profile journal, backup retained: {txn}")
+    return state
+
+
+def registry_export_text(path):
+    data = path.read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    return data.decode("utf-8-sig")
+
+
+def complete_current_backup(path):
+    """True for a whole reg export of the Current key; a kill during `reg export` can leave a part of one."""
+    try:
+        if not (0 < path.stat().st_size < 100_000):
+            return False
+        lines = registry_export_text(path).replace("\r\n", "\n").split("\n")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return (lines[0] in ("Windows Registry Editor Version 5.00", "REGEDIT4")
+            and any(line.strip().lower() == CURRENT_HEADER.lower() for line in lines)
+            and lines[-1] == "")
+
+
+PROFILE_FILES = (PROFILE_JOURNAL, PROFILE_JOURNAL + ".tmp", "current.reg", "before-recovery.reg",
+                 "recovery-check.reg")  # the journal goes first: without it a leftover is never undone twice
+
+
+def remove_profile_transaction(txn):
+    for name in PROFILE_FILES:
+        (txn / name).unlink(missing_ok=True)
+    txn.rmdir()  # anything else in it is not ours: stop rather than delete it
+
+
+def recover_interrupted_profile(reg, drive):
+    """Finish the rollback that a killed or crashed session left in SWV3Profile-* folders.
+
+    graphics_profile changes the registry only once current.reg is a whole export and the journal
+    says "exported". A transaction before that point changed nothing and is only removed. After it,
+    the vendor Workarounds value the launcher added is removed and the Current key is restored from
+    current.reg, as a clean exit does; the state the crash left is exported first and kept until the
+    restore is verified. Anything unexpected keeps every file and stops the launch."""
+    recovered = []
+    for txn in sorted(drive.glob("SWV3Profile-*")):
+        if not txn.is_dir():
+            raise RuntimeError(f"Unexpected graphics-profile entry, nothing changed: {txn}")
+        foreign = sorted(entry.name for entry in txn.iterdir() if entry.name not in PROFILE_FILES)
+        if foreign:
+            raise RuntimeError(f"Unexpected files in {txn}, nothing changed: {', '.join(foreign)}")
+        state = read_profile_journal(txn)
+        snapshot = txn / "current.reg"
+        if (state or {}).get("phase") == "started" or (state is None and not complete_current_backup(snapshot)):
+            remove_profile_transaction(txn)  # stopped before any registry change
+            recovered.append(f"{txn.name}: nothing had changed")
+            continue
+        if not complete_current_backup(snapshot):
+            raise RuntimeError("Interrupted graphics-profile transaction with an incomplete backup. "
+                               f"No changes were made; recover by hand: {snapshot}")
+        guest = fr"C:\{txn.name}"
+        notes = []
+        if state is None:
+            notes.append("vendor Workarounds left as found (older launcher kept no journal)")
+        elif state.get("created_value"):
+            # Only the value this launcher wrote; a different value is somebody else's.
+            current = reg.value(VENDOR, "Workarounds", missing=True)
+            if current is not None and int(current, 0) == 0:
+                if state.get("vendor_exists"):
+                    reg.run("delete", VENDOR, "/v", "Workarounds", "/f", missing=True)
+                else:
+                    reg.run("delete", VENDOR, "/f", missing=True)
+        if not (txn / "before-recovery.reg").exists():  # a retry keeps the state the crash left
+            reg.run("export", CURRENT, guest + r"\before-recovery.reg", "/y", missing=True)
+        reg.run("delete", CURRENT, "/f", missing=True)
+        reg.run("import", guest + r"\current.reg")
+        reg.run("export", CURRENT, guest + r"\recovery-check.reg", "/y")
+        check = txn / "recovery-check.reg"
+        if state is not None and "baseline" in state:
+            restored = reg.run("query", CURRENT, "/s") == state["baseline"]
+        else:
+            restored = registry_export_text(check) == registry_export_text(snapshot)
+        if not restored:
+            raise RuntimeError("Could not verify the graphics-profile recovery; backups retained in "
+                               f"{txn} (current.reg is the original, before-recovery.reg the state after the crash)")
+        remove_profile_transaction(txn)
+        recovered.append(f"{txn.name}: restored" + (f", {'; '.join(notes)}" if notes else ""))
+    for line in recovered:
+        print(f"Recovered an interrupted graphics-profile transaction ({line})", flush=True)
+    return recovered
 
 
 def require_no_interrupted_profile(drive):
@@ -194,13 +363,17 @@ def graphics_profile(reg, drive, optional=False):
     if original is not None and int(original, 0) != 0:
         raise RuntimeError("Existing WineMetalGL vendor profile would be overwritten; no profile changed")
     txn = Path(tempfile.mkdtemp(prefix="SWV3Profile-", dir=drive))
+    write_profile_journal(txn, phase="started")
     backup = fr"C:\{txn.name}\current.reg"
     baseline = reg.run("query", CURRENT, "/s")
     reg.run("export", CURRENT, backup, "/y")
     snapshot = txn / "current.reg"
-    if not snapshot.is_file() or not (0 < snapshot.stat().st_size < 100_000):
+    if not snapshot.is_file() or not complete_current_backup(snapshot):
         raise RuntimeError("No valid backup of the application-owned Current key")
     created_value = original is None
+    # From here a crash leaves registry changes; recover_interrupted_profile undoes them at the next start.
+    write_profile_journal(txn, phase="exported", created_value=created_value, vendor_exists=vendor_exists,
+                          baseline=baseline)
     try:
         if created_value:
             reg.run("add", VENDOR, "/v", "Workarounds", "/t", "REG_DWORD", "/d", "0", "/f")
@@ -218,8 +391,7 @@ def graphics_profile(reg, drive, optional=False):
             reg.run("import", backup)
             if reg.run("query", CURRENT, "/s") != baseline:
                 raise RuntimeError("Could not verify registry rollback; current.reg backup retained")
-        snapshot.unlink()
-        txn.rmdir()
+        remove_profile_transaction(txn)
 
 
 def ui_experiment_lock(config_path, prefix, runtime, overlay, hashes, candidate):
@@ -453,6 +625,21 @@ def registry_defaults(path):
     return keys
 
 
+def registry_values(path, key):
+    """{lower-case name: data as the file has it} of one key of a Wine registry file; {} without the file or the key."""
+    head, values, inside = f"[{key}]".replace("\\", "\\\\").lower(), {}, False
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return {}
+    for line in lines:
+        if line.startswith("["):
+            inside = line.lower().startswith(head)
+        elif inside and (match := re.match(r'"([^"]*)"=(.*)', line)):
+            values[match[1].lower()] = match[2]
+    return values
+
+
 # Windows resizes child windows while they are dragged; Wine's prefixes come with that off. SOLIDWORKS's Task Pane
 # then kept its width until the mouse button went up, and the frame drawn meanwhile was under the model view.
 LIVE_RESIZING = [r"[HKEY_CURRENT_USER\Control Panel\Desktop]", '"DragFullWindows"="1"', ""]
@@ -462,6 +649,50 @@ LIVE_RESIZING = [r"[HKEY_CURRENT_USER\Control Panel\Desktop]", '"DragFullWindows
 FONT_REPLACEMENTS = [r"[HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]"] + [
     f'"{name}"="Arial"' for name in ("Segoe UI", "Segoe UI Semibold", "Segoe UI Light", "Tahoma", "Verdana",
                                       "Microsoft Sans Serif", "Calibri")] + [""]
+# Faces, edges and vertices light up under the pointer: Options > Display > "Dynamic highlight from graphics view",
+# on in a fresh SOLIDWORKS. Large Assembly Mode can turn it off, and a prefix in which it stayed off gave no answer to
+# the pointer in any document. "hover_highlight": false in the config leaves the option as SOLIDWORKS has it.
+def highlight_lines(product, cfg):
+    if not cfg.get("hover_highlight", True):
+        return []
+    return [f"[{product.file_key}\\Edges]", '"Dynamic Highlight"=dword:00000001', ""]
+
+
+# Files of the auto-recover (Options > Backup/Recover). SOLIDWORKS 2025 tries to write one at every interval, but refuses
+# without a message while "Backup directory" is empty, though the setting is about backup copies. After four refusals it
+# stops trying: AutoRecover Mode 0, AutoRecoverModeChanged 1. Its options page writes the folder when it is closed with OK;
+# in a prefix where nobody did that the folder stays empty. Here it gets the folder SOLIDWORKS made in its own TEMP: with
+# backups on, SOLIDWORKS removes old documents from it, so it must never be a folder of the user. A folder that is set is
+# left alone, and so is auto-recover that the user switched off (AutoRecoverModeChanged 0).
+# "recovery_folder": false in the config changes nothing.
+def recovery_lines(product, cfg, prefix):
+    if not cfg.get("recovery_folder", True):
+        return []
+    key = product.file_key + r"\General"
+    now = registry_values(prefix / "user.reg", key.removeprefix("HKEY_CURRENT_USER\\"))
+    if now.get("backup directory", '""') != '""':
+        return []
+    made = [made for made in (prefix / "drive_c/users").glob("*/AppData/Local/Temp/SWBackupDirectory/swxauto*")
+            if made.is_dir() and not made.parents[4].is_symlink() and not made.parent.is_symlink()]
+    if not made:
+        return []  # before SOLIDWORKS's first start; the next one finds it
+    folder = max(made, key=lambda made: made.stat().st_mtime).parent
+    guest = "C:\\" + "\\".join(folder.relative_to(prefix / "drive_c").parts)
+    if not guest.isascii():
+        return []  # import_lines writes ASCII
+    lines = [f"[{key}]", '"Backup directory"="' + guest.replace("\\", "\\\\") + '"']
+    if (now.get("autorecover mode"), now.get("autorecovermodechanged")) == ("dword:00000000", "dword:00000001"):
+        lines += ['"AutoRecover Mode"=dword:00000001', '"AutoRecoverModeChanged"=dword:00000000']
+    return lines + [""]
+
+
+# SOLIDWORKS draws the whole model again for each step of that highlight. A model that came out the same twice in a row is
+# kept instead (patches/cadmetalgl-scene-reuse.patch; an older core ignores it). Only for SOLIDWORKS, where it was tried:
+# FLAGS also serve the other programs. "scene_reuse": false in the config or --gl-env WINEMETALGL_SCENE_REUSE=0 turns it off.
+def graphics_flags(cfg):
+    return FLAGS | {"WINEMETALGL_SCENE_REUSE": "1" if cfg.get("scene_reuse", True) else "0"}
+
+
 FORCE_RENDER_SYSTEM = "Force RenderSystem"
 # Graphics presets of the Mac launcher: SOLIDWORKS's own options (Tools > Options > Display),
 # written before the session; the user can still change them in SOLIDWORKS.
@@ -471,9 +702,9 @@ FORCE_RENDER_SYSTEM = "Force RenderSystem"
 #   balanced: GL4 render system, shadows; RealView as each document has it.
 #   compatible: SOLIDWORKS's legacy OpenGL path, options unchanged.
 # Full-scene anti-aliasing (--smooth-view) is a switch of its own: SOLIDWORKS asks for 8 samples, Apple GPUs have 4,
-# which the CADMetalGL bridge gives it instead (patches/cadmetalgl-four-samples.patch). It is what smooths the edges,
-# "anti-aliased edges" alone is GL_LINE_SMOOTH, which CADMetalGL does not draw. On a Retina display a picture of an
-# engine assembly takes 35 ms with it and 20 without.
+# which the CADMetalGL bridge gives it instead (patches/cadmetalgl-four-samples.patch). Of SOLIDWORKS' own options it
+# is what smooths the edges: "anti-aliased edges" alone is GL_LINE_SMOOTH, which CADMetalGL does not draw.
+# On a Retina display a picture of an engine assembly takes 35 ms with it and 20 without.
 GRAPHICS_PRESETS = {
     "maximum": {"General": {"Display Shadows In Shaded Mode": 1, "Display Ambient Occlusion Shadows": 1},
                 "Edges": {"Show Fullscene Anti Alias": 0, "Show Anti Alias Shaded Edges": 1}},
@@ -857,7 +1088,7 @@ def main():
               "glu32.dll": "glu32.dll"}
     env = {k:v for k,v in os.environ.items() if not k.startswith(
            ("WINE", "FEX", "DYLD_", "METALSHARP", "CX_", "COR_", "CORECLR_", "CADMETALGL_", "SWV3_WMGL_", "CADNATIVEUI_"))}
-    env.update(FLAGS)
+    env.update(graphics_flags(cfg))
     if args.gl_stats:
         env.update(WINEMETALGL_STATS="1", WINEMETALGL_LOG="perf:2")
     if args.gl_log:
@@ -897,8 +1128,11 @@ def main():
                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=120).returncode
     with ExitStack() as stack:
         stack.enter_context(lock(lock_path))
-        require_no_interrupted_profile(prefix / "drive_c")
         drain(30)  # services of a program that just ended here leave after a few seconds
+        # A session that was killed or crashed left its registry rollback undone. Under the lock no other
+        # session owns it, so finish it now; anything unexpected still stops the launch, backups kept.
+        recover_interrupted_profile(Registry(wine, env), prefix / "drive_c")
+        require_no_interrupted_profile(prefix / "drive_c")
         for name, target in sidecars:
             stack.enter_context(staged_dll(overlay / "aarch64-windows" / name, target,
                                          cfg.get("original_sidecars", {}).get(name)))
@@ -941,7 +1175,8 @@ def main():
             stack.enter_context(render_system(reg, product))
         preferences = graphics_lines(args.graphics, product, args.smooth_view) if args.graphics else []
         if release:
-            preferences += LIVE_RESIZING + FONT_REPLACEMENTS
+            preferences += LIVE_RESIZING + FONT_REPLACEMENTS + highlight_lines(product, cfg)
+            preferences += recovery_lines(product, cfg, prefix)
         if preferences and not args.check_profile:
             reg.import_lines(preferences, prefix / "drive_c")
         if args.taskpane_candidate or args.taskpane_gecko:
@@ -982,6 +1217,16 @@ def main():
                     # SOLIDWORKS hung opening an assembly. "flush_trylock": false waits as before.
                     if cfg.get("flush_trylock", True):
                         process_env["CADNATIVEUI_FLUSH_TRYLOCK"] = "1"
+                    # CADNATIVEUI_FRAME_EDGES: the main window is resized by a band inside each edge and
+                    # corner (ui-lab/CADNativeUI/win32u-solidworks-frame-edges.patch); before, only by a
+                    # line of one pixel. "frame_edges": false in the config does as before.
+                    if cfg.get("frame_edges", True):
+                        process_env["CADNATIVEUI_FRAME_EDGES"] = "1"
+                    # winemac.so drops a command of the macOS menu bar while a dialog of SOLIDWORKS has
+                    # disabled its window, or when its menu has changed (winemac-native-menu-target.patch).
+                    # "menu_guard": false delivers every command as before.
+                    if not cfg.get("menu_guard", True):
+                        process_env["CADNATIVEUI_MENU_GUARD"] = "0"
                     if com_bridge and cache and design_tables_enabled(cfg):
                         process_env["CADNATIVEUI_DESIGN_TABLES"] = "1"
                     if cfg.get("menu_icons", True) and cache:

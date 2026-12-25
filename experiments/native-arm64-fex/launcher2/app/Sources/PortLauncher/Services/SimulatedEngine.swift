@@ -8,12 +8,14 @@ final class SimulatedEngine: PortEngine, @unchecked Sendable {
     enum Scenario: String, CaseIterable, Sendable { case success, timeout, crash }
 
     let kind = "simulated"
-    var capabilities: EngineCapabilities { EngineCapabilities(launches: true, installs: true, movesFiles: false, repairsFinder: false, prepares: true) }
+    var capabilities: EngineCapabilities { EngineCapabilities(launches: true, installs: true, movesFiles: true, repairsFinder: false, prepares: true) }
 
     private let lock = NSLock()
     private var _scenario: Scenario = .success
     private var cancelled: Set<UUID> = []
     private var wizardContinuation: CheckedContinuation<Void, Never>?
+    private var moving: Task<Void, Never>?
+    private var kept: [KeptFolder] = []
 
     var scenario: Scenario {
         get { lock.withLock { _scenario } }
@@ -67,12 +69,12 @@ final class SimulatedEngine: PortEngine, @unchecked Sendable {
     func prepare(_ program: Program) -> AsyncStream<PrepareEvent> {
         AsyncStream { continuation in
             let task = Task {
-                for stage in ["caches", "fonts", "check"] {
-                    try? await Task.sleep(for: .seconds(1.1))
+                for step in 0...20 {
+                    continuation.yield(.progress(Double(step) / 20))
+                    try? await Task.sleep(for: .seconds(0.15))
                     if Task.isCancelled { return continuation.finish() }
-                    continuation.yield(.progress(stage))
                 }
-                continuation.yield(.finished)
+                continuation.yield(.finished(73))
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -112,6 +114,42 @@ final class SimulatedEngine: PortEngine, @unchecked Sendable {
 
     func cancelInstall() async {
         lock.withLock { wizardContinuation?.resume(); wizardContinuation = nil }
+    }
+
+    /// Shows the steps of a move to another disk; no file is touched.
+    func move(_ items: [MoveItem], to folder: URL) -> AsyncStream<MoveEvent> {
+        AsyncStream { continuation in
+            let task = Task {
+                defer { continuation.finish() }
+                for item in items {
+                    for stage in ["copy", "verify"] {
+                        for step in 1...20 {
+                            try? await Task.sleep(for: .milliseconds(80))
+                            if Task.isCancelled {
+                                continuation.yield(.cancelled)
+                                return
+                            }
+                            continuation.yield(.progress(path: item.path, stage: stage, fraction: Double(step) / 20))
+                        }
+                    }
+                    let target = folder.appendingPathComponent(item.name).path
+                    self.lock.withLock { self.kept.append(KeptFolder(old: item.path, current: target)) }
+                    continuation.yield(.moved(from: item.path, to: target, kept: true))
+                }
+                continuation.yield(.finished)
+            }
+            lock.withLock { moving = task }
+        }
+    }
+
+    func cancelMove() async { lock.withLock { moving?.cancel() } }
+    func keptFolders() async -> [KeptFolder] { lock.withLock { kept } }
+    func restore(_ kept: KeptFolder) async -> String? { forget(kept) }
+    func discard(_ kept: KeptFolder) async -> String? { forget(kept) }
+
+    private func forget(_ folder: KeptFolder) -> String? {
+        lock.withLock { kept.removeAll { $0 == folder } }
+        return nil
     }
 }
 

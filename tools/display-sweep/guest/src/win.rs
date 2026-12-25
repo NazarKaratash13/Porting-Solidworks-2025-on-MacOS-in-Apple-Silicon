@@ -16,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetParent, GetWindowLongW, GetWindowRect,
     GetDlgCtrlID, GetGUIThreadInfo, GetLayeredWindowAttributes, GetMenu, GUITHREADINFO, GetMenuItemCount, GetWindowThreadProcessId, IsWindow, GWL_EXSTYLE, LAYERED_WINDOW_ATTRIBUTES_FLAGS, IsWindowVisible, PostMessageW, SendMessageTimeoutW, CB_GETCOUNT, GA_ROOT,
-    GWL_STYLE, LB_GETCOUNT, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_CANCELMODE, WM_GETFONT, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_CLOSE, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
+    GWL_STYLE, LB_GETCOUNT, SMTO_ABORTIFHUNG, SMTO_BLOCK, WM_CANCELMODE, WM_GETFONT, WM_NULL, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_CLOSE, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE, WM_COMMAND, WM_GETTEXT, WM_KEYDOWN, WM_KEYUP,
 };
 
 const MAX_CONTROLS: usize = 400;
@@ -402,6 +402,13 @@ pub fn page_layout(top: u64, control: u64) -> Vec<(u64, Rect)> {
 
 pub fn select_page(control: u64, item: isize) {
     tree_message(control, 0x110B, 9, item);
+}
+
+/// An empty message into the queue of the window's thread: it wakes a thread that waits.
+pub fn nudge(h: u64) {
+    unsafe {
+        let _ = PostMessageW(Some(hwnd(h)), WM_NULL, WPARAM(0), LPARAM(0));
+    }
 }
 
 /// Turn to a tab the way the keyboard does, so the dialog hears of it (TCM_SETCURFOCUS).

@@ -1,5 +1,6 @@
 //! Shared parts of the display sweep. See ../README_RU.md.
 
+pub mod control;
 pub mod functions;
 #[cfg(feature = "images")]
 pub mod imagecmp;

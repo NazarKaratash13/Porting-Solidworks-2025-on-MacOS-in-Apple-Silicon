@@ -297,9 +297,13 @@ final class Engine: ObservableObject {
 
     /// The running session reads session.json again when it changes.
     private func saveTableSettings() {
-        let value = ["enabled": tablesOn, "update_table": tablesUpdate]
         do {
-            try updateConfig { $0["design_tables"] = value }
+            try updateConfig {
+                var value = $0["design_tables"] as? [String: Any] ?? [:]  // keeps "live", which has no switch
+                value["enabled"] = tablesOn
+                value["update_table"] = tablesUpdate
+                $0["design_tables"] = value
+            }
             if isBusy { try writeSessionConfig() }
         } catch { alert = error.localizedDescription }
     }

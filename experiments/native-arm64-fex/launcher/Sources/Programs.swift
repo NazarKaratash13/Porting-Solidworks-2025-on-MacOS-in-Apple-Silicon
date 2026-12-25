@@ -104,6 +104,7 @@ struct ToolMessage: Decodable {
     var left: String?
     var prefix: String?
     var service_pack: String?
+    var count: Int?
     var programs: [FoundProgram]?
     var new: [FoundProgram]?
     var prefixes: [Scan]?
@@ -129,6 +130,7 @@ final class ProgramManager: ObservableObject {
         case installing(Int, stage: String)
         case moving(String, stage: String, fraction: Double?)
         case toolbox(String, stage: String, fraction: Double?)
+        case preparing(String, fraction: Double?)
     }
 
     @Published private(set) var programs: [InstalledProgram] = []
@@ -326,6 +328,94 @@ final class ProgramManager: ObservableObject {
         refresh(sizes: true)
         engine.refresh()
         if let left = answer?.left { engine.notice = engine.t(.moveLeft) + "\n" + left }
+    }
+
+    /// How a move, a return or a deletion ended.
+    enum MoveEnd: Equatable, Sendable {
+        case done(path: String?, left: String?), cancelled, failed(String)
+    }
+
+    /// A folder a move has left at its old place, and where its copy is (programs.py `move --keep-old`).
+    struct KeptFolder: Equatable, Sendable {
+        let old: String
+        let current: String
+    }
+
+    var keptFolders: [KeptFolder] {
+        (engine.readConfig()["moved"] as? [[String: Any]] ?? []).compactMap { record in
+            guard let old = record["from"] as? String, let current = record["to"] as? String else { return nil }
+            return KeptFolder(old: old, current: current)
+        }
+    }
+
+    /// Moves a folder and leaves the old one when the files went to another disk.
+    func moveKeeping(_ path: String, to folder: URL, name: String,
+                     progress: @escaping (String, Double?) -> Void) async -> MoveEnd {
+        await folderTool(["move", "--config", engine.userConfig.path, "--keep-old", "--name", name, path, folder.path],
+                         path: path, progress: progress)
+    }
+
+    /// Returns to a kept folder; its copy is the one left over then.
+    func restore(_ kept: KeptFolder) async -> MoveEnd {
+        await folderTool(["restore", "--config", engine.userConfig.path, kept.old], path: kept.old) { _, _ in }
+    }
+
+    /// Deletes a kept folder, after the user has confirmed it.
+    func discard(_ kept: KeptFolder) async -> MoveEnd {
+        await folderTool(["discard", "--config", engine.userConfig.path, kept.old], path: kept.old) { _, _ in }
+    }
+
+    private func folderTool(_ arguments: [String], path: String,
+                            progress: @escaping (String, Double?) -> Void) async -> MoveEnd {
+        guard work == nil, !engine.installingUpdate, !engine.ansys.busy, process == nil else {
+            return .failed(engine.t(.problemWorking))
+        }
+        guard engine.readyToManage else { return .failed(engine.t(.problemBusy)) }
+        work = .moving(path, stage: "copy", fraction: nil)
+        // tool() puts the reason into the alert; the new launcher shows it itself.
+        let previous = engine.alert
+        engine.alert = nil
+        let answer = await tool(arguments) { message in
+            guard let stage = message.stage else { return }
+            self.work = .moving(path, stage: stage, fraction: message.fraction)
+            progress(stage, message.fraction)
+        }
+        work = nil
+        let reason = engine.alert
+        engine.alert = previous
+        refresh()
+        engine.refresh()
+        if let answer { return .done(path: answer.path, left: answer.left) }
+        return reason.map { .failed($0) } ?? .cancelled
+    }
+
+    /// How `prepare` ended: how many .NET parts of the program it compiled.
+    enum PrepareEnd: Equatable, Sendable {
+        case done(Int), cancelled, failed(String)
+    }
+
+    /// Compiles the .NET parts of a program ahead of its next starts (programs.py prepare).
+    func prepare(prefix: String, progress: @escaping (Double?) -> Void) async -> PrepareEnd {
+        guard work == nil, !engine.installingUpdate, !engine.ansys.busy, process == nil else {
+            return .failed(engine.t(.problemWorking))
+        }
+        guard engine.readyToManage else { return .failed(engine.t(.problemBusy)) }
+        work = .preparing(prefix, fraction: nil)
+        let previous = engine.alert
+        engine.alert = nil
+        let answer = await tool(["prepare", "--config", engine.userConfig.path,
+                                 "--release", engine.engineDir.appendingPathComponent("cadnativeui").path,
+                                 "--cache", engine.runtimeCache.path, "--prefix", prefix]) { message in
+            guard message.stage != nil else { return }
+            self.work = .preparing(prefix, fraction: message.fraction)
+            progress(message.fraction)
+        }
+        work = nil
+        let reason = engine.alert
+        engine.alert = previous
+        engine.refresh()
+        if let answer { return .done(answer.count ?? 0) }
+        return reason.map { .failed($0) } ?? .cancelled
     }
 
     /// Finishes a move that a power cut or a crash interrupted.

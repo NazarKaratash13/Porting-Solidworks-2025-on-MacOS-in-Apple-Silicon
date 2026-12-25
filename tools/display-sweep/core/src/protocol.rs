@@ -202,6 +202,8 @@ pub struct Progress {
     pub fatal: bool,
     /// Crashes and hangs per context ("none", "part", "sketch").
     pub fatal_by_context: std::collections::BTreeMap<String, u32>,
+    /// The walk was told to stop: its plan is not done, whatever it says at the end.
+    pub stopped: bool,
 }
 
 impl Progress {
@@ -222,6 +224,7 @@ pub fn progress<'a>(events: impl IntoIterator<Item = &'a Event>) -> Progress {
             Event::Hello { .. } => {
                 p.finished = false;
                 p.fatal = false;
+                p.stopped = false;
             }
             Event::Begin { context, name, id } => p.in_flight = Some((context.clone(), name.clone(), *id)),
             Event::Command(c) => {
@@ -246,8 +249,9 @@ pub fn progress<'a>(events: impl IntoIterator<Item = &'a Event>) -> Progress {
                     *p.fatal_by_context.entry(context.to_string()).or_default() += 1;
                 }
             }
+            Event::Problem { kind, .. } if kind == "STOPPED" => p.stopped = true,
             Event::Problem { .. } | Event::Alive { .. } => {}
-            Event::Done { .. } => p.finished = !p.fatal,
+            Event::Done { .. } => p.finished = !p.fatal && !p.stopped,
             Event::Restart { number, .. } => {
                 p.restarts = p.restarts.max(*number);
                 p.finished = false;
