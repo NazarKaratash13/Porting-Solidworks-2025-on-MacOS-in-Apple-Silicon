@@ -409,6 +409,31 @@ class ServiceTests(unittest.TestCase):
         self.reopen(changed)
         self.assertEqual((self.asked(), self.shown()["Small", "Width@Sketch1"]), ([], 14.0))
 
+    def test_what_the_model_wrote_into_the_window_is_not_an_edit_of_the_user(self):
+        self.type(("Small", "Width@Sketch1", 12.5))
+        self.steps()
+        self.part["Large", "Width@Sketch1"] = 21.0
+        self.step()
+        self.assertEqual([change.value for change in FakeExcel.written], [21.0])
+        self.type(("Large", "Width@Sketch1", 21))  # Excel has it now, still unsaved
+        self.part["Large", "Width@Sketch1"] = 22.0  # and the model goes on at once
+        self.steps()
+        self.assertEqual(self.part["Large", "Width@Sketch1"], 22.0)
+        self.step()
+        self.assertEqual([change.value for change in FakeExcel.written], [21.0, 22.0])
+
+    def test_changes_of_the_model_alone_reach_the_file_after_closing_unsaved(self):
+        self.type()
+        self.steps()
+        self.part["Large", "Width@Sketch1"] = 21.0
+        self.step()
+        self.type(("Large", "Width@Sketch1", 21))
+        self.steps()
+        self.step()
+        FakeExcel.open_books, FakeExcel.window = set(), dt.View("saved")
+        self.steps()
+        self.assertEqual((self.shown(), self.asked()), (self.part, []))
+
     def test_undo_in_solidworks_goes_back_into_the_window(self):
         self.type(("Small", "Width@Sketch1", 12.5))
         self.steps()
