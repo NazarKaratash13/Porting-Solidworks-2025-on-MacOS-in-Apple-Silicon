@@ -18,7 +18,7 @@
 
 - `winemac-native-ui`, `winemac-partial-flush`, `winemac-native-menu`, `winemac-documents`: рядом появился код 17.0
   (шлемы VR, планшеты, D3DMetal). `create_io_surface` больше не `static`. Поведение правок то же.
-- `wineserver-window-tree-serial`: другой номер протокола и окружение, поля те же.
+- `wineserver-window-tree-serial`: в `set_parent_window` вокруг правки другой код, поля в общей памяти те же.
 - `win32u-solidworks-frame-edges`: `get_dpi_for_window` возвращает `UINT`, а не дробь. Правка накладывалась, но не собиралась.
 - `ntdll-arm64ec-exec-tracking`: рядом код для CrossArchitecture.
 
