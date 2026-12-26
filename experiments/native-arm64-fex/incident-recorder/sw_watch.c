@@ -374,14 +374,15 @@ static LONG area(const RECT *r)
     return r->right > r->left && r->bottom > r->top ? (r->right - r->left) * (r->bottom - r->top) : 0;
 }
 
-/* The largest unowned window with a title bar: not the splash screen. */
+/* The largest unowned window that can be maximized: not the splash screen. SOLIDWORKS draws its own title bar, so
+ * its window (style 0x150b8000) has no WS_CAPTION. */
 static BOOL CALLBACK find_main_window(HWND window, LPARAM largest)
 {
     RECT rect;
     DWORD pid;
 
     if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) ||
-        (GetWindowLongW(window, GWL_STYLE) & WS_CAPTION) != WS_CAPTION || !GetWindowRect(window, &rect) ||
+        !(GetWindowLongW(window, GWL_STYLE) & WS_MAXIMIZEBOX) || !GetWindowRect(window, &rect) ||
         area(&rect) <= *(LONG *)largest) return TRUE;
     GetWindowThreadProcessId(window, &pid);
     if (pid != watched_pid && !runs_program(pid)) return TRUE;

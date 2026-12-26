@@ -124,6 +124,35 @@ class IncidentTests(unittest.TestCase):
             self.assertEqual(incident["phase"], "running")
         self.assertEqual(incident["fingerprint"], ["display", "covered Task Pane Tabs Wnd"])
 
+    def test_a_thread_that_works_without_an_end_is_a_hang(self):
+        load = incidents.Load()
+        for now in range(0, 400, 2):   # 7 pauses now and then, 8 stops, 9 only starts late
+            load.look({7: "SW Load Model Thread"} if now % 20 else {}, now)
+            load.look({7: "SW Load Model Thread"} | ({8: "a"} if now < 350 else {}) | ({9: "b"} if now > 200 else {}), now + 1)
+        self.assertEqual(load.stuck(), (7, "SW Load Model Thread", 398))
+        load.look(None, 1000)          # the program has gone
+        self.assertEqual(load.stuck()[0], 7)
+        with self.recorder() as recorder:
+            (recorder.guest / "events.jsonl").write_text('{"event":"seen"}\n')
+            recorder.load, recorder.result = load, 1
+        incident, = self.written()
+        self.assertEqual((incident["kind"], incident["busy"]["seconds"]), ("hang", 398))
+        self.assertEqual(incident["title"], "SLDWORKS.exe: worked for 6 min without an end (SW Load Model Thread), running")
+        load.look({}, 1001)            # it ended by itself
+        self.assertIsNone(load.stuck())
+
+    @unittest.skipUnless(sys.platform == "darwin", "reads the threads of macOS")
+    def test_the_busy_thread_of_a_program_is_found(self):
+        for code, busy in (("while True: pass", 1), ("import time; time.sleep(60)", 0)):
+            program = sp.Popen([sys.executable, "-c", code])
+            try:
+                time.sleep(5)
+                self.assertEqual(len(incidents.busy_threads(program.pid)), busy, code)
+            finally:
+                program.kill()
+                program.wait()
+        self.assertIsNone(incidents.busy_threads(program.pid))
+
     def test_the_dump_of_solidworks_itself_is_read(self):
         dump = self.prefix / "drive_c/users/me/AppData/Local/Temp/swdump.dmp"
         dump.parent.mkdir(parents=True)
