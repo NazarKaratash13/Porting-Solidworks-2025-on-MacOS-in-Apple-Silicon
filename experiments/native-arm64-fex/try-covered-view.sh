@@ -2,10 +2,10 @@
 # Try document windows that leave no trail over the 3D view of another one in SOLIDWORKS, without changing the
 # installed app: SOLIDWORKS fills with magenta what other windows hide of a view, and CADMetalGL now keeps the picture
 # that was there, as Windows does. Builds CADMetalGL as released with
-#   ui-lab/patches/cadmetalgl-whole-picture.patch  the core keeps the picture of the hidden parts
-#   ui-lab/patches/cadmetalgl-covered-view.patch   the Wine side says what is hidden, and no longer waits for a frame
+#   patches/cadmetalgl-whole-picture.patch  the core keeps the picture of the hidden parts
+#   patches/cadmetalgl-covered-view.patch   the Wine side says what is hidden, and no longer waits for a frame
 # and, for the memory of large assemblies,
-#   ui-lab/patches/cadmetalgl-last-vertex.patch    the core: no reordered copies of the indices (1.5 GiB for 512 MiB
+#   patches/cadmetalgl-last-vertex.patch    the core: no reordered copies of the indices (1.5 GiB for 512 MiB
 #                                                  of them) where the GPU takes flat colours from the last vertex
 # runs the core's tests and starts SOLIDWORKS once from a copy of the app's overlay. Same options as
 # try-line-stipple.sh, which does the work.

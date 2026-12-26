@@ -128,7 +128,7 @@ jobs:
           test="$FEX/ui-lab/tests/covered-view/run.py"
           if python3 "$test" "$RUNNER_TEMP/fixed"; then exit 1; fi
           cp -r "$RUNNER_TEMP/fixed" "$RUNNER_TEMP/covered"
-          git -C "$RUNNER_TEMP/covered" apply "$GITHUB_WORKSPACE/$FEX/ui-lab/patches/cadmetalgl-covered-view.patch"
+          git -C "$RUNNER_TEMP/covered" apply "$GITHUB_WORKSPACE/$FEX/patches/cadmetalgl-covered-view.patch"
           python3 "$test" "$RUNNER_TEMP/covered"
           python3 "$FEX/ui-lab/tests/moving-view/run.py" "$RUNNER_TEMP/covered"
       - name: The mask is Wine's visible region, and window events keep it so
@@ -159,7 +159,7 @@ jobs:
           for patch in patches/winemetalgl-4.1.0-cadmetalgl patches/cadmetalgl-window-shape-holes \
                        patches/cadmetalgl-swap-copy patches/cadmetalgl-choose-swap-copy \
                        patches/cadmetalgl-moving-holes patches/cadmetalgl-moving-view \
-                       ui-lab/patches/cadmetalgl-covered-view; do
+                       patches/cadmetalgl-covered-view; do
             git apply --whitespace=nowarn --include=src/wine/unix/unix_window.m --include=src/wine/unix/wmgl_window.h \
               "$GITHUB_WORKSPACE/$FEX/$patch.patch"
           done
