@@ -412,7 +412,7 @@ final class ProjectsModel {
                 do {
                     // Made beside its folder first: a failure must not cost the file the user chose to replace.
                     let archive = scratch.appendingPathComponent("version.zip")
-                    _ = try await SystemServices.run("/usr/bin/ditto", ["-c", "-k", "--keepParent", folder.path, archive.path])
+                    _ = try await SystemServices.run("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--keepParent", folder.path, archive.path])
                     if FileManager.default.fileExists(atPath: target.path) {
                         _ = try FileManager.default.replaceItemAt(target, withItemAt: archive)
                     } else {
@@ -561,7 +561,7 @@ final class ProjectsModel {
                 guard let self else { return }
                 let projects = self.list.filter { $0.automatic && $0.available }
                 if projects.isEmpty { continue }
-                let running = (try? await self.core { CoreAPI.solidworksRunning() }) ?? false
+                let running = (try? await self.core { CoreAPI.projectsSolidworksRunning() }) ?? false
                 if (wasRunning && !running) || Date.now.timeIntervalSince(last) > 1800 { due = true }
                 wasRunning = running
                 guard due, self.working == nil else { continue }

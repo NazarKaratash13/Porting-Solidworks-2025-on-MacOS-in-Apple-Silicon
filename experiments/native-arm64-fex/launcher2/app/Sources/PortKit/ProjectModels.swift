@@ -280,5 +280,5 @@ extension CoreAPI {
         try Core.call("projects.free_space", ["project": id])
     }
 
-    public static func solidworksRunning() -> Bool { (try? Core.call("projects.solidworks_running", as: Bool.self)) ?? true }
+    public static func projectsSolidworksRunning() -> Bool { (try? Core.call("projects.solidworks_running", as: Bool.self)) ?? true }
 }
