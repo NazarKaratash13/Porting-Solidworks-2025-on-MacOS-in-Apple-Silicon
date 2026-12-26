@@ -25,6 +25,9 @@ loaders and bundle metadata copied and only win32u.so rebuilt
 - win32u-glyph-matrix-sign.patch always applies: GetGlyphOutline turned a
   negative MAT2 entry into +65535 on 64-bit hosts, so rotated glyphs came back
   65535 times too large (SOLIDWORKS drawing dimension values disappeared).
+- win32u-control-glyphs.patch always applies: tab and line breaks that a font has
+  no glyph for are drawn as a space, not as its "missing character" box (status
+  bar of SOLIDWORKS drawings).
 - win32u-window-tree-cache.patch keeps GetWindow's window tree replies with
   CADNATIVEUI_WINDOW_TREE_CACHE=1 while the window tree count of the rebuilt
   wineserver (build_wineserver.py) stands; with another server it keeps none.
@@ -54,11 +57,11 @@ PATCHES = tuple(Path(__file__).with_name(name) for name in
                 ("win32u-solidworks-compat.patch", "win32u-solidworks-releasedc.patch", "win32u-glyph-matrix-sign.patch",
                  "win32u-window-tree-cache.patch", "win32u-solidworks-nested-menu.patch",
                  "win32u-solidworks-region-redraw.patch", "win32u-solidworks-reorder-event.patch",
-                 "win32u-solidworks-frame-edges.patch"))
+                 "win32u-solidworks-frame-edges.patch", "win32u-control-glyphs.patch"))
 PROTOCOL_PATCH = Path(__file__).with_name("wineserver-window-tree-serial.patch")
 # The signed runtime's deployment target; without it the rebuild would ask for the build Mac's macOS.
 MIN_MACOS = "-mmacosx-version-min=15.0"
-VERSION = "cadnativeui-swcompat-v0.20"
+VERSION = "cadnativeui-swcompat-v0.22"
 
 
 def digest(path):

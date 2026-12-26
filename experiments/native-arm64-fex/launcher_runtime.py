@@ -28,6 +28,41 @@ def write_json(path, value):
             temporary.unlink(missing_ok=True)
 
 
+class LaunchSteps:
+    """The steps of a start as JSON lines, for the Mac launcher (launcher2/core/port-core/src/launchlog.rs).
+
+    Only what has really happened is written. Without a file, or when it cannot be written, nothing is: a
+    start never fails because of it."""
+
+    def __init__(self, path):
+        self.path = Path(path) if path else None
+        self.write("session", "started", mode="w")
+
+    def write(self, step, state, mode="a"):
+        if self.path is None:
+            return
+        try:
+            with self.path.open(mode) as file:
+                file.write(json.dumps({"ts": time.time(), "step": step, "state": state}) + "\n")
+        except OSError as error:
+            print(f"Could not record the steps of the start: {type(error).__name__}", flush=True)
+            self.path = None
+
+    def follow(self, lines):
+        """What the CADNativeUI bridge says of SOLIDWORKS (report() in cadnativeui_bridge.c), until it ends."""
+        ready = False
+        for line in lines:
+            if line.strip() == "attached":
+                self.write("start", "ok")
+                self.write("finish_start", "running")
+            elif line.strip() == "ready" and not ready:
+                ready = True
+                self.write("finish_start", "ok")
+                self.write("ready", "ok")
+        if not ready:
+            self.write("ready", "skipped")  # nobody watches any more: the launcher goes by the window
+
+
 @contextmanager
 def publish_session(prefix, lock_path, cad, bridge_dir):
     path = prefix / SESSION_FILE

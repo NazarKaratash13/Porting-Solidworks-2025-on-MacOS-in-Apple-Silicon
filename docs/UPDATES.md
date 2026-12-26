@@ -69,7 +69,7 @@ python3 $launcher/publish-release.py vX.Y.Z OUT --title "vX.Y.Z: …" --notes do
 python3 $launcher/publish-release.py vX.Y.Z OUT --title "vX.Y.Z: …" --notes docs/RELEASE-vX.Y.Z.md --publish
 ```
 
-`ENGINE` is `Contents/Resources/engine` of the pinned release's app, as in CI. `make-update.py` refuses an app that is not signed with the certificate in `release.json`. `publish-release.py` takes the repository from `git remote get-url origin`, uploads to a draft, and with `--publish` makes it the latest release and reads `releases/latest/download/update.json` back.
+`ENGINE` is `Contents/Resources/engine` of the pinned release's app, as in CI. Before the merge, put the version and the ZIP's SHA-256 into `launcher/engine-inputs.json`: `./build.sh` and CI take the engine modules from there, so publish right after the merge. `make-update.py` refuses an app that is not signed with the certificate in `release.json`. `publish-release.py` takes the repository from `git remote get-url origin`, uploads to a draft, and with `--publish` makes it the latest release and reads `releases/latest/download/update.json` back.
 
 `docs/updates/vX.Y.Z.json` holds short notes by language. English is required; a launcher in another language falls back to it.
 

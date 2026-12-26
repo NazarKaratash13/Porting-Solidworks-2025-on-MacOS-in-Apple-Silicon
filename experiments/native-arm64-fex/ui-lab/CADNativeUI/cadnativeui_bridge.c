@@ -46,6 +46,10 @@
  * - With CADNATIVEUI_NEW_UNITS a new document gets the unit system chosen in the
  *   launcher (FileNewNotify2).
  *
+ * - Two lines on the standard output tell launch.py how far the start has come:
+ *   "attached" once SOLIDWORKS answers and "ready" once it has finished starting
+ *   (StartupProcessCompleted), which the Mac launcher shows.
+ *
  * Built with x86_64-w64-mingw32-gcc -municode (see build_bridge in build.py).
  */
 #define COBJMACROS
@@ -1154,6 +1158,29 @@ static void show_realview(const WCHAR *title)
     IDispatch_Release(doc);
 }
 
+static void report(const char *stage)
+{
+    puts(stage);
+    fflush(stdout);
+}
+
+/* Tell launch.py, once, that SOLIDWORKS has finished starting.  Only called for a visible, enabled frame that
+ * has answered for SETTLE_TICKS.  A SOLIDWORKS without the property counts as started by then; any other error
+ * (it is busy) is asked again at the next tick. */
+static void report_ready(void)
+{
+    static BOOL reported;
+    VARIANT result;
+    HRESULT hr;
+
+    if (reported) return;
+    hr = invoke(app, L"StartupProcessCompleted", DISPATCH_PROPERTYGET | DISPATCH_METHOD, NULL, 0, &result);
+    if (SUCCEEDED(hr)) reported = V_VT(&result) != VT_BOOL || V_BOOL(&result);
+    else reported = hr == DISP_E_UNKNOWNNAME || hr == DISP_E_MEMBERNOTFOUND;
+    VariantClear(&result);
+    if (reported) report("ready");
+}
+
 /* Name the current menu on the frame; FALSE once SOLIDWORKS is gone. */
 static BOOL publish_menu(void)
 {
@@ -1195,6 +1222,7 @@ static BOOL publish_menu(void)
         settled++;
         return TRUE;
     }
+    report_ready();
     if (realview_due)
     {
         realview_due = FALSE;
@@ -1393,6 +1421,7 @@ int wmain(int argc, WCHAR **argv)
         CoUninitialize();
         return 3;
     }
+    report("attached");
     cls.lpfnWndProc = bridge_proc;
     cls.hInstance = GetModuleHandleW(NULL);
     cls.lpszClassName = L"CADNativeUI.Bridge";

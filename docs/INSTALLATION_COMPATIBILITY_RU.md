@@ -48,12 +48,13 @@ SHA-256 `538727d9261745257dd7a973971b2392a831146ca2486a0725c57fcc71ab47d1`.
 Дополнительный воспроизводимый тест `tests.test_installer_runtime` создаёт два
 временных префикса, собственные x86 и x64 EXE, проверяет соседний файл,
 запуск дочернего EXE и раздельное содержимое `C:`. Он запускается только при
-явно заданных `INSTALL_QA_RUNTIME`, `INSTALL_QA_RELEASE`, `INSTALL_QA_CACHE`,
+явно заданных `INSTALL_QA_HELPER` (сборка `sw-setup`), `INSTALL_QA_RUNTIME`, `INSTALL_QA_RELEASE`, `INSTALL_QA_CACHE`,
 `INSTALL_QA_TMPDIR`; каталог кэша должен быть выделен лаборатории, а не
 пользовательской установке. Из каталога `experiments/native-arm64-fex`:
 
 ```sh
-python3 -m unittest tests.test_programs tests.test_installer_runtime
+cargo test --locked --manifest-path sw-setup/Cargo.toml
+python3 -m unittest tests.test_installer_runtime
 ```
 
 Без этих переменных runtime-тест явно помечается как пропущенный. В журналах

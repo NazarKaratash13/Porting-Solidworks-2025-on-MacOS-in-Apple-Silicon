@@ -72,7 +72,6 @@ RESOLVED, SUPPRESSED = 2, 0
 DRIVEN = 1
 WARNING, INFORMATION, QUESTION = 1, 2, 3
 OK, YES_NO, HIT_YES = 2, 5, 6
-SAVE_COMMAND = 2
 USER_PART_NUMBER = 8
 MATERIALS = "SOLIDWORKS Materials"
 PART_NUMBER = {2: "$CONFIGURATION", 1: "$DOCUMENT", 4: "$PARENT"}
@@ -84,6 +83,7 @@ MOST_PARAMETERS, SECONDS_TO_LIST = 3000, 25
 LOOK, LOOK_BLIND, LOOK_AGAIN = 5, 1, 10
 TICK, QUIET = 0.1, 0.12  # how often input is checked while a table is open in Excel, and the pause that ends it
 SLOW, PATIENCE = 5, 3  # a model that takes longer to change waits for this pause in the input
+MOST_TIMEOUTS, AFTER_TIMEOUTS = 2, 60  # answers missed in a row before SOLIDWORKS is let go, and seconds until the next try
 MARGIN, MOST_CELLS = (20, 5), 20000  # rows and columns read beyond the saved table; a larger one waits for a save
 NOT_FEATURES = re.compile(r"Folder$|Light$|Cabinet$|^(OriginProfileFeature|RefPlane|RefAxis|RefPoint|CoordSys|MateGroup|"
                           r"Reference|ReferencePattern|ProfileFeature|3DProfileFeature|Attribute|AnnotationViewFeat|"
@@ -906,6 +906,8 @@ class DesignTables:
         self.session = session
         self.bridge, self.links, self.open_documents = None, {}, None
         self.unsaved, self.messages = None, []
+        self.timeouts, self.away_until = 0, 0
+        self.wanted = session
         self.answered = self.denied = False  # Excel let us read its window; macOS forbids it
         self.input_seen, self.nudged = 0, False  # the last input known; it has ended and Excel was not asked yet
         self.documents_due = time.monotonic() + 20  # SOLIDWORKS is still starting
@@ -925,15 +927,27 @@ class DesignTables:
     def run(self, stopped):
         try:
             # SOLIDWORKS does not exit while a reference to it is held: stop once its window has closed.
+            self.wanted = lambda: not stopped.is_set() and self.session()
             while not self.rest(stopped) and self.session():
                 try:
+                    if time.monotonic() < self.away_until:
+                        continue
                     self.step()
+                    self.timeouts = 0
                 except ComError as error:
                     if error.gone:
+                        self.timeouts = 0
                         self.disconnect()
                         stopped.wait(3)
-                    else:
-                        print(f"Design table: {error}", flush=True)
+                        continue
+                    print(f"{time.strftime('%H:%M:%S')} Design table: {error}", flush=True)
+                    self.timeouts = self.timeouts + 1 if error.code == "timeout" else 0
+                    if self.timeouts >= MOST_TIMEOUTS:
+                        # A call that never comes back keeps the bridge, and its references keep SOLIDWORKS open.
+                        self.timeouts, self.away_until = 0, time.monotonic() + AFTER_TIMEOUTS
+                        self.unsaved = None
+                        self.disconnect()
+                        print("Design table: SOLIDWORKS was let go", flush=True)
                 except (OSError, ValueError, KeyError, TypeError, AttributeError, ExpatError, zipfile.BadZipFile) as error:
                     print(f"Design table: {type(error).__name__}: {error}", flush=True)
         finally:
@@ -978,6 +992,7 @@ class DesignTables:
             return
         if self.bridge is None:
             self.bridge = self.start_bridge()
+            self.bridge.wanted = self.wanted
         if not self.bridge.ready():
             return
         wanted = self.take_requests()
@@ -1003,8 +1018,14 @@ class DesignTables:
                         if link.active:
                             self.follow(link)
                 self.nudged = False
-        finally:
+        except ComError as error:
+            if error.code != "timeout":  # otherwise the bridge is still in that call and cannot answer
+                self.bridge.release()
+            raise
+        except BaseException:
             self.bridge.release()
+            raise
+        self.bridge.release()
 
     def requested(self):
         return [path for folder in self.requests if folder.is_dir() for path in sorted(folder.glob("*.request"))]
@@ -1049,9 +1070,10 @@ class DesignTables:
             return
         path = document.call("GetPathName")
         if not path:
+            # The user saves; the table opens by itself then. Running the Save command from here kept
+            # SOLIDWORKS inside that call when the command did not end, and it could not be closed any more.
+            self.unsaved = (document.call("GetTitle"), time.monotonic() + 600)
             self.ask(self.words.texts["save_first"], INFORMATION)
-            self.unsaved = (document.call("GetTitle"), time.monotonic() + 180)
-            self.application.call("RunCommand", SAVE_COMMAND, "")
             return
         self.open_table(document, path)
 

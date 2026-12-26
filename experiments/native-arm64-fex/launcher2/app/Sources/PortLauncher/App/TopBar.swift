@@ -122,6 +122,8 @@ struct LaunchSplitButton: View {
     @Environment(AppModel.self) private var model
     @Environment(Localizer.self) private var t
 
+    private var loading: Bool { model.launches.isLoading }
+
     private var target: Program? {
         model.focusProduct.flatMap { model.defaultProgram(of: $0.id) } ?? model.programList.programs.first
     }
@@ -131,7 +133,7 @@ struct LaunchSplitButton: View {
             Button {
                 if let target { model.launchWithoutFile(target) } else { model.modal = .launchWithoutFile }
             } label: {
-                IconLabel(title: t("action.launch_without_file"), systemImage: "play.fill")
+                IconLabel(title: t(loading ? "launch.busy" : "action.launch_without_file"), systemImage: "play.fill")
                     .font(.system(size: 13.5, weight: .semibold))
                     .padding(.leading, Space.m + 2)
                     .padding(.trailing, Space.m)
@@ -165,7 +167,8 @@ struct LaunchSplitButton: View {
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
             .help(t("launch.split_help"))
         }
-        .foregroundStyle(.white)
-        .background(Palette.accent, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
+        .foregroundStyle(loading ? Palette.sub : .white)
+        .background(loading ? Palette.field : Palette.accent, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
+        .disabled(loading)
     }
 }

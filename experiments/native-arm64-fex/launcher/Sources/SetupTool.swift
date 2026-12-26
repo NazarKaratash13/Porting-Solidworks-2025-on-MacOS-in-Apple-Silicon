@@ -35,7 +35,7 @@ struct SetupMessage: Decodable, Equatable {
     }
 }
 
-/// Runs sw-setup one command at a time; cancel() stops the running one, as the launcher stops programs.py.
+/// Runs sw-setup one command at a time; cancel() stops the running one, as ProgramManager stops its own.
 @MainActor
 final class SetupTool {
     /// SOLIDWORKS_SW_SETUP points the launcher's tests at a cargo build.

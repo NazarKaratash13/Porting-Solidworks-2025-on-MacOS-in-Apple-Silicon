@@ -21,7 +21,11 @@ let package = Package(
         .target(
             name: "PortKit",
             dependencies: ["CPortCore"],
-            linkerSettings: [.unsafeFlags(["-L", rustLibrary])]
+            linkerSettings: [
+                .unsafeFlags(["-L", rustLibrary]),
+                // What libgit2 inside the core takes from the system.
+                .linkedLibrary("iconv"), .linkedLibrary("z"), .linkedFramework("Security"), .linkedFramework("CoreFoundation"),
+            ]
         ),
         // The SwiftUI app.
         .executableTarget(

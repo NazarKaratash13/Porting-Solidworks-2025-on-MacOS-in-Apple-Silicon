@@ -13,7 +13,7 @@ from unittest.mock import Mock, call, patch
 
 from launch import (FONT_REPLACEMENTS, NEW_UNITS, mapped_drive, RELEASE_MODULES, SESSION_OVER, VENDOR, WINE_MODULES, WINE_SERVER, Registry, digest, lock, module_path,
                     realview_profile, release_tree, select_language, wait_for_exit)
-from launcher_runtime import (SESSION_FILE, daily_usage, publish_session, save_usage,
+from launcher_runtime import (SESSION_FILE, LaunchSteps, daily_usage, publish_session, save_usage,
                               session_bridge, temporary_registry_value)
 
 
@@ -150,9 +150,9 @@ class LauncherRuntimeTests(unittest.TestCase):
                         self.assertEqual(session_bridge(prefix, lock, "bridge.exe", r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe"), expected)
             self.assertFalse((prefix / SESSION_FILE).exists())
 
-    def exit_of(self, program, bridge_code):
+    def exit_of(self, program, bridge_code, patience=1):
         run = lambda code: subprocess.Popen([sys.executable, "-c", code])
-        return wait_for_exit(run(program), run(f"raise SystemExit({bridge_code})"), patience=1, pause=0.2)
+        return wait_for_exit(run(program), run(f"raise SystemExit({bridge_code})"), patience=patience, pause=0.2)
 
     def test_a_session_waits_for_the_one_before_it(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -170,9 +170,42 @@ class LauncherRuntimeTests(unittest.TestCase):
         self.assertEqual(self.exit_of("import time; time.sleep(60)", SESSION_OVER), 0)
 
     def test_a_program_that_still_works_or_has_lost_only_its_bridge_is_left_alone(self):
-        busy = "import time\nend = time.time() + 4\nwhile time.time() < end: pass\nraise SystemExit(7)"
-        self.assertEqual(self.exit_of(busy, SESSION_OVER), 7)
+        busy = "import time\nend = time.time() + 8\nwhile time.time() < end: pass\nraise SystemExit(7)"
+        # Three seconds: a Mac with other work gives the program less than a core.
+        self.assertEqual(self.exit_of(busy, SESSION_OVER, patience=3), 7)
         self.assertEqual(self.exit_of("import time; time.sleep(3); raise SystemExit(7)", 1), 7)
+
+    def steps_of(self, *lines):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "steps.jsonl"
+            path.write_text('{"ts": 1, "step": "ready", "state": "ok"}\n')  # of the session before
+            steps = LaunchSteps(path)
+            steps.write("start", "running")
+            steps.follow(lines)
+            return [(item["step"], item["state"]) for item in map(json.loads, path.read_text().splitlines())]
+
+    def test_the_steps_of_a_start_follow_the_bridge(self):
+        begin = [("session", "started"), ("start", "running")]
+        attached = [("start", "ok"), ("finish_start", "running")]
+        self.assertEqual(self.steps_of("attached\n", "ready\r\n", "ready\n"),
+                         begin + attached + [("finish_start", "ok"), ("ready", "ok")])
+        # A bridge that ends early never makes the start look finished.
+        self.assertEqual(self.steps_of("attached\n"), begin + attached + [("ready", "skipped")])
+        self.assertEqual(self.steps_of(), begin + [("ready", "skipped")])
+
+    def test_steps_that_cannot_be_written_do_not_stop_the_start(self):
+        LaunchSteps(None).follow(["attached", "ready"])
+        with patch("builtins.print") as told:
+            LaunchSteps("/nonexistent/steps.jsonl").follow(["attached", "ready"])
+        told.assert_called_once()
+
+    def test_the_bridge_and_the_launcher_know_the_same_steps(self):
+        root = Path(__file__).parents[1]
+        bridge = (root / "ui-lab/CADNativeUI/cadnativeui_bridge.c").read_text()
+        self.assertEqual(re.findall(r'report\("(\w+)"\)', bridge), ["ready", "attached"])
+        shown = json.loads((root / "launcher2/locales/en.json").read_text())
+        for step in ("environment", "start", "finish_start", "ready"):
+            self.assertIn(f"log.step.{step}", shown)
 
     def test_usage_crosses_midnight_and_accumulates(self):
         end = datetime(2026, 12, 11, 0, 0, 20).timestamp()
@@ -256,6 +289,26 @@ class LauncherRuntimeTests(unittest.TestCase):
             manifest["ntdll_pe_sha256"] = "0" * 64
             with self.assertRaisesRegex(RuntimeError, "ntdll.dll differs from the release checksum"):
                 release_tree(package, manifest, stock, root / "cache")
+
+    def test_release_tree_takes_the_faster_opening_modules_when_listed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stock, package, manifest = self.make_release(root)
+            for key in ("windowscodecs", "kernelbase"):
+                path = module_path(f"aarch64-windows/{key}.dll")
+                (stock / path).write_text(f"stock {key}")
+                (package / f"{key}.dll").write_text(f"rebuilt {key}")
+            before = release_tree(package, manifest, stock, root / "cache") / "Contents"
+            for key in ("windowscodecs", "kernelbase"):
+                path = module_path(f"aarch64-windows/{key}.dll")
+                self.assertTrue((before / path).is_symlink())
+                manifest.update({f"stock_{key}_sha256": digest(stock / path),
+                                 f"{key}_sha256": digest(package / f"{key}.dll")})
+            tree = release_tree(package, manifest, stock, root / "cache") / "Contents"
+            for key in ("windowscodecs", "kernelbase"):
+                path = module_path(f"aarch64-windows/{key}.dll")
+                self.assertFalse((tree / path).is_symlink())
+                self.assertEqual((tree / path).read_text(), f"rebuilt {key}")
 
     def test_release_tree_refuses_a_package_without_ntdll_or_another_runtime(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -22,8 +22,11 @@ final class AppModel {
     let files: FilesModel
     let launches: LaunchController
     let updates: UpdateController
+    let recovery = RecoveryController()
+    let incidents = IncidentController()
     let installer = InstallerModel()
     let mover = MoveController()
+    let projects = ProjectsModel()
 
     var products: [Product] = []
     var settings: PortSettings
@@ -78,13 +81,16 @@ final class AppModel {
         files.restore(view: settings.launcher.fileView, sort: settings.launcher.fileSort)
         launches.model = self
         updates.model = self
+        incidents.model = self
         installer.model = self
+        recovery.model = self
         mover.model = self
+        projects.model = self
     }
 
     static var emptySettings: PortSettings {
         // The core gives defaults even without a file; this is only for a core that failed to start.
-        try! JSONDecoder().decode(PortSettings.self, from: Data(#"{"launcher":{"language":"auto","appearance":"auto","check_updates":true,"channel":"stable","finder_integration":true,"feeds":[],"page":"files","focus_product":"solidworks","file_view":"list","file_sort":"modified"},"programs":{},"default_programs":{},"integrations":{}}"#.utf8))
+        try! JSONDecoder().decode(PortSettings.self, from: Data(#"{"launcher":{"language":"auto","appearance":"auto","check_updates":true,"channel":"stable","finder_integration":true,"reports":"ask","feeds":[],"page":"files","focus_product":"solidworks","file_view":"list","file_sort":"modified"},"programs":{},"default_programs":{},"integrations":{}}"#.utf8))
     }
 
     // MARK: Start
@@ -106,6 +112,8 @@ final class AppModel {
             reloadPrograms()  // an interrupted move may have been finished
         }
         #endif
+        // Before a document can start SOLIDWORKS: its start may delete the files a crash left behind.
+        await recovery.start()
         // An Apple event can precede the first SwiftUI task. Do not interpret it before we know
         // the catalog/default program and have restored any live supervisor. The potentially
         // expensive registry/recent-file scan is *not* on the critical path to dispatch.
@@ -114,6 +122,9 @@ final class AppModel {
         await mover.refresh()
         await reloadRecents()
         updates.start()
+        await projects.reload()
+        projects.startAutosaving()
+        incidents.check()
         if env.arguments.contains("--launch"), let program = defaultProgram(of: "solidworks") {
             launchWithoutFile(program)
         }

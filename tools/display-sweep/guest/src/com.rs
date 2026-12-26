@@ -29,6 +29,8 @@ pub enum Arg<'a> {
     S(&'a str),
     /// VBA's Nothing: an empty object argument (a callout, a selection data).
     Nothing,
+    /// An object argument, such as the DocumentSpecification of OpenDoc7.
+    D(&'a IDispatch),
     /// VBA's Empty: a variant argument left unset (the unused arrays of FeatureFillet3).
     Empty,
 }
@@ -58,6 +60,11 @@ fn to_variant(arg: &Arg) -> VARIANT {
             Arg::Nothing => {
                 inner.vt = VT_DISPATCH;
                 inner.Anonymous.pdispVal = ManuallyDrop::new(None);
+            }
+            Arg::D(object) => {
+                // The clone holds its own reference; VariantClear after the call releases it.
+                inner.vt = VT_DISPATCH;
+                inner.Anonymous.pdispVal = ManuallyDrop::new(Some((*object).clone()));
             }
         }
     }

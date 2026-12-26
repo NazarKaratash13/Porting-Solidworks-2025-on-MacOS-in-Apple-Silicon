@@ -1,0 +1,12 @@
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -3741,6 +3741,9 @@
+     UINT res;
+ 
+     if ((res = get_glyph_index( *font, glyph ))) return res;
++    /* Tab and line breaks print nothing on Windows. A font without them drew its "missing
++     * character" box, two in a row in the status bar of SOLIDWORKS drawings. */
++    if (glyph == '\t' || glyph == '\n' || glyph == '\r') return get_glyph_index( *font, ' ' );
+     if (glyph < 32) return 0;  /* don't check linked fonts for control characters */
+ 
+     LIST_FOR_EACH_ENTRY( child, &(*font)->child_fonts, struct gdi_font, entry )

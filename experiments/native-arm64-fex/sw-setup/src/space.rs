@@ -1,5 +1,5 @@
 //! Whether the chosen folder's volume has room for a new installation.
-//! The figures are the ones programs.py and SetupRuntime.swift already enforce, so the wizard warns
+//! The figures are the ones `programs install` (install.rs) and SetupRuntime.swift enforce, so the wizard warns
 //! before the step that would refuse: INSTALL_SPACE for the installer's files and the installation,
 //! and room to download and unpack MetalSharp Wine when it is not there yet.
 use crate::out::{Outcome, Problem};

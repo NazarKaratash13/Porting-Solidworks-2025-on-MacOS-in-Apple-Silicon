@@ -127,6 +127,8 @@ public struct LauncherSettings: Codable, Sendable, Equatable {
     public var checkUpdates: Bool
     public var channel: String
     public var finderIntegration: Bool
+    /// Reports about crashes: "ask", "always", "never".
+    public var reports: String?
     public var skippedVersion: String?
     public var feeds: [String]
     public var page: String
@@ -136,7 +138,7 @@ public struct LauncherSettings: Codable, Sendable, Equatable {
     public var migratedFrom: String?
 
     enum CodingKeys: String, CodingKey {
-        case language, appearance, channel, feeds, page
+        case language, appearance, channel, feeds, page, reports
         case checkUpdates = "check_updates", finderIntegration = "finder_integration"
         case skippedVersion = "skipped_version", focusProduct = "focus_product"
         case fileView = "file_view", fileSort = "file_sort", migratedFrom = "migrated_from"
@@ -157,6 +159,27 @@ public struct PortSettings: Codable, Sendable, Equatable {
     public func integration(_ id: String, _ option: String, default value: Bool) -> Bool {
         integrations[id]?[option]?.bool ?? value
     }
+}
+
+// MARK: Incidents (incidents.rs)
+
+public struct Incident: Codable, Sendable, Identifiable, Hashable {
+    public let id: String
+    /// "crash", "hang", "exit", "display", "helper-crash".
+    public let kind: String
+    public let time: String
+    public let title: String
+    /// "new", "sent", "dismissed".
+    public let state: String
+    /// The same defect was already reported from this version.
+    public let known: Bool
+}
+
+/// A report ready to send: the file `body` goes to `url` with `auth` as X-Sentry-Auth.
+public struct ReportEnvelope: Codable, Sendable {
+    public let url: String
+    public let auth: String
+    public let body: String
 }
 
 // MARK: Recent documents (recents.rs)
@@ -185,6 +208,68 @@ public struct RecentEntry: Codable, Sendable, Identifiable, Hashable {
         self.path = path; self.name = name; self.ext = ext; self.product = product; self.kind = kind; self.parent = parent
         self.opened = opened; self.exists = exists; self.size = size; self.modified = modified; self.revision = revision
     }
+}
+
+// MARK: Recovery after a crash (autorecover.rs)
+
+/// A copy of a document: an auto-recover or backup file of SOLIDWORKS, or the launcher's copy of one.
+public struct RecoveryCopy: Codable, Sendable, Identifiable, Hashable {
+    public let id: String
+    public let path: String
+    /// "autorecover", "backup", "vault" (the launcher's).
+    public let source: String
+    public let size: UInt64
+    public let modified: Double
+    public let newerThanOriginal: Bool
+
+    public var date: Date { Date(timeIntervalSince1970: modified) }
+
+    enum CodingKeys: String, CodingKey {
+        case id, path, source, size, modified
+        case newerThanOriginal = "newer_than_original"
+    }
+
+    public init(id: String, path: String, source: String, size: UInt64, modified: Double, newerThanOriginal: Bool) {
+        self.id = id; self.path = path; self.source = source; self.size = size; self.modified = modified
+        self.newerThanOriginal = newerThanOriginal
+    }
+}
+
+public struct RecoveryDocument: Codable, Sendable, Identifiable, Hashable {
+    /// "Propeller.SLDPRT"; empty when no file name says which document it is.
+    public let document: String
+    public let kind: String?
+    public let program: String
+    public let original: String?
+    /// SOLIDWORKS left it unsaved and the user has not answered yet.
+    public let leftOpen: Bool
+    /// For `CoreAPI.dismissRecovery`.
+    public let offerIDs: [String]
+    /// Newest first.
+    public let copies: [RecoveryCopy]
+
+    public var id: String { isNamed ? "\(program)/\(document)" : (copies.first?.path ?? program) }
+    public var isNamed: Bool { !document.isEmpty }
+
+    enum CodingKeys: String, CodingKey {
+        case document, kind, program, original, copies
+        case leftOpen = "left_open", offerIDs = "offer_ids"
+    }
+
+    public init(document: String, kind: String?, program: String, original: String?, leftOpen: Bool, offerIDs: [String],
+                copies: [RecoveryCopy]) {
+        self.document = document; self.kind = kind; self.program = program; self.original = original
+        self.leftOpen = leftOpen; self.offerIDs = offerIDs; self.copies = copies
+    }
+}
+
+public struct AutorecoverSnapshot: Codable, Sendable {
+    /// Copies added this time.
+    public let saved: [String]
+    /// Files still being written; the next round takes them.
+    public let busy: Int
+    /// Files that could not be copied, with the reason.
+    public let failed: [String]
 }
 
 // MARK: Activity (activity.rs)

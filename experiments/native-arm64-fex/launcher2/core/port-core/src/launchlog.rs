@@ -28,7 +28,7 @@ pub struct Summary {
 }
 
 /// Steps known to the app, in their usual order. Unknown steps are shown as they come.
-pub const STEPS: [&str; 6] = ["file_check", "environment", "start", "wait_window", "open_document", "ready"];
+pub const STEPS: [&str; 5] = ["environment", "start", "finish_start", "document_sent", "ready"];
 
 pub fn summarize(lines: &str) -> Summary {
     let mut steps: Vec<Event> = Vec::new();

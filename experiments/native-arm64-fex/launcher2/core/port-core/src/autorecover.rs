@@ -27,8 +27,13 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
 
-/// The prefix SOLIDWORKS gives auto-recover files (it may change the case).
-const AUTORECOVER_PREFIXES: [&str; 2] = ["autorecover of ", "autorecover_of_"];
+/// The prefixes SOLIDWORKS gives auto-recover files, in lower case (it may change the case). They are translated:
+/// the third is what Russian SOLIDWORKS 2025 SP5 was seen to write. See [`document_of`] for other languages.
+const AUTORECOVER_PREFIXES: [&str; 3] = [
+    "autorecover of ",
+    "autorecover_of_",
+    "авто-восстановление выкл ",
+];
 /// A file that changed less than this many seconds ago may still be written; the vault takes it next time.
 const SETTLE_SECONDS: f64 = 5.0;
 const MAX_DEPTH: usize = 4;
@@ -63,6 +68,30 @@ pub struct Candidate {
     pub original_modified: Option<f64>,
     /// True when this copy is newer than the original on disk (or the original is gone): worth offering.
     pub newer_than_original: bool,
+    /// The user has said not to offer this file again; [`documents`] still lists it.
+    pub dismissed: bool,
+}
+
+/// The document of an auto-recover file, better than [`classify`] does it: behind a prefix in a language we do not
+/// know, the name of a recent document tells where the document's own name begins (the longest one that fits).
+/// `recent` is asked only then: listing the recent documents looks at every one of them.
+fn document_of(file_name: &str, classified: String, recent: impl FnOnce() -> Vec<String>) -> String {
+    // classify() returns the whole stem when it knew no prefix.
+    if classified.is_empty() || file_name.len() != classified.len() + ".swar".len() {
+        return classified;
+    }
+    let names: Vec<String> = recent()
+        .iter()
+        .filter_map(|r| Path::new(r).file_name().map(|n| n.to_string_lossy().to_string()))
+        .collect();
+    let starts = std::iter::once(0).chain(classified.match_indices(' ').map(|(i, _)| i + 1));
+    for start in starts {
+        let tail = &classified[start..];
+        if names.iter().any(|n| same_name(n, tail)) {
+            return tail.to_string();
+        }
+    }
+    classified
 }
 
 /// `(source, document)` for a file name in a SOLIDWORKS backup folder, None for unrelated files.
@@ -108,6 +137,8 @@ fn doc_kind(name: &str) -> Option<String> {
 }
 
 /// Folders where SOLIDWORKS keeps auto-recover and backup files by default, for every user of the prefix.
+/// "TempSWBackupDirectory" is not a typo: in the port SOLIDWORKS was seen to record
+/// `C:\users\<user>\AppData\TempSWBackupDirectory`, the temporary folder joined without a separator.
 pub fn default_folders(prefix: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(users) = std::fs::read_dir(prefix.join("drive_c/users")) else {
@@ -116,8 +147,14 @@ pub fn default_folders(prefix: &Path) -> Vec<PathBuf> {
     let mut users: Vec<PathBuf> = users.flatten().map(|e| e.path()).collect();
     users.sort();
     for user in users {
-        for temp in ["AppData/Local/Temp", "Local Settings/Temp", "Temp"] {
-            let dir = user.join(temp).join("SWBackupDirectory");
+        for folder in [
+            "AppData/Local/Temp/SWBackupDirectory",
+            "AppData/Local/TempSWBackupDirectory",
+            "AppData/TempSWBackupDirectory",
+            "Local Settings/Temp/SWBackupDirectory",
+            "Temp/SWBackupDirectory",
+        ] {
+            let dir = user.join(folder);
             if dir.is_dir() && !dir.is_symlink() {
                 out.push(dir);
             }
@@ -126,7 +163,7 @@ pub fn default_folders(prefix: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// A value under `Software\SolidWorks\SOLIDWORKS <year>\…` that is about auto-recover, auto-save or backups.
+/// A value under `Software\SolidWorks\SOLIDWORKS <year>\…` or a `SolidWorks Rx` key that is about auto-recover, auto-save or backups.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct RegistryValue {
     pub key: String,
@@ -153,7 +190,9 @@ pub fn registry_settings(data: &[u8], year: u32) -> Vec<RegistryValue> {
     let mut key: Option<String> = None;
     for line in text.lines() {
         if line.starts_with('[') {
-            key = line.starts_with(&head).then(|| {
+            let ours = line.starts_with(&head)
+                || (line.starts_with("[Software\\\\SolidWorks") && line.contains("SolidWorks Rx"));
+            key = ours.then(|| {
                 let end = line.find(']').unwrap_or(line.len());
                 recents::unescape(&line[1..end])
             });
@@ -286,9 +325,21 @@ pub fn program_folders(program: &Program, drives: &BTreeMap<String, PathBuf>) ->
     folders
 }
 
-/// What can be recovered, newest first. `recent` is the recent-documents list (paths), newest first: it gives
-/// each copy its original. Dismissed files are left out; so are backups that are not newer than their original.
+/// [`all_copies`] without the dismissed files.
 pub fn scan(
+    roots: &Roots,
+    programs: &[Program],
+    drives: &BTreeMap<String, PathBuf>,
+    recent: &[String],
+) -> Vec<Candidate> {
+    let mut found = all_copies(roots, programs, drives, recent);
+    found.retain(|c| !c.dismissed);
+    found
+}
+
+/// Every copy of a document, newest first. `recent` is the recent-documents list (paths), newest first: it gives
+/// each copy its original. Backups that are not newer than their original are left out.
+fn all_copies(
     roots: &Roots,
     programs: &[Program],
     drives: &BTreeMap<String, PathBuf>,
@@ -299,9 +350,7 @@ pub fn scan(
     let mut add =
         |path: PathBuf, meta: &std::fs::Metadata, source: &str, document: String, program: &str| {
             let id = id_of(&path, meta);
-            if skip.contains_key(&id) {
-                return;
-            }
+            let dismissed = skip.contains_key(&id);
             let original = (!document.is_empty())
                 .then(|| {
                     recent.iter().find(|r| {
@@ -336,6 +385,7 @@ pub fn scan(
                 original,
                 original_modified,
                 newer_than_original: newer,
+                dismissed,
             });
         };
     for program in programs.iter().filter(|p| p.product == "solidworks") {
@@ -344,7 +394,14 @@ pub fn scan(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            if let Some((source, document)) = classify(&name) {
+            if let Some((source, mut document)) = classify(&name) {
+                if source == "autorecover" {
+                    // SOLIDWORKS creates the file empty and fills it a moment later.
+                    if meta.len() == 0 {
+                        continue;
+                    }
+                    document = document_of(&name, document, || recent.to_vec());
+                }
                 add(path, &meta, source, document, &program.id);
             }
         }
@@ -380,6 +437,127 @@ pub fn scan(
             .then(a.path.cmp(&b.path))
     });
     out
+}
+
+/// One document with its copies: a row of the launcher's recovery dialog.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Document {
+    /// "Propeller.SLDPRT"; empty when no file name says which document it is (then `restore` needs a name).
+    pub document: String,
+    pub kind: Option<String>,
+    pub program: String,
+    pub original: Option<String>,
+    /// SOLIDWORKS left an auto-recover file newer than the original and the user has not answered yet. A normal
+    /// close deletes that file, so while SOLIDWORKS is not running this means the document was not closed.
+    pub left_open: bool,
+    /// Its program runs now (any SOLIDWORKS, not only the selected one): its documents may be open, so
+    /// nothing is offered for it (`left_open` is false) until it has gone.
+    pub running: bool,
+    /// What `autorecover.dismiss` takes to stop offering the document. Its copies stay in the list.
+    pub offer_ids: Vec<String>,
+    /// Newest first. A file SOLIDWORKS left and the launcher's copy of it are one entry, the launcher's:
+    /// SOLIDWORKS may delete its own at the next start.
+    pub copies: Vec<Candidate>,
+}
+
+/// The copies by document, the document with the newest copy first.
+pub fn documents(
+    roots: &Roots,
+    programs: &[Program],
+    drives: &BTreeMap<String, PathBuf>,
+    recent: &[String],
+) -> Vec<Document> {
+    let running: BTreeSet<String> = programs
+        .iter()
+        .filter(|p| p.product == "solidworks" && p.prefix.as_deref().is_some_and(|d| is_running(Path::new(d))))
+        .map(|p| p.id.clone())
+        .collect();
+    let mut out: Vec<Document> = Vec::new();
+    for c in all_copies(roots, programs, drives, recent) {
+        let found = out.iter().position(|d| {
+            !c.document.is_empty() && d.program == c.program && same_name(&d.document, &c.document)
+        });
+        let i = found.unwrap_or_else(|| {
+            out.push(Document {
+                document: c.document.clone(),
+                kind: c.kind.clone(),
+                program: c.program.clone(),
+                original: c.original.clone(),
+                left_open: false,
+                running: running.contains(&c.program),
+                offer_ids: Vec::new(),
+                copies: Vec::new(),
+            });
+            out.len() - 1
+        });
+        let doc = &mut out[i];
+        if c.source == "autorecover" && c.newer_than_original && !c.dismissed && !doc.running {
+            doc.left_open = true;
+            doc.offer_ids.push(c.id.clone());
+        }
+        let twin = doc
+            .copies
+            .iter_mut()
+            .find(|o| o.size == c.size && (o.modified - c.modified).abs() < 0.001);
+        match twin {
+            Some(t) if c.source == "vault" => *t = c,
+            Some(_) => {}
+            None => doc.copies.push(c),
+        }
+    }
+    out
+}
+
+/// The marker the port's supervisor (launch.py) writes into a prefix while SOLIDWORKS of that prefix runs.
+pub const SESSION_MARKER: &str = ".swv3-fex-session.json";
+
+#[derive(Deserialize)]
+struct SessionMarker {
+    owner: i32,
+    pid: i32,
+    #[allow(dead_code)]
+    started: f64,
+}
+
+/// Whether SOLIDWORKS of this prefix runs now: the supervisor's marker names a live process whose parent is
+/// the supervisor (the same test as the launcher's `CADSession.isLive`, so a stale marker or a reused process
+/// id does not count).
+pub fn is_running(prefix: &Path) -> bool {
+    let Ok(data) = std::fs::read(prefix.join(SESSION_MARKER)) else { return false };
+    let Ok(m) = serde_json::from_slice::<SessionMarker>(&data) else { return false };
+    m.owner > 1 && m.pid > 1 && process_is(m.pid, m.owner, m.started)
+}
+
+/// Any SOLIDWORKS program runs.
+pub fn any_running(programs: &[Program]) -> bool {
+    programs
+        .iter()
+        .filter(|p| p.product == "solidworks")
+        .any(|p| p.prefix.as_deref().is_some_and(|d| is_running(Path::new(d))))
+}
+
+#[cfg(target_os = "macos")]
+fn process_is(pid: i32, parent: i32, started: f64) -> bool {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: proc_pidinfo writes at most `size` bytes into `info`.
+    let got = unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size)
+    };
+    if got != size || info.pbi_ppid != parent as u32 || info.pbi_uid != unsafe { libc::getuid() } {
+        return false;
+    }
+    let birth = info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1e6;
+    (started - birth).abs() < 10.0
+}
+
+/// Elsewhere (Linux CI): the process exists and its parent is the supervisor; no birth time check.
+#[cfg(not(target_os = "macos"))]
+fn process_is(pid: i32, parent: i32, _started: f64) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    // "pid (name) state ppid …": the name may hold spaces and parentheses, so read after the last ')'.
+    let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r) else { return false };
+    rest.split_whitespace().nth(1).and_then(|p| p.parse::<i32>().ok()) == Some(parent)
 }
 
 /// Stops offering these files (until they change). Never touches the files themselves.
@@ -646,13 +824,16 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
 }
 
 /// Copies every new auto-recover file of the programs into the vault, then applies the retention policy.
-/// The launcher calls it every minute while SOLIDWORKS runs and once after it exits.
+/// The launcher calls it every minute while SOLIDWORKS runs and once after it exits. `recent` lists the recent
+/// documents; it is called at most once, and only for a file name with an unknown prefix.
 pub fn snapshot(
     roots: &Roots,
     programs: &[Program],
     drives: &BTreeMap<String, PathBuf>,
     policy: &VaultPolicy,
+    recent: impl Fn() -> Vec<String>,
 ) -> CoreResult<SnapshotResult> {
+    let known_recent = std::cell::OnceCell::new();
     let vault = vault_dir(roots);
     let mut result = SnapshotResult::default();
     let at = now();
@@ -670,6 +851,11 @@ pub fn snapshot(
                 result.busy += 1;
                 continue;
             }
+            // Left empty: SOLIDWORKS died before it wrote anything.
+            if meta.len() == 0 {
+                continue;
+            }
+            let document = document_of(&name, document, || known_recent.get_or_init(&recent).clone());
             let doc_folder = if document.is_empty() {
                 name.trim_end_matches(".swar").to_string()
             } else {
@@ -678,6 +864,19 @@ pub fn snapshot(
             let dir = vault
                 .join(safe_component(&program.id))
                 .join(safe_component(&doc_folder));
+            // Called every minute: do not read a large file again only to find out that it is the same.
+            let taken = stamp(mtime(&meta));
+            let unchanged = std::fs::read_dir(&dir).is_ok_and(|l| {
+                l.flatten().any(|e| {
+                    e.file_name().to_string_lossy().starts_with(&taken)
+                        && e.metadata().is_ok_and(|m| {
+                            m.len() == meta.len() && (mtime(&m) - mtime(&meta)).abs() < 0.001
+                        })
+                })
+            });
+            if unchanged {
+                continue;
+            }
             let hash = match hash_file(&path) {
                 Ok(h) => h,
                 Err(e) => {
@@ -697,7 +896,7 @@ pub fn snapshot(
             if known {
                 continue;
             }
-            let target = dir.join(format!("{}-{hash}.swar", stamp(mtime(&meta))));
+            let target = dir.join(format!("{taken}-{hash}.swar"));
             let copied = std::fs::create_dir_all(&dir)
                 .map_err(|e| CoreError::io("vault", e))
                 .and_then(|_| copy_atomic(&path, &target));
@@ -874,6 +1073,11 @@ mod tests {
             Some(("autorecover", "вал.sldasm".into()))
         );
         assert_eq!(
+            classify("Авто-восстановление Выкл Большой вал.SLDPRT.swar"),
+            Some(("autorecover", "Большой вал.SLDPRT".into()))
+        );
+        // A prefix we do not know stays until the recent documents tell the name.
+        assert_eq!(
             classify("Автовосстановление Деталь1.SLDPRT.swar"),
             Some(("autorecover", "Автовосстановление Деталь1.SLDPRT".into()))
         );
@@ -891,6 +1095,79 @@ mod tests {
         );
         assert_eq!(classify("notes.txt"), None);
         assert_eq!(classify("model.step"), None);
+    }
+
+    #[test]
+    fn a_recent_document_tells_the_name_behind_an_unknown_prefix() {
+        let recent = || {
+            ["/a/вал.SLDPRT", "/a/Большой Вал.sldprt", "/b/Shaft.SLDPRT"]
+                .map(String::from)
+                .to_vec()
+        };
+        let doc = |file: &str| document_of(file, classify(file).unwrap().1, recent);
+        // The longest name that fits, in the spelling of the file.
+        assert_eq!(doc("Préfixe de большой вал.SLDPRT.swar"), "большой вал.SLDPRT");
+        // Only at a space, and only the same kind of document.
+        assert_eq!(doc("Préfixe Подвал.SLDPRT.swar"), "Préfixe Подвал.SLDPRT");
+        assert_eq!(doc("Préfixe вал.SLDASM.swar"), "Préfixe вал.SLDASM");
+        // A known prefix is enough: another document's name must not shorten this one.
+        assert_eq!(doc("AutoRecover of Big Shaft.SLDPRT.swar"), "Big Shaft.SLDPRT");
+        assert_eq!(doc("~tmp123.swar"), "");
+    }
+
+    #[test]
+    fn translated_and_empty_files() {
+        let dir = temp("translated");
+        let base = now() as i64 - 7_200;
+        let prefix = dir.join("prefix");
+        let auto = prefix.join("drive_c/users/me/AppData/Local/Temp/SWBackupDirectory/swxauto2025");
+        std::fs::create_dir_all(&auto).unwrap();
+        let mut recent = Vec::new();
+        for (name, file) in [
+            ("Вал.SLDPRT", "Авто-восстановление Выкл Вал.SLDPRT.swar"),
+            ("Рама.SLDASM", "Préfixe inconnu Рама.SLDASM.swar"),
+            ("Пусто.SLDPRT", "Авто-восстановление Выкл Пусто.SLDPRT.swar"),
+        ] {
+            let original = dir.join(name);
+            std::fs::write(&original, b"old").unwrap();
+            set_mtime(&original, base);
+            recent.push(original.to_string_lossy().to_string());
+            let content = if name.starts_with("Пусто") { "" } else { file };
+            std::fs::write(auto.join(file), content).unwrap();
+            set_mtime(&auto.join(file), base + 600);
+        }
+        let roots = Roots {
+            data: dir.join("data"),
+            legacy: None,
+            logs: dir.join("logs"),
+            preview: false,
+            home: None,
+        };
+        let programs = vec![program(&prefix)];
+        let policy = VaultPolicy::default();
+        let s = snapshot(&roots, &programs, &BTreeMap::new(), &policy, || recent.clone()).unwrap();
+        assert_eq!((s.saved.len(), s.busy, s.failed.len()), (2, 0, 0), "{s:?}");
+        let mut found = documents(&roots, &programs, &BTreeMap::new(), &recent);
+        found.sort_by(|a, b| a.document.cmp(&b.document));
+        assert_eq!(found.len(), 2, "{found:?}");
+        for (d, original) in found.iter().zip(&recent) {
+            assert_eq!(d.original.as_ref(), Some(original));
+            // SOLIDWORKS's file and the vault's copy are one entry.
+            assert!(d.left_open && d.copies.len() == 1 && d.copies[0].source == "vault");
+        }
+        let restored = restore(
+            &RestoreRequest {
+                path: found[0].copies[0].path.clone(),
+                folder: None,
+                name: None,
+                document: None,
+                original: found[0].original.clone(),
+            },
+            &[],
+        )
+        .unwrap();
+        assert!(restored.contains("/Вал (recovered "), "{restored}");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -1058,7 +1335,7 @@ mod tests {
 
         // The vault keeps one copy per content, and survives SOLIDWORKS deleting its file.
         let policy = VaultPolicy::default();
-        let s = snapshot(&roots, &programs, &drives, &policy).unwrap();
+        let s = snapshot(&roots, &programs, &drives, &policy, Vec::new).unwrap();
         assert_eq!((s.found, s.saved.len(), s.busy), (1, 1, 0));
         assert!(
             s.saved[0].contains(&format!(
@@ -1068,7 +1345,7 @@ mod tests {
             "{s:?}"
         );
         assert_eq!(
-            snapshot(&roots, &programs, &drives, &policy)
+            snapshot(&roots, &programs, &drives, &policy, Vec::new)
                 .unwrap()
                 .saved
                 .len(),
@@ -1077,7 +1354,7 @@ mod tests {
         std::fs::write(&swar, b"recovered geometry, later").unwrap();
         set_mtime(&swar, base + 1_200);
         assert_eq!(
-            snapshot(&roots, &programs, &drives, &policy)
+            snapshot(&roots, &programs, &drives, &policy, Vec::new)
                 .unwrap()
                 .saved
                 .len(),
@@ -1085,7 +1362,7 @@ mod tests {
         );
         // A file being written right now waits for the next round.
         std::fs::write(auto.join("AutoRecover of Shaft.SLDPRT.swar"), b"half").unwrap();
-        let s = snapshot(&roots, &programs, &drives, &policy).unwrap();
+        let s = snapshot(&roots, &programs, &drives, &policy, Vec::new).unwrap();
         assert_eq!((s.saved.len(), s.busy), (0, 1));
         std::fs::remove_file(auto.join("AutoRecover of Shaft.SLDPRT.swar")).unwrap();
 
@@ -1138,13 +1415,140 @@ mod tests {
             b"in the way",
         )
         .unwrap();
-        let s = snapshot(&roots, &programs, &drives, &policy).unwrap();
+        let s = snapshot(&roots, &programs, &drives, &policy, Vec::new).unwrap();
         assert_eq!(s.failed.len(), 1, "{s:?}");
         assert!(s.failed[0].contains("Bad.SLDPRT"));
         assert!(
             s.saved.iter().any(|p| p.contains("/Fresh.SLDPRT/")),
             "{s:?}"
         );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn documents_group_copies_and_stay_after_an_answer() {
+        let dir = temp("documents");
+        let base = now() as i64 - 7_200;
+        let prefix = dir.join("prefix");
+        // The folder as the port's SOLIDWORKS records it, without a separator after "Temp".
+        let auto = prefix.join("drive_c/users/me/AppData/TempSWBackupDirectory/swxauto");
+        std::fs::create_dir_all(&auto).unwrap();
+        let original = dir.join("Propeller.SLDPRT");
+        std::fs::write(&original, b"old").unwrap();
+        set_mtime(&original, base);
+        let swar = auto.join("AutoRecover of Propeller.SLDPRT.swar");
+        let roots = Roots {
+            data: dir.join("data"),
+            legacy: None,
+            logs: dir.join("logs"),
+            preview: false,
+            home: None,
+        };
+        let programs = vec![program(&prefix)];
+        let drives = BTreeMap::new();
+        let recent = vec![original.to_string_lossy().to_string()];
+        let list = || documents(&roots, &programs, &drives, &recent);
+        let policy = VaultPolicy::default();
+        for (content, at) in [(&b"first"[..], base + 600), (b"second", base + 1_200)] {
+            std::fs::write(&swar, content).unwrap();
+            set_mtime(&swar, at);
+            let s = snapshot(&roots, &programs, &drives, &policy, Vec::new).unwrap();
+            assert_eq!(s.saved.len(), 1, "{s:?}");
+        }
+        let s = snapshot(&roots, &programs, &drives, &policy, Vec::new).unwrap();
+        assert_eq!((s.found, s.saved.len()), (1, 0));
+
+        // SOLIDWORKS's file and the launcher's copy of it are one entry, and the launcher's path is given.
+        let found = list();
+        assert_eq!(found.len(), 1, "{found:?}");
+        let d = &found[0];
+        assert!(d.left_open);
+        assert_eq!(d.offer_ids.len(), 1);
+        assert_eq!(d.original.as_deref(), original.to_str());
+        assert_eq!(d.copies.len(), 2);
+        assert!(d.copies.iter().all(|c| c.source == "vault"));
+        assert!(d.copies[0].modified > d.copies[1].modified);
+
+        // Answered: not offered again, both copies still listed. A later auto-recover file is offered.
+        dismiss(&roots, &d.offer_ids).unwrap();
+        let d = list().remove(0);
+        assert!(!d.left_open && d.offer_ids.is_empty());
+        assert_eq!(d.copies.len(), 2);
+        std::fs::write(&swar, b"third").unwrap();
+        set_mtime(&swar, base + 1_800);
+        assert!(list()[0].left_open);
+
+        // Saved after the auto-recover file: nothing to offer.
+        set_mtime(&original, base + 2_400);
+        assert!(!list()[0].left_open);
+        set_mtime(&original, base);
+
+        // A normal close deletes the file: the launcher's copies alone are not offered.
+        std::fs::remove_file(&swar).unwrap();
+        let d = list().remove(0);
+        assert!(!d.left_open);
+        assert_eq!(d.copies.len(), 2);
+
+        // Files that do not say which document they are stay apart.
+        for n in ["~a.swar", "~b.swar"] {
+            std::fs::write(auto.join(n), n).unwrap();
+            set_mtime(&auto.join(n), base);
+        }
+        let unnamed = list().into_iter().filter(|d| d.document.is_empty()).count();
+        assert_eq!(unnamed, 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn registry_names_the_folder_of_rx() {
+        let reg = b"[Software\\\\SolidWorks\\\\SolidWorks Rx\\\\sm] 1\n\"SWX Backup Folder\"=\"C:\\\\Backups\"\n[Software\\\\Other\\\\SolidWorks Rx] 1\n\"Backup\"=\"C:\\\\x\"\n";
+        let v = registry_settings(reg, 2025);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].value, "C:\\Backups");
+    }
+
+    #[test]
+    fn running_programs_are_not_offered() {
+        let dir = temp("running");
+        let base = now() as i64 - 7_200;
+        let prefix = dir.join("prefix");
+        let auto = prefix.join("drive_c/users/me/AppData/Local/Temp/SWBackupDirectory/swxauto");
+        std::fs::create_dir_all(&auto).unwrap();
+        let original = dir.join("Shaft.SLDPRT");
+        std::fs::write(&original, b"old").unwrap();
+        set_mtime(&original, base);
+        let swar = auto.join("AutoRecover of Shaft.SLDPRT.swar");
+        std::fs::write(&swar, b"newer").unwrap();
+        set_mtime(&swar, base + 600);
+        let roots = Roots { data: dir.join("data"), legacy: None, logs: dir.join("logs"), preview: false, home: None };
+        let programs = vec![program(&prefix)];
+        let recent = vec![original.to_string_lossy().to_string()];
+        let docs = || documents(&roots, &programs, &BTreeMap::new(), &recent).remove(0);
+        assert!(!is_running(&prefix) && !any_running(&programs));
+        assert!(docs().left_open && !docs().running);
+
+        // A live process whose parent is the named supervisor: this test process and its parent.
+        let me = std::process::id() as i32;
+        let parent = std::os::unix::process::parent_id() as i32;
+        let marker = |owner: i32, pid: i32| {
+            std::fs::write(prefix.join(SESSION_MARKER), format!("{{\"owner\":{owner},\"pid\":{pid},\"started\":{}}}", now()))
+                .unwrap()
+        };
+        marker(parent, me);
+        if cfg!(not(target_os = "macos")) {
+            assert!(is_running(&prefix) && any_running(&programs));
+            let d = docs();
+            assert!(d.running && !d.left_open && d.offer_ids.is_empty());
+            assert_eq!(d.copies.len(), 1);
+        }
+        // Stale markers: another parent, a process that does not exist, a damaged file.
+        marker(parent + 1, me);
+        assert!(!is_running(&prefix));
+        marker(parent, i32::MAX - 1);
+        assert!(!is_running(&prefix));
+        std::fs::write(prefix.join(SESSION_MARKER), b"{").unwrap();
+        assert!(!is_running(&prefix));
+        assert!(docs().left_open);
         std::fs::remove_dir_all(dir).ok();
     }
 

@@ -8,7 +8,9 @@ struct FilesPage: View {
 
     var body: some View {
         Group {
-            if model.demoFirstRun || (model.files.loaded && model.files.entries.isEmpty) {
+            if model.projects.section == .projects && !model.demoFirstRun {
+                ProjectsPage()
+            } else if model.demoFirstRun || (model.files.loaded && model.files.entries.isEmpty) {
                 FirstRunState()
             } else {
                 HStack(spacing: 0) {
@@ -30,7 +32,7 @@ struct FilesPage: View {
             }
         }
         .onKeyPress(.space) {
-            guard model.files.selection?.exists == true, model.modal == nil else { return .ignored }
+            guard model.projects.section == .recent, model.files.selection?.exists == true, model.modal == nil else { return .ignored }
             model.largePreview.toggle()
             return .handled
         }
@@ -51,6 +53,7 @@ struct FirstRunState: View {
         }, title: t("files.first.title"), message: t("files.first.message")) {
             Button { model.chooseFile() } label: { IconLabel(title: t("files.choose"), systemImage: "folder") }
                 .buttonStyle(.primary)
+            Button(t("projects.title")) { model.projects.section = .projects }.buttonStyle(.secondary)
             if model.programList.programs.isEmpty || model.demoFirstRun {
                 Button(t("files.first.install", ["product": model.focusProduct?.name ?? "SOLIDWORKS"])) { model.openInstaller() }
                     .buttonStyle(.secondary)

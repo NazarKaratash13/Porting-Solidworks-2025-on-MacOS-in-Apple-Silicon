@@ -24,8 +24,7 @@ struct FileBrowser: View {
     private func header(files: FilesModel) -> some View {
         @Bindable var files = files
         return HStack(spacing: Space.m) {
-            Text(files.query.isEmpty ? t("files.recent") : t("files.search_title"))
-                .font(Typography.columnTitle).foregroundStyle(Palette.ink)
+            FilesSectionTitle()
             Spacer(minLength: Space.s)
             HStack(spacing: Space.s) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Palette.sub).font(.system(size: 13))
@@ -43,7 +42,8 @@ struct FileBrowser: View {
                 }
             }
             .padding(.horizontal, Space.m - 2)
-            .frame(width: 210, height: 34)
+            .frame(minWidth: 60, idealWidth: 210, maxWidth: 210)
+            .frame(height: 34)
             .background(Palette.field, in: RoundedRectangle(cornerRadius: Radius.m, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Radius.m).strokeBorder(searchFocused ? Palette.active : .clear, lineWidth: 2))
             .help(t("files.find") + " · ⌘F")
@@ -79,7 +79,7 @@ struct FileBrowser: View {
 
     private func filterBar(files: FilesModel) -> some View {
         HStack(spacing: Space.l + 2) {
-            filterTab(nil, t("filter.all"))
+            filterTab(nil, t("filter.all")).help(t("files.count", ["count": files.entries.count]))
             ForEach(files.kinds(products: model.products), id: \.self) { kind in
                 filterTab(kind, t("filter.\(kind)"))
             }
@@ -184,8 +184,7 @@ struct FileBrowser: View {
                 .buttonStyle(.port(.secondary, .small))
             KeyCaps(keys: Shortcut.chooseFile.display)
             Spacer()
-            Text(t("files.count", ["count": model.files.visible.count]))
-                .font(.system(size: 13)).foregroundStyle(Palette.sub)
+            ActivityButton()
         }
         .padding(.horizontal, Space.xl)
         .frame(height: 56)

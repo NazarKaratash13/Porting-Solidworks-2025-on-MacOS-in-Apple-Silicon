@@ -7,7 +7,7 @@
 
 Run the Windows edition of SOLIDWORKS 2025 on a Mac with Apple Silicon, without a Windows virtual machine. RealView and Simulation work, and SOLIDWORKS files open, preview and turn in 3D in Finder.
 
-**[Download for Mac](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg)** · [All releases](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases) · [What's new in v0.10.1](docs/RELEASE-v0.10.1.md) · [Русская версия](README.ru.md)
+**[Download for Mac](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases/latest/download/SOLIDWORKS-2025-AppleSilicon.dmg)** · [All releases](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/releases) · [What's new in v0.11.0](docs/RELEASE-v0.11.0.md) · [Русская версия](README.ru.md)
 
 ![An assembly of 733 components with RealView, shadows and ambient occlusion on an Apple M4](docs/assets/v060-mycnc-realview.jpg)
 
@@ -32,6 +32,20 @@ If you already have a compatible Wine prefix with SOLIDWORKS, choose **Use an ex
 > [!IMPORTANT]
 > A complete installation from the kit has not been confirmed on a clean Mac yet. Installation Manager opens and loads, but one user's attempt to install the MSI directly failed while registering Document Manager. Follow or add to [issue #5](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/issues/5).
 
+## Build it yourself
+
+One command in Terminal gets the source, checks your Mac, runs the tests, and builds and verifies the app:
+
+```sh
+git clone --depth 1 https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon.git solidworks-mac && ./solidworks-mac/build.sh
+```
+
+It needs a Mac with Apple Silicon, macOS 14 or later, Apple's Command Line Tools with Swift 6 and 5 GB of free space. If Python, Rust or MinGW is missing, it offers to install them with [Homebrew](https://brew.sh). Add `--install` to put the finished app into Applications; `--help` lists the other options.
+
+The launcher, its helpers and the Finder extensions are compiled on your Mac. The graphics driver and the rebuilt Wine modules are taken from the published release and checked by SHA-256; [their sources and how to build them](experiments/native-arm64-fex/launcher/README.md#build) are here too.
+
+If the build fails, the script shows the error and offers to send its log to the author, with names, addresses and serial numbers removed. Nothing is sent unless you agree.
+
 ## What works
 
 ### SOLIDWORKS
@@ -52,11 +66,14 @@ If you already have a compatible Wine prefix with SOLIDWORKS, choose **Use an ex
 <img src="docs/assets/v090-launcher-en.png" alt="The launcher with an assembly in 3D" width="860">
 
 - **Files.** Recent documents with search and filters. Turn parts and assemblies in 3D and page through all sheets of a drawing without starting SOLIDWORKS.
+- **Projects.** Keep versions of a folder of models with comments, go back to any of them, or save one as ZIP. The history is a git repository on your Mac; nothing is uploaded and git doesn't have to be installed.
+- **Loading.** See how far SOLIDWORKS has got after you press the launch button.
+- **Recovery.** After a crash the launcher offers the documents SOLIDWORKS had saved by itself. A restored document is always a new file beside the original.
 - **Drawings to PDF.** **Save as PDF…** writes every sheet as vector graphics, also without SOLIDWORKS.
 - **Programs.** Several SOLIDWORKS versions side by side, a five-step installer with a trial mode, and other Windows programs through **Other Program…**.
 - **Settings.** Graphics preset, edge smoothing, units of new documents, and the language of SOLIDWORKS. The port's files can move to another folder or disk: the copy is compared with the original, and the old folder stays until you delete it.
 - **Updates.** Signed updates that keep your settings and can be undone ([how they work](docs/UPDATES.md)).
-- **Problem reports** with names, paths and serial numbers removed. You review them and send them yourself.
+- **Problem reports.** Crashes and hangs of SOLIDWORKS are recorded, with names, paths and serial numbers removed. The launcher asks before it sends a report to the author; in Settings you can choose always or never.
 - 14 languages, light and dark.
 
 <img src="docs/assets/v090-drawing-en.png" alt="A drawing sheet in the large preview" width="860">
@@ -79,13 +96,14 @@ The previews use the display data SOLIDWORKS saves in the file. A file without t
 - ***Smooth edges* in Settings** adds 4× anti-aliasing while the model moves and slows large assemblies down. The view has smooth edges without it.
 - **Windows Excel automation isn't available**, so Excel-based BOMs don't work, and *Save as Excel* for a BOM reports success but writes nothing. Export the BOM to CSV instead.
 - **Centerlines** in drawing views can be drawn solid.
+- **An assembly last saved in an older SOLIDWORKS** can freeze the window for minutes while it opens. Save the top assembly once in SOLIDWORKS 2025: in our test of 2,010 components that removed a freeze of about 100 seconds. A file saved in 2025 no longer opens in older versions, so keep a copy.
 - **SOLIDWORKS can still crash or hang.** An automated run through the commands found rare cases that are being investigated. Save often, and keep copies of important files.
 - **Experimental:** SOLIDWORKS versions other than 2025, ANSYS (Workbench opens, but no project has been run) and other Windows programs.
 
 ## If something goes wrong
 
 - Open **Log** in the launcher: it lists the steps of the last start.
-- Choose **Report a problem** in the launcher, check the ZIP file it makes, and attach it to a [new issue](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/issues). Issues are public, so leave out license details and private models.
+- Choose **Report a problem** in the launcher. You can send it to the author directly, or attach the ZIP file it makes to a [new issue](https://github.com/NazarKaratash13/Porting-Solidworks-on-MacOS-in-Apple-Silicon/issues). Issues are public, so leave out license details and private models.
 - To return to the version before an update, use **Settings › Updates**.
 
 ## How it works
@@ -113,7 +131,7 @@ The app uses [MetalSharp Wine](https://github.com/MetalSharp/MetalSharp-Wine) v1
 
 ## Development
 
-- [Build the app](experiments/native-arm64-fex/launcher/README.md#build)
+- [Build the app](#build-it-yourself) with `./build.sh`; [its parts in detail](experiments/native-arm64-fex/launcher/README.md#build)
 - [Development and architecture](docs/DEVELOPMENT.md), [contributing](CONTRIBUTING.md)
 - [Benchmarks](docs/BENCHMARKS.md)
 - [Publish a release](docs/UPDATES.md#publishing-a-release)

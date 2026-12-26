@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 
+import incidents
 from launcher_runtime import temporary_registry_value
 from product import Product
 
@@ -491,7 +492,11 @@ RELEASE_MODULES = {"winemac.so": "winemac", "win32u.so": "win32u", "ntdll.so": "
                    "aarch64-windows/user32.dll": "user32"}
 # Rebuilt only by newer releases; a package whose manifest lacks the module keeps the signed one.
 # ntdll.dll (ui-lab/CADNativeUI/build_pe.py ntdll) keeps FEX's list of executable memory with Wine's.
-OPTIONAL_RELEASE_MODULES = {"aarch64-windows/ntdll.dll": "ntdll_pe"}
+# windowscodecs.dll and kernelbase.dll make opening documents faster (windowscodecs-component-cache.patch,
+# kernelbase-last-locale.patch).
+OPTIONAL_RELEASE_MODULES = {"aarch64-windows/ntdll.dll": "ntdll_pe",
+                            "aarch64-windows/windowscodecs.dll": "windowscodecs",
+                            "aarch64-windows/kernelbase.dll": "kernelbase"}
 
 
 def release_modules(manifest):
@@ -557,6 +562,17 @@ def release_tree(version, manifest, stock, cache):
         if any(item.is_symlink() and not item.exists() for item in other.iterdir()):
             shutil.rmtree(other.parent.parent, ignore_errors=True)
     return tree
+
+
+def release_watcher(version):
+    """SwWatch.exe of the release (incident-recorder/), None in a release from before 0.9.1."""
+    version = version.resolve(strict=True)
+    expected = json.loads((version / "runtime-manifest.json").read_text()).get("watcher_sha256")
+    if expected is None:
+        return None
+    if digest(version / incidents.WATCHER) != expected:
+        raise RuntimeError(f"{incidents.WATCHER} differs from its release checksum")
+    return version / incidents.WATCHER
 
 
 def release_runtime(version, stock, cache=None):
@@ -944,7 +960,7 @@ def wait_for_exit(program, bridge, patience=LAST_STEPS, pause=2.0):
 
 
 def main():
-    from launcher_runtime import (apply_locale, DESKTOP_KEY, ENGLISH_MENUS, publish_session,
+    from launcher_runtime import (apply_locale, DESKTOP_KEY, ENGLISH_MENUS, LaunchSteps, publish_session,
                                   record_usage, session_bridge, UI_LANGUAGES)
     from menu_icons import menu_icons
     import design_tables
@@ -974,6 +990,9 @@ def main():
                         help="Set SOLIDWORKS's Force RenderSystem option for the session (GL4 engine, RealView)")
     parser.add_argument("--gl-stats", action="store_true",
                         help="Log every presented frame's time to ~/Library/Logs/WineMetalGL (FPS measurement)")
+    parser.add_argument("--jit-names", action="store_true",
+                        help="FEX names its translated code in /tmp/perf-PID.map, so that tools/cadperf can tell "
+                             "which SOLIDWORKS function a sample is in (diagnostics; slower)")
     parser.add_argument("--gl-log", metavar="LEVELS",
                         help="WINEMETALGL_LOG levels for the session, such as wine:3,driver:2 (diagnostics)")
     parser.add_argument("--gl-env", metavar="NAME=VALUE", action="append", default=[],
@@ -1086,6 +1105,8 @@ def main():
         if not sep or not name.startswith(("WINEMETALGL_", "CADMETALGL_")):
             parser.error(f"--gl-env takes WINEMETALGL_NAME=VALUE or CADMETALGL_NAME=VALUE, not {item!r}")
         env[name] = value
+    if args.jit_names:
+        env["FEX_BLOCKJITNAMING"] = "1"
     if ui_experiment or native_ui:
         env["XDG_CACHE_HOME"] = str(lock_path.parent.parent / "cache")
     if args.taskpane_candidate:
@@ -1116,6 +1137,8 @@ def main():
                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=120).returncode
     with ExitStack() as stack:
         stack.enter_context(lock(lock_path))
+        steps = LaunchSteps(None if args.check_profile else cfg.get("steps_file"))
+        steps.write("environment", "running")
         drain(30)  # services of a program that just ended here leave after a few seconds
         # A session that was killed or crashed left its registry rollback undone. Under the lock no other
         # session owns it, so finish it now; anything unexpected still stops the launch, backups kept.
@@ -1239,9 +1262,20 @@ def main():
                     process_env.update(COR_ENABLE_PROFILING="1",
                                        COR_PROFILER="{86A1CA73-3E58-4AB7-B760-E6B0799152C1}",
                                        COR_PROFILER_PATH=guest_profiler, COR_PROFILER_PATH_64=guest_profiler)
+                recorder = watcher = helper = None
+                if release and cfg.get("incidents"):
+                    guest_watcher = release_watcher(Path(release).expanduser())
+                    if guest_watcher:
+                        settings = [f"graphics={args.graphics}", f"smooth_view={args.smooth_view}",
+                                    f"language={args.sw_language}", f"year={product.year}"]
+                        # Left after `drain`, when the recorder of a crash has finished too.
+                        recorder = stack.enter_context(incidents.Recorder(
+                            prefix, guest_watcher, Path(cfg["incidents"]).expanduser(), reg, exe.name, settings,
+                            say=lambda text: print(text, flush=True)))
                 cad = sp.Popen([wine, product.guest, *args.models],
                                env=process_env, cwd=exe.parent)
-                helper = None
+                steps.write("environment", "ok")
+                steps.write("start", "running")
                 with ExitStack() as session:
                     try:
                         if bridge:
@@ -1253,7 +1287,8 @@ def main():
                             bridge_env = {k: v for k, v in process_env.items()
                                           if not k.startswith(("COR_", "CADNATIVEUI_NATIVE_MENU"))}
                             helper = sp.Popen([wine, fr"C:\{bridge_dir.name}\{bridge.name}"], env=bridge_env,
-                                              cwd=prefix / "drive_c", stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+                                              cwd=prefix / "drive_c", stdout=sp.PIPE, stderr=sp.DEVNULL, text=True)
+                            threading.Thread(target=steps.follow, args=(helper.stdout,), daemon=True).start()
                             print_jobs = cfg.get("print_jobs")
                             if com_bridge and cache and (print_jobs or "CADNATIVEUI_DESIGN_TABLES" in process_env):
                                 shutil.copyfile(com_bridge, bridge_dir / com_bridge.name)
@@ -1268,9 +1303,19 @@ def main():
                                     design_tables.Words(exe.parent, args.sw_language), state,
                                     (bridge_dir / "requests", state / "requests"), design_tables.settings(args.config),
                                     lambda: helper.poll() is None, handlers=handlers))
+                        if recorder:
+                            watcher = recorder.watch(wine, process_env, cad.pid)
                         with record_usage(cfg.get("usage_file")):
                             result = wait_for_exit(cad, helper)
+                        if recorder:
+                            recorder.result = result
                     finally:
+                        if watcher:
+                            # It leaves by itself once SOLIDWORKS has gone.
+                            try:
+                                watcher.wait(timeout=5)
+                            except sp.TimeoutExpired:
+                                watcher.terminate()
                         if helper:
                             # The bridge leaves within a poll interval once the frame is gone.
                             try:

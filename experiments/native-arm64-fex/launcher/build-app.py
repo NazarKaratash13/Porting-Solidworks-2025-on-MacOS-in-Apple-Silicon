@@ -15,7 +15,7 @@
 --test-build makes "SOLIDWORKS 2025 Test.app": its own bundle identifier, settings and logs, no update feed and
 no claim on SOLIDWORKS documents in Finder, so it can be tried beside the installed launcher and removed again.
 
-Contents/Helpers/sw-setup is the install wizard's helper (sw-setup/, Rust), built here with cargo.
+Contents/Helpers/sw-setup (sw-setup/, Rust), built here with cargo, installs, finds, moves and runs programs.
 
 Without --identity the app is signed ad hoc (development and CI builds). Releases are signed with the
 self-signed identity of release-keys.sh, so macOS keeps the permissions it gave the app across updates.
@@ -51,11 +51,12 @@ DOCUMENTS = {
 EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com.solidworks.parasolid": ["x_t", "x_b"],
             "public.standard-tesselated-geometry-format": ["stl"], "com.autodesk.dxf": ["dxf"],
             "com.autodesk.dwg": ["dwg"]}
-ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
+# build.sh names an older SDK where the newest one needs the full Xcode.
+SDK = os.environ.get("PORT_SDK", "macosx")
+ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "windows_image.py", "menu_icons.py",
           "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
-          "ansys_student.py", "native_images.py", "setup_media.py", "setup_webview.py", "runtime.lock.json",
-          "drawing_pdf.py", "mac_apps.py", "cad-open.sh", "disk_budget.py", "install_sources.py", "warmup.py",
-          "install_sources.json")
+          "runtime.lock.json", "drawing_pdf.py", "mac_apps.py", "cad-open.sh", "disk_budget.py", "install_sources.py", "warmup.py",
+          "incidents.py", "install_sources.json")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
 RELEASE = json.loads((HERE / "release.json").read_text())
 PROJECT = f"https://github.com/{RELEASE['repository']}"
@@ -145,12 +146,13 @@ def info_plist(version, test=False):
         "SWProjectURL": PROJECT,
         "SWUpdateFeeds": [FEED],
         "SWUpdateKeys": RELEASE["update_keys"],
+        "PortReportDSN": RELEASE["report_dsn"],
     }
     if test:
         # Beside the installed launcher: other name and identifier, no updates, and Finder keeps sending
         # documents to the installed one (Engine.swift reads SWTestBuild for its own folders).
         plist.update({"CFBundleDisplayName": "SOLIDWORKS 2025 Test", "CFBundleName": "SOLIDWORKS 2025 Test",
-                      "CFBundleIdentifier": BUNDLE_ID + TEST_SUFFIX, "SWTestBuild": True, "SWUpdateFeeds": [], "SWUpdateKeys": []})
+                      "CFBundleIdentifier": BUNDLE_ID + TEST_SUFFIX, "SWTestBuild": True, "SWUpdateFeeds": [], "SWUpdateKeys": [], "PortReportDSN": ""})
         for kind in plist["CFBundleDocumentTypes"]:
             kind["LSHandlerRank"] = "None"
     return plist
@@ -161,7 +163,7 @@ def build_launcher(output, staging, quicklook, objects, jobs):
     backend = staging / "backend"
     backend.mkdir()
     sources = sorted(source for source in (HERE / "Sources").glob("*.swift") if source.name != "main.swift")
-    sp.run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-j", str(jobs), "-swift-version", "5",
+    sp.run(["xcrun", "--sdk", SDK, "swiftc", "-O", "-j", str(jobs), "-swift-version", "5",
             "-target", "arm64-apple-macos14.0", "-module-name", "SWPortBackend",
             "-emit-module-path", backend / "SWPortBackend.swiftmodule", "-emit-library", "-static",
             *sources, *objects, "-Xcc", f"-I{quicklook}",
@@ -170,7 +172,7 @@ def build_launcher(output, staging, quicklook, objects, jobs):
     launcher = FEX / "launcher2"
     rust = Path(os.environ.get("CARGO_TARGET_DIR", staging / "rust")).resolve()
     sp.run(["cargo", "build", "--locked", "--release", "--manifest-path", launcher / "core/Cargo.toml",
-            "--target-dir", rust], check=True)
+            "--target-dir", rust], env=os.environ | {"MACOSX_DEPLOYMENT_TARGET": "14.0"}, check=True)
     env = os.environ | {"PORT_RUST_LIBRARY_DIR": str(rust / "release"), "PORT_BACKEND_DIR": str(backend),
                         "PORT_QUICKLOOK_HEADERS": str(quicklook)}
     build = ["swift", "build", "--package-path", launcher / "app", "--scratch-path", staging / "swift",
@@ -181,7 +183,7 @@ def build_launcher(output, staging, quicklook, objects, jobs):
 
 
 def build_sw_setup(output, signing, target):
-    """The install wizard's helper: a release build of sw-setup/ for arm64 macOS."""
+    """The helper of the install wizard, the program manager and ANSYS: a release build of sw-setup/ for arm64 macOS."""
     crate = FEX / "sw-setup"
     sp.run(["cargo", "build", "--locked", "--release", "--target", "aarch64-apple-darwin",
             "--manifest-path", crate / "Cargo.toml", "--target-dir", target], check=True)
@@ -195,7 +197,7 @@ def main():
     parser.add_argument("--overlay", type=Path, required=True)
     parser.add_argument("--compat", type=Path, required=True)
     parser.add_argument("--cadnativeui", type=Path, required=True)
-    parser.add_argument("--version", default="0.10.1")
+    parser.add_argument("--version", default="0.11.0")
     parser.add_argument("--pe-compiler", default="/opt/homebrew/bin/x86_64-w64-mingw32-gcc")
     parser.add_argument("--identity", help="code-signing identity; ad hoc without it")
     parser.add_argument("--keychain", type=Path, help="the keychain that holds --identity")
@@ -233,7 +235,7 @@ def main():
             drawing = ["-DSW_DRAWING=1", "-I", crate / "include"]
         for name in ("StoredPreview", "StoredModel", "ModelScene", "ModelView", "DrawingPages", "DrawingView"):
             objects.append(Path(temp) / f"{name}.o")
-            sp.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=14.0", "-fobjc-arc", "-O2",
+            sp.run(["xcrun", "--sdk", SDK, "clang", "-arch", "arm64", "-mmacosx-version-min=14.0", "-fobjc-arc", "-O2",
                     "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *drawing, "-c", quicklook / f"{name}.m",
                     "-o", objects[-1]], check=True)
         build_launcher(contents / "MacOS/SOLIDWORKS", Path(temp), quicklook, objects, args.jobs)
@@ -283,6 +285,9 @@ def main():
         if "ntdll_pe_sha256" in manifest:
             # Since 0.7.3: ntdll.dll that keeps FEX's executable memory with Wine's (launch.py OPTIONAL_RELEASE_MODULES).
             modules.append(("aarch64-windows/ntdll.dll", "ntdll_pe"))
+        for key in ("windowscodecs", "kernelbase"):  # faster opening of documents
+            if f"{key}_sha256" in manifest:
+                modules.append((f"aarch64-windows/{key}.dll", key))
         for relative, key in modules:
             # A published compatibility payload has the same verified modules, laid out flat.
             module = tree / relative if tree.is_dir() else source / Path(relative).name
@@ -299,8 +304,11 @@ def main():
                 "-Wl,--no-insert-timestamp", FEX / "com-bridge/sw_bridge.c", "-o", com_bridge,
                 "-lole32", "-loleaut32", "-luuid", "-luser32"], check=True)
         manifest["com_bridge_sha256"] = digest(com_bridge)
-        rebuilt = "winemac.so, win32u.so, ntdll.so, wineserver, mshtml.dll, user32.dll" + (
-            " and ntdll.dll" if "ntdll_pe_sha256" in manifest else "")
+        watcher = native / "SwWatch.exe"
+        sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-s", "-Wl,--no-insert-timestamp",
+                FEX / "incident-recorder/sw_watch.c", "-o", watcher, "-luser32"], check=True)
+        manifest["watcher_sha256"] = digest(watcher)
+        rebuilt = ", ".join(Path(relative).name for relative, _ in modules)
         manifest["layout"] = (f"rebuilt {rebuilt} of the pinned MetalSharp Wine; "
                               "launch.py makes the runtime tree from the user's signed runtime")
         manifest.pop("entry", None)
@@ -319,6 +327,8 @@ def main():
             "engine/compat: Wine builds of wbemprox and msvcp140_atomic_wait (LGPL-2.1) and the WPF shutdown "
             "helper (GCC Runtime Library Exception); glu32 (when present): Wine's glu32 (LGPL-2.1) with the NURBS "
             "renderer of Mesa GLU 9.0.3 (SGI Free Software License B 2.0, licenses/SGI-B-2.0.txt).\n"
+            "The launcher contains libgit2 (GPL-2.0 with a linking exception, licenses/libgit2-COPYING.txt) and "
+            "the zlib compressor (licenses/zlib.txt).\n"
             f"Source: {PROJECT}\n")
 
         identity = ["--sign", args.identity] if args.identity else ["--sign", "-"]
@@ -331,7 +341,7 @@ def main():
         helpers = contents / "Helpers"
         helpers.mkdir()
         ansys = helpers / "AnsysRunner"
-        sp.run(["xcrun", "--sdk", "macosx", "clang++", "-arch", "arm64", "-mmacosx-version-min=14.0",
+        sp.run(["xcrun", "--sdk", SDK, "clang++", "-arch", "arm64", "-mmacosx-version-min=14.0",
                 "-std=c++20", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-framework", "Foundation",
                 *sorted((HERE / "AnsysNative").glob("*.mm")), "-o", ansys], check=True)
         sp.run(["codesign", "--force", *signing, ansys], check=True)

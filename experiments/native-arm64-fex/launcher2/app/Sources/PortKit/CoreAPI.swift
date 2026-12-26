@@ -106,6 +106,39 @@ public enum CoreAPI {
         _ = try? Core.call("recents.hide", ["path": path], as: Bool.self)
     }
 
+    // MARK: Launch log
+
+    /// The steps in the engine's record of a start, the latest report of each.
+    public static func launchSteps(_ text: String) -> [LaunchStep] {
+        struct Summary: Codable, Sendable { let steps: [LaunchStep] }
+        return (try? Core.call("launchlog.summarize", ["text": text], as: Summary.self))?.steps ?? []
+    }
+
+    // MARK: Recovery after a crash (slow: reads the folders of SOLIDWORKS and copies files)
+
+    /// Copies the auto-recover files of SOLIDWORKS to the launcher's folder.
+    public static func snapshotAutorecover() throws -> AutorecoverSnapshot { try Core.call("autorecover.snapshot") }
+
+    /// Whether any SOLIDWORKS program runs now, not only the selected one (the supervisor's marker in each prefix).
+    public static func solidworksRunning() throws -> Bool { try Core.call("autorecover.running") }
+
+    /// The documents that have copies, the newest first.
+    public static func recoveryDocuments() throws -> [RecoveryDocument] { try Core.call("autorecover.documents") }
+
+    /// Saves a copy as a new document in `folder` and returns its path; never overwrites a file.
+    /// `name`: without extension; nil lets the core name it.
+    public static func restoreCopy(_ path: String, document: String, to folder: String, name: String?) throws -> String {
+        var args = ["path": path, "document": document, "folder": folder]
+        if let name { args["name"] = name }
+        return try Core.call("autorecover.restore", args)
+    }
+
+    /// Stops offering these files; the copies stay.
+    public static func dismissRecovery(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        _ = try? Core.call("autorecover.dismiss", ["ids": ids], as: Bool.self)
+    }
+
     // MARK: Activity
 
     public static func activity(product: String, today: String, weeks: Int = 53, firstWeekday: Int) throws -> ActivityGrid {
@@ -145,5 +178,29 @@ public enum CoreAPI {
 
     public static func redact(_ text: String, names: [String]) -> String {
         (try? Core.call("report.redact", dictionary: ["text": text, "names": names], as: String.self)) ?? ""
+    }
+
+    // MARK: Incidents
+
+    /// What went wrong in earlier sessions, the newest first.
+    public static func incidents() -> [Incident] { (try? Core.call("incidents.list", as: [Incident].self)) ?? [] }
+
+    /// `state`: "new", "sent" or "dismissed".
+    public static func markIncident(_ id: String, _ state: String) {
+        _ = try? Core.call("incidents.mark", ["id": id, "state": state], as: Bool.self)
+    }
+
+    /// Everything a report of this incident holds, as it would be sent.
+    public static func previewIncident(_ id: String, names: [String]) -> String {
+        (try? Core.call("incidents.preview", dictionary: ["id": id, "names": names], as: String.self)) ?? ""
+    }
+
+    /// *slow*: builds a report, redacted, without sending it. Without `incident` it holds only the user's words.
+    public static func report(incident: String?, comment: String, picture: URL?, names: [String], language: String,
+                              version: String, dsn: String) throws -> ReportEnvelope {
+        var args: [String: Any] = ["comment": comment, "names": names, "language": language, "version": version, "dsn": dsn]
+        if let incident { args["id"] = incident }
+        if let picture { args["picture"] = picture.path }
+        return try Core.call("incidents.report", dictionary: args)
     }
 }

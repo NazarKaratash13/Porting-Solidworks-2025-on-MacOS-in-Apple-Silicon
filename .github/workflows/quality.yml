@@ -27,13 +27,22 @@ jobs:
           path: work/reports/corpus-imports.json
 
   install-helper:
-    # sw-setup: the install wizard's kit check, space check, journal and trial mode, on a fake kit.
-    runs-on: ubuntu-24.04
+    # sw-setup: the install wizard on a fake kit; the program manager and ANSYS media with a stand-in for Wine;
+    # and that its Wine trees and settings are those of launch.py.
+    # macOS too: it moves files with ditto between real volumes there.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: experiments/native-arm64-fex/sw-setup
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Format, lint and test
         run: |
           cargo fmt --check
@@ -72,6 +81,15 @@ jobs:
           swift build --package-path app --arch arm64
           swift test --package-path app --arch arm64
           PORT_TEST_FINDER_ENTRY=1 swift test --package-path app --arch arm64 --filter FinderEntryTests
+      - name: Pictures of the start strip and the Files page
+        run: |
+          scripts/build.sh --debug
+          scripts/screens.sh "$RUNNER_TEMP/screens" files,loading,loading-slow,loading-ready,loading-failed,settings ru,de,en
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: error
 
   native-partitions:
     runs-on: macos-15

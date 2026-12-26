@@ -49,6 +49,10 @@ final class Engine: ObservableObject {
     @Published var alert: String?
     @Published private(set) var lastExitStatus: Int32?
     private(set) var lastLog: URL?
+    /// What launch.py has written about the start of the session (LaunchSteps in launcher_runtime.py).
+    @Published private(set) var launchSteps = ""
+    /// The bridge of the session has taken the documents this launcher had for it.
+    @Published private(set) var documentsSent = false
     @Published var installingUpdate = false { didSet { blocked = installingUpdate || manager.work != nil } }
     @Published var notice: String?
     @Published private(set) var recents: [RecentFile] = []
@@ -94,6 +98,7 @@ final class Engine: ObservableObject {
     var userConfig: URL { support.appendingPathComponent("config.json") }
     var sessionConfig: URL { support.appendingPathComponent("session.json") }
     var usageFile: URL { support.appendingPathComponent("usage.json") }
+    var stepsFile: URL { support.appendingPathComponent("launch-steps.jsonl") }
     var recentsFile: URL { support.appendingPathComponent("recents.json") }
     /// The engine keeps its Wine trees here, and beside it the menu icons and design-tables.
     var runtimeCache: URL { support.appendingPathComponent("runtime", isDirectory: true) }
@@ -230,6 +235,9 @@ final class Engine: ObservableObject {
         config["cadnativeui_release"] = engineDir.appendingPathComponent("cadnativeui").path
         config["runtime_cache"] = runtimeCache.path
         config["usage_file"] = usageFile.path
+        config["steps_file"] = stepsFile.path
+        // What went wrong in a session is written down here (incidents.py). "incidents": false in config.json: nothing.
+        config["incidents"] = config["incidents"] as? Bool == false ? nil : logs.appendingPathComponent("incidents", isDirectory: true).path
         config["print_jobs"] = support.appendingPathComponent("print-jobs", isDirectory: true).path
         if config["home_drive"] == nil { config["home_drive"] = "H" }
         if config["root_drive"] == nil { config["root_drive"] = "Z" }
@@ -371,6 +379,9 @@ final class Engine: ObservableObject {
                 let status = finished.terminationStatus
                 Task { @MainActor in self?.ended(status: status, log: log) }
             }
+            try? files.removeItem(at: stepsFile)  // of the session before
+            launchSteps = ""
+            documentsSent = false
             try process.run()
             self.process = process
             queued += models
@@ -409,10 +420,20 @@ final class Engine: ObservableObject {
     /// A restarted launcher can reconnect to the supervisor of the configured prefix.
     @discardableResult func resumeSession() -> Bool {
         guard !isBusy, state != .setup, let session = liveSession else { return false }
+        documentsSent = false
+        readSteps()
         state = session.hasWindow ? .running : .starting(Date())
         watchForWindow()
         return true
     }
+
+    private func readSteps() {
+        let text = (try? String(contentsOf: stepsFile, encoding: .utf8)) ?? ""
+        if text != launchSteps { launchSteps = text }
+    }
+
+    /// SOLIDWORKS is ready, or nobody can tell any more. A session without steps is one of an older launcher.
+    private var startWatched: Bool { launchSteps.isEmpty || launchSteps.contains(#""step": "ready""#) }
 
     private func watchForWindow() {
         windowTimer?.invalidate()
@@ -420,6 +441,7 @@ final class Engine: ObservableObject {
             Task { @MainActor in
                 guard let self else { timer.invalidate(); return }
                 let session = self.liveSession
+                self.readSteps()
                 if self.process == nil && session == nil {
                     timer.invalidate()
                     self.forwarding = nil
@@ -435,7 +457,7 @@ final class Engine: ObservableObject {
                 // A window on another Space can be absent from the onscreen list
                 // for the whole session. Delivery depends on the bridge, not focus.
                 if let session { self.forwardQueued(session) }
-                if self.process != nil && self.state == .running { timer.invalidate() }
+                if self.process != nil && self.state == .running && self.startWatched { timer.invalidate() }
             }
         }
     }
@@ -523,6 +545,7 @@ final class Engine: ObservableObject {
             forwarding = nil
             guard let status, liveSession == target else { return }
             if status == 0 {
+                documentsSent = true
                 // Receipt confirms a running COM host, not a successfully loaded document.
                 // Keep the launcher accessible if there is no visible CAD window yet.
                 if case .starting = state { state = .running }
