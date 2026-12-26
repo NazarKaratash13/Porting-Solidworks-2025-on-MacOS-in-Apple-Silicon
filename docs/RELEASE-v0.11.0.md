@@ -20,6 +20,7 @@ Projects with a version history, recovery after a crash, a visible start of SOLI
 - The launcher's loading display, projects and recovery, in a separate start with trial builds. The restored file was the same as the auto-recover file to the byte.
 - The program manager with Wine on a copy of an installation: finding, moving to another folder and disk and back, running programs.
 - `./build.sh` on that Mac, with and without the full Xcode, and on a clean Mac at GitHub.
+- The finished package: its signature, `update.json` with the key earlier versions trust, engine files identical to those of the SOLIDWORKS starts, and all tests.
 
 **Not checked.**
 - SOLIDWORKS started from this exact package, and the update through the launcher.
@@ -56,6 +57,7 @@ Close SOLIDWORKS, then choose **Check for Updates** in the launcher, or download
 - Загрузка в лаунчере, проекты и восстановление, в отдельном запуске на пробных сборках. Восстановленный файл совпал с файлом автовосстановления побайтно.
 - Менеджер программ с Wine на копии установки: поиск, перенос в другую папку, на другой диск и обратно, запуск программ.
 - `./build.sh` на этом Mac, с полным Xcode и без него, и на чистом Mac в GitHub.
+- Готовый пакет: подпись, `update.json` ключом, которому доверяют прошлые версии, файлы движка те же, что в запусках SOLIDWORKS, все тесты.
 
 **Не проверено.**
 - Запуск SOLIDWORKS именно из этого пакета и обновление через лаунчер.
