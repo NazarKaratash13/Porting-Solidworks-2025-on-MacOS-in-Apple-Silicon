@@ -1,0 +1,16 @@
+{
+  "en": "Projects with a version history, recovery of documents after a crash, and a visible start of SOLIDWORKS. Large assemblies take less video memory. The launcher can send crash reports, and asks you first.",
+  "ru": "Проекты с историей версий, восстановление документов после вылета и видимая загрузка SOLIDWORKS. Большим сборкам нужно меньше видеопамяти. Лаунчер может отправлять отчёты о сбоях, но сначала спрашивает.",
+  "uk": "Проєкти з історією версій, відновлення документів після збою та видиме завантаження SOLIDWORKS. Великим збіркам потрібно менше відеопам’яті. Лаунчер може надсилати звіти про збої, але спершу запитує.",
+  "de": "Projekte mit Versionsverlauf, Wiederherstellung von Dokumenten nach einem Absturz und ein sichtbarer Start von SOLIDWORKS. Große Baugruppen brauchen weniger Grafikspeicher. Der Launcher kann Absturzberichte senden und fragt vorher.",
+  "fr": "Des projets avec historique des versions, la récupération des documents après un plantage et le démarrage de SOLIDWORKS étape par étape. Les grands assemblages prennent moins de mémoire vidéo. Le lanceur peut envoyer des rapports de plantage, après vous l’avoir demandé.",
+  "es": "Proyectos con historial de versiones, recuperación de documentos tras un cierre inesperado y el arranque de SOLIDWORKS paso a paso. Los ensamblajes grandes ocupan menos memoria de vídeo. El lanzador puede enviar informes de fallos, y antes pregunta.",
+  "it": "Progetti con cronologia delle versioni, recupero dei documenti dopo un arresto anomalo e avvio di SOLIDWORKS visibile passo per passo. Gli assiemi grandi usano meno memoria video. Il launcher può inviare rapporti sugli arresti anomali, e prima chiede.",
+  "pt-BR": "Projetos com histórico de versões, recuperação de documentos após uma falha e a inicialização do SOLIDWORKS etapa por etapa. Montagens grandes usam menos memória de vídeo. O launcher pode enviar relatórios de falhas, e pergunta antes.",
+  "pl": "Projekty z historią wersji, odzyskiwanie dokumentów po awarii i widoczne uruchamianie SOLIDWORKS. Duże złożenia zajmują mniej pamięci graficznej. Launcher może wysyłać raporty o awariach, ale najpierw pyta.",
+  "fi": "Projektit versiohistorialla, asiakirjojen palautus kaatumisen jälkeen ja näkyvä SOLIDWORKSin käynnistys. Suuret kokoonpanot vievät vähemmän näyttömuistia. Käynnistin voi lähettää kaatumisraportteja, mutta kysyy ensin.",
+  "ja": "バージョン履歴付きのプロジェクト、クラッシュ後のドキュメント復元、SOLIDWORKS の起動状況の表示を追加しました。大規模アセンブリのビデオメモリ使用量が減りました。ランチャーはクラッシュレポートを送信できますが、必ず事前に確認します。",
+  "ko": "버전 기록이 있는 프로젝트, 충돌 후 문서 복구, SOLIDWORKS 시작 단계 표시가 추가되었습니다. 대형 어셈블리의 비디오 메모리 사용량이 줄었습니다. 런처는 충돌 보고서를 보낼 수 있으며 먼저 확인을 받습니다.",
+  "zh-Hans": "新增带版本历史的项目、崩溃后恢复文档，以及 SOLIDWORKS 启动进度显示。大型装配体占用的显存更少。启动器可以发送崩溃报告，发送前会先询问您。",
+  "zh-Hant": "新增帶版本歷史的專案、當機後復原文件，以及 SOLIDWORKS 啟動進度顯示。大型組合件占用的顯示記憶體更少。啟動器可以傳送當機報告，傳送前會先詢問您。"
+}
