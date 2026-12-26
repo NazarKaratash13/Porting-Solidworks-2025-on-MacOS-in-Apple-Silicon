@@ -71,11 +71,6 @@ final class AnsysManager: ObservableObject {
         if present { error = nil; finished = nil }
         operation = action
         defer { operation = nil }
-        let interpreter = await Task.detached(priority: .utility) { Engine.python() }.value
-        guard let python = interpreter else {
-            if present { error = engine.t(.errorNoPython) }
-            return nil
-        }
         let runner = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/AnsysRunner")
         var args = [action.rawValue, "--root", root.path, "--runner", runner.path]
         if let archive { args += ["--archive", archive.path] }
@@ -96,9 +91,9 @@ final class AnsysManager: ObservableObject {
                 args += ["--budget-root", path]
             }
         }
-        let arguments = Engine.engineArguments(engine.engineDir.appendingPathComponent("ansys_student.py").path, args)
+        let tool = SetupTool.executable, arguments = ["ansys"] + args
         let log = root.appendingPathComponent("launcher.log")
-        let result = await Task.detached(priority: .utility) { Self.call(python, arguments, log: log) }.value
+        let result = await Task.detached(priority: .utility) { Self.call(tool, arguments, log: log) }.value
         if let failure = result.error {
             if present { error = failure }
             return nil
@@ -106,7 +101,7 @@ final class AnsysManager: ObservableObject {
         return result
     }
 
-    private nonisolated static func call(_ python: URL, _ arguments: [String], log: URL) -> Result {
+    private nonisolated static func call(_ tool: URL, _ arguments: [String], log: URL) -> Result {
         do {
             let files = FileManager.default
             try files.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -115,7 +110,7 @@ final class AnsysManager: ObservableObject {
             defer { try? diagnostics.close() }
             try diagnostics.seekToEnd()
             let task = Process(), data = Pipe()
-            task.executableURL = python
+            task.executableURL = tool
             task.arguments = arguments
             task.standardInput = FileHandle.nullDevice
             task.standardOutput = data

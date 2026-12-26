@@ -1,7 +1,7 @@
 """The installed Windows program a configuration launches: SOLIDWORKS 2019 to 2027.
 
 Everything that differs between the versions is here; launch.py and the launcher take it from the
-configuration ("year", "program"), which programs.py fills in from the installed SLDWORKS.exe."""
+configuration ("year", "program"), which sw-setup fills in from the installed SLDWORKS.exe."""
 from pathlib import Path, PurePosixPath
 
 YEARS = range(2019, 2028)

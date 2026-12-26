@@ -1,5 +1,4 @@
 //! Checks a SOLIDWORKS Installation Manager kit without executing any of its files.
-//! A port of setup_media.py: the same required files, the same version marker and the same messages.
 use crate::out::Problem;
 use serde_json::json;
 use std::fs;

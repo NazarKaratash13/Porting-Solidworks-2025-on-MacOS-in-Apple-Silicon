@@ -1,9 +1,9 @@
 [package]
 name = "sw-setup"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "MIT"
-description = "Install-from-zero checks, journal and rehearsal for the SOLIDWORKS 2025 Apple Silicon launcher"
+description = "Helper of the SOLIDWORKS 2025 Apple Silicon launcher: install wizard, program manager and ANSYS media"
 publish = false
 
 [[bin]]
@@ -11,8 +11,12 @@ name = "sw-setup"
 path = "src/main.rs"
 
 [dependencies]
-serde_json = "1"
+# preserve_order: config.json is rewritten in the order the launcher keeps it.
+serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
+sha2 = "0.11"
+flate2 = "1"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 

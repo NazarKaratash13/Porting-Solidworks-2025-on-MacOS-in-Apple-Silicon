@@ -15,8 +15,7 @@ Claude Code на Mac в корне репозитория:
 с поддельным COM. В каждом файле задания есть раздел «Сделано в облаке» и «Осталось на Mac»:
 сессии на Mac только собирают, запускают, проверяют и дописывают Swift и C. Перед началом
 `git merge origin/lab/defect-triage` в свою ветку. Тесты движка: `cd experiments/native-arm64-fex
-&& python3 -B -m unittest discover -s tests` (на Mac должны проходить и 5 тестов `test_programs`,
-которые на Linux падают из-за `hdiutil`).
+&& python3 -B -m unittest discover -s tests` и `cargo test --locked --manifest-path sw-setup/Cargo.toml`.
 
 ## Ночной обходчик (19.12, ветка `lab/display-sweep`)
 

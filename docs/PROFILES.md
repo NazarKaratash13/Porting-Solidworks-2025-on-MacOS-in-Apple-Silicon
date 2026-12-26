@@ -5,8 +5,8 @@ The launcher starts three kinds of programs. Each runs with its own set of fixes
 | Profile | Programs | Started by | What it sets |
 |---|---|---|---|
 | `solidworks` | SOLIDWORKS 2019–2027 | `launch.py` | The full set: CADMetalGL flags, the Wine fixes for SOLIDWORKS (`SW_COMPAT`), the menu bridge, window-tree cache, warm-up, the prefix lock |
-| `ansys` | ANSYS Student (experimental) | the ANSYS runner (`ansys_student.py`) | Its own prefix, the ANSYS installer and Workbench launch |
-| `generic` | Any other Windows program the user adds ("Other Program…") | `programs.py run` | CADMetalGL flags, transactions, Mac commit, window-tree cache, exec tracking, flush try-lock; the CADMetalGL OpenGL modules through `WINEDLLPATH` and DLL overrides. **No** SOLIDWORKS-specific fixes |
+| `ansys` | ANSYS Student (experimental) | `sw-setup ansys` and the native runner | Its own prefix, the ANSYS installer and Workbench launch |
+| `generic` | Any other Windows program the user adds ("Other Program…") | `sw-setup programs run` | CADMetalGL flags, transactions, Mac commit, window-tree cache, exec tracking, flush try-lock; the CADMetalGL OpenGL modules through `WINEDLLPATH` and DLL overrides. **No** SOLIDWORKS-specific fixes |
 
 ## Using the generic profile
 
@@ -23,6 +23,6 @@ The launcher starts three kinds of programs. Each runs with its own set of fixes
 
 ## Adding a profile
 
-1. Put the environment in `programs.py` (see `GENERIC_PROFILE`) or in the product's own starter.
+1. Put the environment in `sw-setup/src/wine.rs` (see `GENERIC_PROFILE`) or in the product's own starter.
 2. Give the product `"profile": "<name>"` in `products.json`; `catalog.rs` has a test that lists the allowed names.
 3. Start it from `NativeEngine.launch` (launcher2) by product id.

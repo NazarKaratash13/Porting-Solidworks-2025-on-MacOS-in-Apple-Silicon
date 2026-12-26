@@ -1,4 +1,6 @@
-//! sw-setup: the install-from-zero helper of the SOLIDWORKS 2025 launcher for Apple Silicon.
+//! sw-setup: the helper of the SOLIDWORKS 2025 launcher for Apple Silicon.
+//!
+//! The install wizard:
 //!
 //!     sw-setup media SELECTION [--year 2025]
 //!     sw-setup sample-kit FOLDER
@@ -9,15 +11,57 @@
 //!     sw-setup journal back FILE STEP
 //!     sw-setup rehearse wine|install|toolbox|finish [--pace-ms N] [--fail-at STAGE] [--prefix P]
 //!
-//! Every command prints JSON lines; the last has "finished" or "error" and "detail". Exit status 0 on
-//! success, 1 on a problem the launcher explains, 2 on wrong arguments. Nothing in the user's kit is
-//! executed. Only journal writes (its own file) and sample-kit (a placeholder kit for trial mode, in the
-//! folder it is given).
+//! Nothing in the user's kit is executed by these. Only journal writes (its own file) and sample-kit (a
+//! placeholder kit for trial mode, in the folder it is given).
+//!
+//! The program manager (installed versions, new installations, moving files):
+//!
+//!     sw-setup programs scan PREFIX...
+//!     sw-setup programs install WINE --prefix NEW --installer SETUP.exe [--kit-year N] [--new-prefix]
+//!                               [--from PREFIX] [--locale ru_RU]
+//!     sw-setup programs run WINE --overlay DIR --prefix PREFIX PROGRAM.exe [--locale ru_RU]
+//!     sw-setup programs toolbox WINE --prefix PREFIX KIT
+//!     sw-setup programs prepare WINE --prefix PREFIX [--plan | --undo]
+//!     sw-setup programs move --config CONFIG.json SOURCE FOLDER [--name NAME] [--keep-old]
+//!     sw-setup programs restore|discard --config CONFIG.json OLD
+//!     sw-setup programs recover --config CONFIG.json
+//!
+//! WINE is --config CONFIG.json --release DIR --cache DIR: the launcher's configuration, its CADNativeUI
+//! modules, and where launch.py keeps its Wine trees. `install` runs an installer the user got from
+//! SOLIDWORKS, in a prefix of its own; the only download is Microsoft's WebView2, which that installer needs.
+//! SIGTERM cancels a command, which cleans up first.
+//!
+//! ANSYS media:
+//!
+//!     sw-setup ansys status|inspect|probe|install|run --root DIR --runner PROGRAM [--runtime APP]
+//!                    [--archive ZIP] [--locale ru_RU] [--limit BYTES] [--budget-root DIR]...
+//!
+//! Every command prints JSON lines; the last has "finished" or "error" and "detail" (ansys: only its answer
+//! or "error"). Exit status 0 on success, 1 on a problem the launcher explains, 2 on wrong arguments.
+mod ansys;
+mod fail;
+mod files;
+mod install;
 mod journal;
+#[cfg(test)]
+mod launch_parity;
+mod locks;
 mod media;
+mod moves;
 mod out;
+mod pe;
+mod prepare;
+mod product;
+mod programs;
 mod rehearse;
+mod run;
+mod runtime;
 mod space;
+mod stop;
+mod toolbox;
+mod webview;
+mod wine;
+mod zip;
 
 use out::{tell, Outcome, Problem};
 use serde_json::{json, Value};
@@ -29,7 +73,15 @@ struct Args {
     options: Vec<(String, Option<String>)>,
 }
 
-const FLAGS: [&str; 3] = ["--wine-present", "--dry-run", "--version"];
+const FLAGS: [&str; 7] = [
+    "--wine-present",
+    "--dry-run",
+    "--version",
+    "--new-prefix",
+    "--keep-old",
+    "--plan",
+    "--undo",
+];
 
 fn parse(raw: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args {
@@ -57,6 +109,13 @@ impl Args {
             .rev()
             .find(|(k, _)| k == name)
             .and_then(|(_, v)| v.as_deref())
+    }
+    /// Every value of an option that may be repeated.
+    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.options
+            .iter()
+            .filter(move |(k, _)| k == name)
+            .filter_map(|(_, v)| v.as_deref())
     }
     fn flag(&self, name: &str) -> bool {
         self.options.iter().any(|(k, _)| k == name)
@@ -177,15 +236,24 @@ fn dispatch(a: &Args) -> Result<Outcome, String> {
     })
 }
 
+/// The answer of any command, or what to say about its problem.
+fn answer(a: &Args) -> Result<Result<Value, Value>, String> {
+    match a.positional.first().map(String::as_str) {
+        Some("programs") => Ok(programs::dispatch(a)?.map_err(|fail| fail.to_json())),
+        Some("ansys") => programs::ansys(a),
+        _ => Ok(dispatch(a)?.map_err(|problem| problem.to_json())),
+    }
+}
+
 fn main() {
-    let result = parse(std::env::args().skip(1)).and_then(|a| dispatch(&a));
+    let result = parse(std::env::args().skip(1)).and_then(|a| answer(&a));
     let code = match result {
         Ok(Ok(v)) => {
             tell(v);
             0
         }
         Ok(Err(problem)) => {
-            tell(problem.to_json());
+            tell(problem);
             1
         }
         Err(usage) => {

@@ -79,7 +79,7 @@ PORT_SNAPSHOT_LANGS=ru,en,de "build/Port Launcher Preview.app/Contents/MacOS/Por
 | [PROJECTS](docs/PROJECTS.md) | проекты: где лежит история, как хранятся документы, как проходит возврат |
 | [LOCALIZATION](docs/LOCALIZATION.md) | формат каталогов, плюралы, как добавить язык |
 | [MIGRATION](docs/MIGRATION.md) | как ~36 пользователей 0.7.x обновятся на 0.8 и что для этого нужно |
-| [INTEGRATION](docs/INTEGRATION.md) | как подключить реальный порт (launch.py, programs.py, прослойку) |
+| [INTEGRATION](docs/INTEGRATION.md) | как подключить реальный порт (launch.py, sw-setup, прослойку) |
 | [UPDATES](docs/UPDATES.md) | формат update.json 1/2, компоненты порта, ключи, публикация |
 | [PRODUCT](docs/PRODUCT.md) | продуктовые решения и что дальше |
 

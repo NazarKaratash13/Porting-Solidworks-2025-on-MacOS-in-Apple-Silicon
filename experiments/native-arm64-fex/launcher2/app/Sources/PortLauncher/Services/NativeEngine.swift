@@ -6,7 +6,7 @@ import SWPortBackend
 
 /// The engine of the released app: the 0.7.x process supervisor and installer (SWPortBackend). It starts
 /// each kind of program its own way: SOLIDWORKS through launch.py, ANSYS Student through its runner, and
-/// any other Windows program of the user's through `programs.py run` with the generic profile.
+/// any other Windows program of the user's through `sw-setup programs run` with the generic profile.
 @MainActor
 final class NativeEngine: PortEngine {
     /// How long a program that is not SOLIDWORKS must run before the launcher calls it started.
