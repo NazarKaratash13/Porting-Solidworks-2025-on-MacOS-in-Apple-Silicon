@@ -422,7 +422,20 @@ static BOOL is_control(const WCHAR *class, DWORD style)
 /* Three states a user sees as a display defect and the window manager knows about:
  *   unpainted   a part of the window waits to be drawn although SOLIDWORKS is idle
  *   clipped     more than half of a control is outside the panels it is in, and nothing scrolls there
- *   covered     the tabs of a pane are under a sibling window (the Task Pane tabs under the 3D view) */
+ *   covered     the tabs of a pane are under a sibling window (the Task Pane tabs under the 3D view)
+ * Nothing counts in a panel that lies under another one as a whole, like those of a document in the background. */
+static BOOL is_under_a_sibling(HWND window)
+{
+    RECT rect, other, both;
+    HWND at;
+
+    if (!GetWindowRect(window, &rect)) return FALSE;
+    for (at = GetWindow(window, GW_HWNDPREV); at; at = GetWindow(at, GW_HWNDPREV))
+        if (IsWindowVisible(at) && GetWindowRect(at, &other) && IntersectRect(&both, &rect, &other) &&
+            area(&both) * 10 >= area(&rect) * 9) return TRUE;
+    return FALSE;
+}
+
 static void check_window(HWND window, HWND top)
 {
     WCHAR class[64];
@@ -431,6 +444,9 @@ static void check_window(HWND window, HWND top)
     BOOL scrolls = FALSE;
 
     if (!GetWindowRect(window, &rect) || !area(&rect)) return;
+    if (window != top)
+        for (at = GetAncestor(window, GA_PARENT); at && at != top; at = GetAncestor(at, GA_PARENT))
+            if (is_under_a_sibling(at)) return;
     /* The outermost window tells: the ones inside wait with it. */
     if (GetUpdateRect(window, NULL, FALSE) &&
         (window == top || !GetUpdateRect(GetAncestor(window, GA_PARENT), NULL, FALSE))) suspect(window, "unpainted");
@@ -446,14 +462,8 @@ static void check_window(HWND window, HWND top)
         }
         if (!scrolls && area(&seen) * 2 < area(&rect)) suspect(window, "clipped");
     }
-    if (wcsstr(class, L"Tabs Wnd") || !_wcsicmp(class, WC_TABCONTROLW))
-        for (at = GetWindow(window, GW_HWNDPREV); at; at = GetWindow(at, GW_HWNDPREV))
-            if (IsWindowVisible(at) && GetWindowRect(at, &other) && IntersectRect(&seen, &rect, &other) &&
-                area(&seen) * 10 >= area(&rect) * 9)
-            {
-                suspect(window, "covered");
-                break;
-            }
+    if ((wcsstr(class, L"Tabs Wnd") || !_wcsicmp(class, WC_TABCONTROLW)) && is_under_a_sibling(window))
+        suspect(window, "covered");
 }
 
 static BOOL CALLBACK check_child(HWND window, LPARAM top)
@@ -485,6 +495,25 @@ static void put_class(char *utf8, int size, HWND window)
         if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20) *p = '?';
 }
 
+/* The panels around a clipped control, from the inside: which of them cuts it off, and why. */
+static void put_panels(char *text, int size, HWND window, HWND root, const RECT *frame)
+{
+    HWND at;
+    int used = 0;
+
+    text[0] = 0;
+    for (at = GetAncestor(window, GA_PARENT); at && at != root && size - used > 300; at = GetAncestor(at, GA_PARENT))
+    {
+        char class[200];
+        RECT r;
+
+        put_class(class, sizeof(class), at);
+        if (!GetWindowRect(at, &r)) break;
+        used += snprintf(text + used, size - used, "%s[\"%s\",%ld,%ld,%ld,%ld]", used ? "," : "", class,
+                         r.left - frame->left, r.top - frame->top, r.right - frame->left, r.bottom - frame->top);
+    }
+}
+
 static void check_display(void)
 {
     unsigned int i, kept = 0;
@@ -497,7 +526,7 @@ static void check_display(void)
         if (!s->current && !s->told) continue; /* it went away by itself */
         if (s->current && !s->told && s->looks >= DEFECT_LOOKS)
         {
-            char class[200], parent[200], top[200];
+            char class[200], parent[200], top[200], panels[2000] = "";
             RECT r, frame;
             HWND root = GetAncestor(s->window, GA_ROOT);
 
@@ -506,11 +535,12 @@ static void check_display(void)
             put_class(top, sizeof(top), root);
             GetWindowRect(s->window, &r);
             GetWindowRect(root, &frame);
+            if (!strcmp(s->kind, "clipped")) put_panels(panels, sizeof(panels), s->window, root, &frame);
             put_event("{\"event\":\"display\",\"kind\":\"%s\",\"class\":\"%s\",\"id\":%d,\"parent\":\"%s\",\"top\":\"%s\","
-                      "\"main\":%s,\"rect\":[%ld,%ld,%ld,%ld],\"window\":[%ld,%ld]}",
+                      "\"main\":%s,\"rect\":[%ld,%ld,%ld,%ld],\"window\":[%ld,%ld],\"panels\":[%s]}",
                       s->kind, class, GetDlgCtrlID(s->window), parent, top, root == main_window ? "true" : "false",
                       r.left - frame.left, r.top - frame.top, r.right - frame.left, r.bottom - frame.top,
-                      frame.right - frame.left, frame.bottom - frame.top);
+                      frame.right - frame.left, frame.bottom - frame.top, panels);
             s->told = TRUE;
         }
         suspects[kept++] = *s;

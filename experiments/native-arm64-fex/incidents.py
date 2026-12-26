@@ -405,7 +405,9 @@ class Recorder:
         own, others = self.crashes()
         phases = [e["event"] for e in events if e.get("event") in ("seen", "closed")]
         common = {"phase": {"seen": "running", "closed": "closing"}.get(phases[-1] if phases else "", "starting"),
-                  "display": [e for e in events if e.get("event") == "display"][:50],
+                  # SOLIDWORKS cuts off controls on purpose too (24 with a second document, 2026-12-26): until
+                  # the two can be told apart, "clipped" stays in the events and makes no incident.
+                  "display": [e for e in events if e.get("event") == "display" and e.get("kind") != "clipped"][:50],
                   "hangs": [e["seconds"] for e in events if e.get("event") == "responding"]}
         hanging = [e["event"] for e in events if e.get("event") in ("hang", "responding")][-1:] == ["hang"]
         if own:

@@ -47,6 +47,11 @@ int wmain(int argc, WCHAR **argv)
         CreateWindowW(L"Static", L"view", WS_CHILD | WS_VISIBLE, 250, 0, 300, 300, window, NULL, NULL, NULL);
         CreateWindowW(L"Task Pane Tabs Wnd", L"", WS_CHILD | WS_VISIBLE, 500, 10, 40, 200, window, (HMENU)13, NULL, NULL);
         SetWindowPos(GetDlgItem(window, 13), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        /* A document in the background: its cut-off button is under the panel of the other one. */
+        panel = CreateWindowW(L"Static", L"", WS_CHILD | WS_VISIBLE, 0, 220, 200, 100, window, (HMENU)14, NULL, NULL);
+        CreateWindowW(L"Button", L"behind", WS_CHILD | WS_VISIBLE, 190, 10, 80, 24, panel, (HMENU)15, NULL, NULL);
+        CreateWindowW(L"Static", L"", WS_CHILD | WS_VISIBLE, 0, 220, 200, 100, window, (HMENU)16, NULL, NULL);
+        SetWindowPos(panel, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         paints = FALSE;
         InvalidateRect(window, NULL, FALSE);
     }
