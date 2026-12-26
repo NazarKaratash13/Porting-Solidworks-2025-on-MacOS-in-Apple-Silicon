@@ -116,7 +116,7 @@ class IncidentTests(unittest.TestCase):
         defect = '{"event":"display","kind":"covered","class":"Task Pane Tabs Wnd","id":13}\n'
         for events, result, kind in (('{"event":"seen"}\n{"event":"hang","seconds":60}\n', None, "hang"),
                                      ('{"event":"seen"}\n{"event":"hang","seconds":60}\n{"event":"responding","seconds":70}\n', 3, "exit"),
-                                     ('{"event":"seen"}\n' + defect, 0, "display")):
+                                     ('{"event":"seen"}\n' + defect + defect.replace("covered", "clipped"), 0, "display")):
             with self.recorder() as recorder:
                 (recorder.guest / "events.jsonl").write_text(events)
                 recorder.result = result
@@ -235,6 +235,7 @@ class WineTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 40)
             if times:
                 self.assertEqual(watcher.wait(timeout=20), 0)
+                self.events = recorder.events()
             self.wait()
         self.wait()
         self.assertEqual(incidents.debugger_of(self.prefix), incidents.WINE_DEBUGGER)
@@ -260,7 +261,9 @@ class WineTests(unittest.TestCase):
         self.assertEqual(self.session("hang", "1500", "300", "600"), [])  # it answered again and quit well
         incident, = self.session("defects", "1500", "300", "600")
         found = {(d["kind"], d["class"], d["id"]) for d in incident["display"]}
-        self.assertEqual(found, {("unpainted", "Faulty", 0), ("clipped", "Button", 12), ("covered", "Task Pane Tabs Wnd", 13)})
+        self.assertEqual(found, {("unpainted", "Faulty", 0), ("covered", "Task Pane Tabs Wnd", 13)})
+        clipped, = (e for e in self.events if e.get("kind") == "clipped")  # not 15, which is under a panel
+        self.assertEqual((clipped["id"], clipped["panels"][0][0]), (12, "Static"))
         self.assertNotIn("SECRET", json.dumps(incident))
 
 
