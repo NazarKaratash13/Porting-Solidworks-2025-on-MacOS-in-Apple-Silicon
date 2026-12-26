@@ -464,6 +464,7 @@ fn folders_that_cannot_be_projects() {
 
 #[test]
 fn open_documents_stop_a_restore() {
+    use std::os::unix::process::CommandExt;
     let p = Place::new("open");
     p.put("A.SLDPRT", &part(1));
     let id = p.create();
@@ -471,11 +472,12 @@ fn open_documents_stop_a_restore() {
     p.put("A.SLDPRT", &part(2));
     p.save(&id, "");
     p.put("~$A.SLDPRT", b"ehm\0");
-    // A process that looks like SOLIDWORKS to `ps`.
+    // A process that looks like SOLIDWORKS to `ps`: called "wine", with the program in its arguments.
     let _alone = PROGRAMS.lock().unwrap();
-    let program = p.dir.join("SLDWORKS.exe");
+    let program = p.dir.join("wine");
     fs::copy("/bin/sleep", &program).unwrap();
     let mut fake = std::process::Command::new(&program)
+        .arg0(r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe")
         .arg("30")
         .spawn()
         .unwrap();
