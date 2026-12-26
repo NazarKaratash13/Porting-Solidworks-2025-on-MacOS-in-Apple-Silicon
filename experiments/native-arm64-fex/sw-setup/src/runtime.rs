@@ -36,11 +36,23 @@ pub const MODULES: [(&str, &str, &str); 6] = [
     ),
 ];
 /// Rebuilt only by newer releases; a package whose manifest lacks the module keeps the signed one.
-pub const OPTIONAL_MODULES: [(&str, &str, &str); 1] = [(
-    "lib/wine/aarch64-windows/ntdll.dll",
-    "ntdll.dll",
-    "ntdll_pe",
-)];
+pub const OPTIONAL_MODULES: [(&str, &str, &str); 3] = [
+    (
+        "lib/wine/aarch64-windows/ntdll.dll",
+        "ntdll.dll",
+        "ntdll_pe",
+    ),
+    (
+        "lib/wine/aarch64-windows/windowscodecs.dll",
+        "windowscodecs.dll",
+        "windowscodecs",
+    ),
+    (
+        "lib/wine/aarch64-windows/kernelbase.dll",
+        "kernelbase.dll",
+        "kernelbase",
+    ),
+];
 /// Copied, not linked, in a tree: Wine finds its modules next to the real path of ntdll.so, and the loader
 /// and the bundle seal belong together.
 pub const TREE_COPIES: [&str; 6] = [
