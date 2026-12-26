@@ -1,0 +1,498 @@
+diff --git a/docs/building.md b/docs/building.md
+index bc80045..925f006 100644
+--- a/docs/building.md
++++ b/docs/building.md
+@@ -266,6 +266,7 @@ no `opengl32=native` override, and the program got Wine's own OpenGL.
+ | `WINEMETALGL_COMMIT_DRAWS=<n>` | Commit the recorded work to the GPU once it holds `n` draws (default 256), so the GPU runs a frame's work while the CPU records the rest: where a draw starts a render pass, or within one past `8 × n` draws (a commit ends the pass); 0 commits only when a GL call needs the GPU's results and at SwapBuffers |
+ | `WINEMETALGL_METAL_TESSELLATION=0` | Tessellate every patch on the CPU, after reading the control stage's levels back, instead of drawing rasterized triangle and quad patches with Metal's tessellator |
+ | `WINEMETALGL_FLAT_ANALYSIS=0` | Rotate the indices of every draw with flat fragment inputs and the last-vertex convention (reading indirect commands on the CPU), instead of only those whose flat values can differ between a primitive's vertices |
++| `WINEMETALGL_NATIVE_LAST_VERTEX=0` | Draw indirect draws with flat fragment inputs and the last-vertex convention from reordered copies of the indices (three of a triangle list's element buffer), as on GPUs that take flat inputs only from the first vertex, instead of having the GPU take the last one. Without it, the log says at the first such draw which of the two is used (`WINEMETALGL_LOG=gpu:2`) |
+ | `WINEMETALGL_SAMPLER_LOD_BIAS=0` | Filter lookups through samplers with a LOD bias in the shader, as on macOS 15 where Metal's samplers have no LOD bias (for testing that path) |
+ | `WINEMETALGL_VERTEX_OFFSETS16=1` | Draw with vertex starts and base vertices past 16 bits through CPU-written indices, as on macOS virtual machines' GPU (for testing that path) |
+ | `WINEMETALGL_PREWARM=0` | Compile a program's Metal functions at its first draw instead of in the background after it links |
+diff --git a/src/core/draw.h b/src/core/draw.h
+index b24112e..8212dc8 100644
+--- a/src/core/draw.h
++++ b/src/core/draw.h
+@@ -194,6 +194,9 @@ private:
+         // indexOffsets[bufferOf[i]] bytes further in the index buffer.
+         const NSUInteger* indexOffsets = nullptr;
+         const uint8_t* bufferOf = nullptr;
++        // Flat inputs come from each primitive's last vertex, taken by the
++        // GPU itself (last_vertex::set) from the indices as they are.
++        bool lastVertex = false;
+         // drawIndirectCount: `buffer`, `offset`, `count` (maxdrawcount) and
+         // `stride` describe the GL commands, the GPU's draw count is the
+         // word at `countOffset` of `countBuffer`. issue() encodes a prelude
+@@ -227,8 +230,9 @@ private:
+     // command's values on the CPU (vertex ranges to convert, indices to
+     // rewrite, emulated stages, counting queries, gl_BaseVertex/BaseInstance).
+     // stats::kIndirectCpuReasons when it can.
+-    // `lastVertex`: set when the GPU can read the commands only through
+-    // listProvokingLast (flat inputs with the last-vertex convention).
++    // `lastVertex`: set when the GPU can read the commands only with flat
++    // inputs taken from the last vertex (last_vertex::available) or through
++    // listProvokingLast (the last-vertex convention).
+     stats::IndirectCpu indirectCpuReason(GLenum mode, GLenum type, LinkedProgram& program, bool* lastVertex = nullptr);
+     // Points the commands of a drawIndirect at indices that list GL's last
+     // (provoking) vertex of each primitive first: `mode` becomes the list
+diff --git a/src/core/draw.mm b/src/core/draw.mm
+index efbbcf4..4a38cda 100644
+--- a/src/core/draw.mm
++++ b/src/core/draw.mm
+@@ -20,6 +20,7 @@
+ #include "core/context.h"
+ #include "core/metal/device.h"
+ #include "core/metal/enums.h"
++#include "core/metal/last_vertex.h"
+ #include "core/metal/pipeline_cache.h"
+ #include "core/metal/pixel_format.h"
+ #include "core/program.h"
+@@ -2655,6 +2656,7 @@ bool DrawState::issue(GLenum mode, GLint first, GLsizei count, GLsizei instances
+             [pre setBuffer:masked.buffer offset:masked.offset atIndex:2];
+             [pre setBytes:params length:sizeof(params) atIndex:3];
+             counted = IndirectSource{masked.buffer, masked.offset, indirect->count, NSUInteger{words} * 4};
++            counted.lastVertex = indirect->lastVertex;
+         }
+         const NSUInteger width = std::min<NSUInteger>(256, kernel.maxTotalThreadsPerThreadgroup);
+         [pre dispatchThreads:MTLSizeMake(indirect->count, 1, 1) threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
+@@ -2677,6 +2679,7 @@ bool DrawState::issue(GLenum mode, GLint first, GLsizei count, GLsizei instances
+         // (MTLDraw[Indexed]PrimitivesIndirectArguments), field for field;
+         // a multi-draw's commands share everything bound above.
+         stats::countRenderDraw(indirect->count - 1);
++        if (indirect->lastVertex) last_vertex::set(encoder, true);
+         for (NSUInteger i = 0; i < indirect->count; ++i) {
+             const NSUInteger at = indirect->offset + i * indirect->stride;
+             if (indexBuffer)
+@@ -2690,6 +2693,7 @@ bool DrawState::issue(GLenum mode, GLint first, GLsizei count, GLsizei instances
+                 [encoder drawPrimitives:native indirectBuffer:indirect->buffer indirectBufferOffset:at];
+             ctx_.stream().noteDraw();
+         }
++        if (indirect->lastVertex) last_vertex::set(encoder, false);  // what every other draw expects
+         return true;
+     }
+     // Metal on some virtual GPUs (DeviceCaps::drawOffsets16) keeps only 16
+@@ -2803,14 +2807,15 @@ stats::IndirectCpu DrawState::indirectCpuReason(GLenum mode, GLenum type, Linked
+     nativePrimitive(mode, needsIndices);
+     if (needsIndices || pointPolygons(mode)) return stats::kIndirectPrimitive;
+     if (rotateProvoking(mode, program)) {
+-        // Flat inputs with the last-vertex convention: listProvokingLast
+-        // lists independent triangles and lines of an element buffer, and
+-        // array draws of lists and strips, with that vertex first.
++        // Flat inputs with the last-vertex convention: the GPU takes them
++        // from that vertex itself, or listProvokingLast lists independent
++        // triangles and lines of an element buffer, and array draws of
++        // lists and strips, with that vertex first.
+         const bool listable = type == GL_NONE ? (mode == GL_TRIANGLES || mode == GL_TRIANGLE_STRIP || mode == GL_LINES ||
+                                                  mode == GL_LINE_STRIP) &&
+                                                     !Device::get().caps().drawOffsets16
+                                               : mode == GL_TRIANGLES || mode == GL_LINES;
+-        if (!lastVertex || !listable) return stats::kIndirectPrimitive;
++        if (!lastVertex || !(listable || last_vertex::available())) return stats::kIndirectPrimitive;
+         *lastVertex = true;
+     }
+     // gl_BaseVertex and gl_BaseInstance are uniforms set from the command
+@@ -2927,8 +2932,9 @@ GLsizei DrawState::drawIndirect(GLenum mode, GLenum type, Buffer& commands, uint
+     NSUInteger indexOffset = 0;
+     MTLIndexType indexType = type == GL_UNSIGNED_SHORT ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+     GLenum drawMode = mode;
+-    if (lastVertex && !listProvokingLast(drawMode, type, commands, offset, count, stride, elements, source, indexBuffer, indexOffset,
+-                                         indexType)) {
++    source.lastVertex = lastVertex && last_vertex::available();
++    if (lastVertex && !source.lastVertex &&
++        !listProvokingLast(drawMode, type, commands, offset, count, stride, elements, source, indexBuffer, indexOffset, indexType)) {
+         if (stats::g_enabled) noteIndirectCpu(stats::kIndirectPrimitive, mode, type, *current);
+         return 0;
+     }
+@@ -3031,28 +3037,35 @@ bool DrawState::drawIndirectCount(GLenum mode, GLenum type, Buffer& commands, ui
+     Buffer* elements = kind != 2 ? ctx_.state.vertexArray->elementBuffer.get() : nullptr;
+     if (kind != 2 && (!elements || !elements->mtl || elements->mappedNonPersistent())) return false;
+     id<MTLBuffer> indexBuffer = elements ? elements->mtl : nil;
++    // Metal's indirect command buffers draw only with pipelines whose
++    // functions bind no texture or sampler of their own (argument buffers
++    // aside): the others draw every command of the multi-draw, those at or
++    // past the count made empty.
++    const bool textures = !current->link.samplers.empty() || !current->link.images.empty();
++    const int countMode = mode_ == 2 && !textures && countKernel(kind) ? 1 : 2;
++    // The commands of an indirect command buffer take flat inputs from the
++    // first vertex, whatever the encoder is told.
++    const bool native = lastVertex && countMode == 2 && last_vertex::available();
+     uint32_t unit = 0, phaseStride = 0, indexCount = 0;
+     if (elements) {
+         const uint64_t indices = static_cast<uint64_t>(std::max<GLsizeiptr>(0, elements->size)) / (kind ? 4 : 2);
+         indexCount = static_cast<uint32_t>(std::min<uint64_t>(indices, UINT32_MAX));
+     }
+     if (lastVertex) {
+-        // Each command's primitives start at its first index: the copy of the
+-        // element buffer whose primitives start where they do (listProvokingLast),
+-        // which the kernels choose from the first index.
+         if (kind == 2 || (mode != GL_TRIANGLES && mode != GL_LINES)) return false;
+-        unit = mode == GL_TRIANGLES ? 3 : 2;
+-        if (!(indexBuffer = rotatedElements(*elements, type, unit, (1u << unit) - 1, phaseStride))) return false;
++        if (!native) {
++            // Each command's primitives start at its first index: the copy of the
++            // element buffer whose primitives start where they do (listProvokingLast),
++            // which the kernels choose from the first index.
++            unit = mode == GL_TRIANGLES ? 3 : 2;
++            if (!(indexBuffer = rotatedElements(*elements, type, unit, (1u << unit) - 1, phaseStride))) return false;
++        }
+     }
+     const uint32_t words = kind == 2 ? 4 : 5;
+-    // Metal's indirect command buffers draw only with pipelines whose
+-    // functions bind no texture or sampler of their own (argument buffers
+-    // aside): the others draw every command of the multi-draw, those at or
+-    // past the count made empty.
+-    const bool textures = !current->link.samplers.empty() || !current->link.images.empty();
+     IndirectSource source{commands.mtl, static_cast<NSUInteger>(offset), static_cast<NSUInteger>(maxCount),
+                           static_cast<NSUInteger>(stride ? stride : words * 4)};
+-    source.countMode = mode_ == 2 && !textures && countKernel(kind) ? 1 : 2;
++    source.lastVertex = native;
++    source.countMode = countMode;
+     source.countKind = kind;
+     source.countBuffer = counts.mtl;
+     source.countOffset = static_cast<NSUInteger>(countOffset);
+diff --git a/src/core/metal/last_vertex.h b/src/core/metal/last_vertex.h
+new file mode 100644
+index 0000000..3185e96
+--- /dev/null
++++ b/src/core/metal/last_vertex.h
+@@ -0,0 +1,25 @@
++// Flat fragment inputs from a primitive's last vertex, as OpenGL takes them
++// by default. Metal documents only the first vertex, so the core lists each
++// primitive's last vertex first in copies of the indices, which for an
++// assembly's 512 MiB element buffer are 1.5 GiB (Buffer::RotatedIndices).
++// Apple's GPUs can take the last vertex themselves, through a render encoder
++// setter Metal does not document: used where a test draw proves it works.
++#pragma once
++
++#import <Metal/Metal.h>
++
++namespace wmgl::last_vertex {
++
++// Whether set() works on this GPU and macOS: found out at the first call, by
++// drawing every kind of primitive it is used for and reading back the vertex
++// its flat input came from. WINEMETALGL_NATIVE_LAST_VERTEX=0: never, the
++// copies are drawn.
++bool available();
++
++// The vertex flat inputs come from in the draws `encoder` encodes next: each
++// primitive's last, or its first (Metal's own state, which a new encoder
++// has). Commands of an indirect command buffer always take the first. Only
++// when available().
++void set(id<MTLRenderCommandEncoder> encoder, bool last);
++
++}  // namespace wmgl::last_vertex
+diff --git a/src/core/metal/last_vertex.mm b/src/core/metal/last_vertex.mm
+new file mode 100644
+index 0000000..d1ce556
+--- /dev/null
++++ b/src/core/metal/last_vertex.mm
+@@ -0,0 +1,160 @@
++#include "core/metal/last_vertex.h"
++
++#include <objc/message.h>
++#include <objc/runtime.h>
++
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++
++#include "core/metal/device.h"
++#include "core/util/log.h"
++
++namespace wmgl::last_vertex {
++
++namespace {
++
++SEL setter() {
++    static const SEL selector = NSSelectorFromString(@"setProvokingVertexMode:");
++    return selector;
++}
++
++// Takes one whole number of a register's size, as measured on macOS 27 (0:
++// the first vertex, 1: the last).
++bool hasSetter(id<MTLRenderCommandEncoder> encoder) {
++    Method method = class_getInstanceMethod(object_getClass(encoder), setter());
++    if (!method || method_getNumberOfArguments(method) != 3) return false;
++    char type[8] = {};
++    method_getArgumentType(method, 2, type, sizeof(type));
++    return std::strcmp(type, @encode(NSUInteger)) == 0;
++}
++
++// Each check draws in its own 8 x 8 cell of the target; the vertices are
++// those of wmgl_last_vertex_vs. A flat value is the vertex's number plus 1.
++constexpr uint32_t kCell = 8, kCells = 8, kRowBytes = kCell * kCells * 4;
++constexpr uint32_t kIndices[] = {9, 0, 1, 2, 3, 4, 5, 6};
++enum Kind { Elements32, Elements16, Arrays };
++struct Check {
++    MTLPrimitiveType primitive;
++    Kind kind;
++    bool last;
++    uint32_t count, first;
++    // The primitives' ids at two pixels of the cell; 0: not looked at.
++    uint32_t x[2], y[2], id[2];
++};
++constexpr Check kChecks[] = {
++    {MTLPrimitiveTypeTriangle, Elements32, true, 3, 1, {2, 5}, {5, 2}, {3, 0}},
++    {MTLPrimitiveTypeTriangle, Elements16, true, 3, 1, {2, 5}, {5, 2}, {3, 0}},
++    {MTLPrimitiveTypeTriangleStrip, Elements32, true, 4, 1, {2, 5}, {5, 2}, {3, 4}},
++    {MTLPrimitiveTypeLine, Elements32, true, 2, 5, {2, 5}, {3, 3}, {6, 0}},
++    {MTLPrimitiveTypeLineStrip, Elements32, true, 3, 5, {2, 5}, {3, 3}, {6, 7}},
++    {MTLPrimitiveTypeTriangleStrip, Arrays, true, 4, 0, {2, 5}, {5, 2}, {3, 4}},
++    // Metal's own state again: the draws before leave nothing behind.
++    {MTLPrimitiveTypeTriangle, Elements32, false, 3, 1, {2, 5}, {5, 2}, {1, 0}},
++    {MTLPrimitiveTypeLine, Elements32, false, 2, 5, {2, 5}, {3, 3}, {5, 0}},
++};
++static_assert(sizeof(kChecks) / sizeof(kChecks[0]) <= kCells);
++
++// Null when every check drew what it has to, else why not.
++const char* test() {
++    id<MTLDevice> device = Device::get().mtl();
++    id<MTLLibrary> library = Device::get().utilityLibrary();
++    MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
++    desc.vertexFunction = [library newFunctionWithName:@"wmgl_last_vertex_vs"];
++    desc.fragmentFunction = [library newFunctionWithName:@"wmgl_last_vertex_fs"];
++    desc.colorAttachments[0].pixelFormat = MTLPixelFormatR32Uint;
++    if (!desc.vertexFunction || !desc.fragmentFunction) return "no test shaders";
++    id<MTLRenderPipelineState> pipeline = [device newRenderPipelineStateWithDescriptor:desc error:nil];
++    MTLTextureDescriptor* texture = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
++                                                                                       width:kCell * kCells
++                                                                                      height:kCell
++                                                                                   mipmapped:NO];
++    texture.usage = MTLTextureUsageRenderTarget;
++    texture.storageMode = MTLStorageModePrivate;
++    id<MTLTexture> target = [device newTextureWithDescriptor:texture];
++    uint16_t narrow[sizeof(kIndices) / 4];
++    for (size_t i = 0; i < sizeof(kIndices) / 4; ++i) narrow[i] = static_cast<uint16_t>(kIndices[i]);
++    // The draws' commands, as the GPU reads GL's: five words each.
++    uint32_t commands[kCells][5] = {};
++    for (size_t i = 0; i < sizeof(kChecks) / sizeof(kChecks[0]); ++i) {
++        commands[i][0] = kChecks[i].count;
++        commands[i][1] = 1;
++        commands[i][2] = kChecks[i].first;
++    }
++    const MTLResourceOptions shared = MTLResourceStorageModeShared;
++    id<MTLBuffer> index32 = [device newBufferWithBytes:kIndices length:sizeof(kIndices) options:shared];
++    id<MTLBuffer> index16 = [device newBufferWithBytes:narrow length:sizeof(narrow) options:shared];
++    id<MTLBuffer> indirect = [device newBufferWithBytes:commands length:sizeof(commands) options:shared];
++    id<MTLBuffer> pixels = [device newBufferWithLength:kRowBytes * kCell options:shared];
++    id<MTLCommandBuffer> buffer = [[device newCommandQueue] commandBuffer];
++    if (!pipeline || !target || !index32 || !index16 || !indirect || !pixels || !buffer) return "no test resources";
++
++    MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
++    pass.colorAttachments[0].texture = target;
++    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
++    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
++    id<MTLRenderCommandEncoder> encoder = [buffer renderCommandEncoderWithDescriptor:pass];
++    if (!hasSetter(encoder)) {
++        [encoder endEncoding];
++        return "Metal has no such setter";
++    }
++    [encoder setRenderPipelineState:pipeline];
++    for (size_t i = 0; i < sizeof(kChecks) / sizeof(kChecks[0]); ++i) {
++        const Check& check = kChecks[i];
++        [encoder setViewport:MTLViewport{static_cast<double>(i * kCell), 0, kCell, kCell, 0, 1}];
++        set(encoder, check.last);
++        if (check.kind == Arrays)
++            [encoder drawPrimitives:check.primitive indirectBuffer:indirect indirectBufferOffset:i * sizeof(commands[0])];
++        else
++            [encoder drawIndexedPrimitives:check.primitive
++                                 indexType:check.kind == Elements16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
++                               indexBuffer:check.kind == Elements16 ? index16 : index32
++                         indexBufferOffset:0
++                            indirectBuffer:indirect
++                      indirectBufferOffset:i * sizeof(commands[0])];
++    }
++    [encoder endEncoding];
++    id<MTLBlitCommandEncoder> blit = [buffer blitCommandEncoder];
++    [blit copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
++               sourceSize:MTLSizeMake(kCell * kCells, kCell, 1) toBuffer:pixels destinationOffset:0
++   destinationBytesPerRow:kRowBytes destinationBytesPerImage:kRowBytes * kCell];
++    [blit endEncoding];
++    [buffer commit];
++    [buffer waitUntilCompleted];
++    if (buffer.status != MTLCommandBufferStatusCompleted) return "the test draws failed";
++    const uint32_t* ids = static_cast<const uint32_t*>(pixels.contents);
++    for (size_t i = 0; i < sizeof(kChecks) / sizeof(kChecks[0]); ++i) {
++        const Check& check = kChecks[i];
++        for (int p = 0; p < 2; ++p) {
++            if (!check.id[p]) continue;
++            const uint32_t got = ids[check.y[p] * kCell * kCells + i * kCell + check.x[p]];
++            if (got == check.id[p]) continue;
++            WMGL_INFO(Gpu, "last vertex: test draw %zu took vertex %u, not %u", i, got, check.id[p]);
++            return "the test draws took other vertices";
++        }
++    }
++    return nullptr;
++}
++
++}  // namespace
++
++bool available() {
++    static std::once_flag once;
++    static bool works = false;
++    std::call_once(once, [] {
++        const char* env = std::getenv("WINEMETALGL_NATIVE_LAST_VERTEX");
++        const char* why = env && std::strcmp(env, "0") == 0 ? "turned off" : nullptr;
++        if (!why) @autoreleasepool { why = test(); }
++        works = !why;
++        WMGL_INFO(Gpu, "flat inputs of the last vertex: %s%s", works ? "taken by the GPU, no index copies" : "from index copies: ",
++                  works ? "" : why);
++    });
++    return works;
++}
++
++void set(id<MTLRenderCommandEncoder> encoder, bool last) {
++    reinterpret_cast<void (*)(id, SEL, NSUInteger)>(objc_msgSend)(encoder, setter(), last ? 1 : 0);
++}
++
++}  // namespace wmgl::last_vertex
+diff --git a/src/core/metal/utility_shaders.h b/src/core/metal/utility_shaders.h
+index f691f4c..d39907b 100644
+--- a/src/core/metal/utility_shaders.h
++++ b/src/core/metal/utility_shaders.h
+@@ -27,6 +27,23 @@ vertex FullscreenOut wmgl_fullscreen_vs(uint vid [[vertex_id]], constant float4&
+     return out;
+ }
+ 
++// The test draws of core/metal/last_vertex.mm: the flat value is the vertex's
++// number plus 1. Vertices 0 to 3 are a strip's two triangles over the whole
++// viewport, 4 to 6 a line strip's two segments through the fourth row of 8.
++struct WmglLastVertexOut {
++    float4 position [[position]];
++    uint id [[flat]];
++};
++vertex WmglLastVertexOut wmgl_last_vertex_vs(uint vid [[vertex_id]]) {
++    const float2 at[7] = {float2(-1.0, -1.0), float2(1.0, -1.0), float2(-1.0, 1.0), float2(1.0, 1.0),
++                          float2(-1.0, 0.125), float2(0.0, 0.125), float2(1.0, 0.125)};
++    WmglLastVertexOut out;
++    out.position = float4(at[min(vid, 6u)], 0.0, 1.0);
++    out.id = vid + 1u;
++    return out;
++}
++fragment uint wmgl_last_vertex_fs(WmglLastVertexOut in [[stage_in]]) { return in.id; }
++
+ fragment float4 wmgl_copy_fs(FullscreenOut in [[stage_in]], texture2d<float> source [[texture(0)]],
+                              sampler s [[sampler(0)]]) {
+     return source.sample(s, in.uv);
+diff --git a/src/core/objects.h b/src/core/objects.h
+index bb95baf..448ccd8 100644
+--- a/src/core/objects.h
++++ b/src/core/objects.h
+@@ -198,7 +198,8 @@ public:
+     bool hasMaxIndex[2] = {};
+     // DrawState::drawIndirect's copies of this element buffer with every
+     // triangle (or line) listing GL's last vertex first, for flat inputs
+-    // with the last-vertex convention (Metal flat-shades from the first): by
++    // with the last-vertex convention (Metal flat-shades from the first),
++    // where the GPU cannot take the last (core/metal/last_vertex.h): by
+     // index size (0 for 16-bit, 1 for 32-bit) and kind (0 triangles, 1
+     // lines), one buffer holding the copy for primitives from index p (the
+     // commands' first index modulo 3 or 2) at p * phaseStride indices, so a
+diff --git a/tests/gpu/gl43_tests.cpp b/tests/gpu/gl43_tests.cpp
+index 83cc3ca..7bbdaa2 100644
+--- a/tests/gpu/gl43_tests.cpp
++++ b/tests/gpu/gl43_tests.cpp
+@@ -992,10 +992,11 @@ void main() {
+ }
+ 
+ // Multi-draw indirect with a flat input from a per-vertex attribute and the
+-// last-vertex convention: the GPU reads the commands, drawn from copies of
+-// the element buffer that list each triangle's last vertex first (whatever
+-// a command's first index modulo 3), updated with the element buffer, and
+-// array strips through a numbering that does the same.
++// last-vertex convention: the GPU reads the commands and takes the last
++// vertex itself, or draws them from copies of the element buffer that list
++// each triangle's last vertex first (whatever a command's first index modulo
++// 3), updated with the element buffer, and array strips through a numbering
++// that does the same (WINEMETALGL_NATIVE_LAST_VERTEX=0).
+ GPU_TEST_VERSION(gpu_gl43_mdi_flat_last_vertex, 43) {
+     const char* vs = "#version 430 core\nlayout(location = 0) in vec2 position;\nlayout(location = 1) in float id;\n"
+                      "flat out float fid;\nvoid main() { fid = id; gl_Position = vec4(position, 0.0, 1.0); }\n";
+@@ -1077,3 +1078,85 @@ GPU_TEST_VERSION(gpu_gl43_mdi_flat_last_vertex, 43) {
+     glDeleteVertexArrays(1, &vao);
+     glDeleteProgram(p);
+ }
++
++// The same with commands a compute shader writes in the same frame, for the
++// primitives of an element buffer that share vertices (strips) and lines,
++// and draws between and after them that take flat inputs from the first
++// vertex: each draw its own convention.
++GPU_TEST_VERSION(gpu_gl43_mdi_flat_last_vertex_mixed, 43) {
++    const char* vs = "#version 430 core\nlayout(location = 0) in vec2 position;\nlayout(location = 1) in float id;\n"
++                     "flat out float fid;\nvoid main() { fid = id; gl_Position = vec4(position, 0.0, 1.0); }\n";
++    const char* fs = "#version 430 core\nflat in float fid;\nout vec4 o;\nvoid main() { o = vec4(fid * 0.25, 0.0, 0.0, 1.0); }\n";
++    // Three commands of one instance: 4 indices from 1, 2 from 5, 3 from 7.
++    const char* cs = "#version 430 core\nlayout(local_size_x = 1) in;\n"
++                     "layout(std430, binding = 0) writeonly buffer Commands { uint c[15]; };\n"
++                     "const uint k[15] = uint[15](4u, 1u, 1u, 0u, 0u, 2u, 1u, 5u, 0u, 0u, 3u, 1u, 7u, 0u, 0u);\n"
++                     "void main() { for (int i = 0; i < 15; ++i) c[i] = k[i]; }\n";
++    const GLuint p = gpu::program(vs, fs);
++    GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
++    glShaderSource(shader, 1, &cs, nullptr);
++    glCompileShader(shader);
++    const GLuint cp = glCreateProgram();
++    glAttachShader(cp, shader);
++    glLinkProgram(cp);
++    glDeleteShader(shader);
++    GLint linked = 0;
++    glGetProgramiv(cp, GL_LINK_STATUS, &linked);
++    CHECK(linked);
++    // A strip of two triangles in the lower left quadrant, a line through
++    // the centres of row 48, a triangle in the lower right corner: x, y, id.
++    const float row = 48.5f / 32.0f - 1.0f;
++    const float vertices[9][3] = {
++        {-1, -1, 1}, {0, -1, 2}, {-1, 0, 3}, {0, 0, 0},  // last ids 3 and 0
++        {-1, row, 1}, {1, row, 2},                       // 2
++        {1, -1, 2}, {1, 0, 0}, {0.25f, -1, 1},           // first id 2, last 1
++    };
++    const GLuint indices[10] = {8, 0, 1, 2, 3, 4, 5, 6, 7, 8};
++    GLuint vao = 0, buffers[3] = {};
++    glGenVertexArrays(1, &vao);
++    glBindVertexArray(vao);
++    glGenBuffers(3, buffers);
++    glBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
++    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
++    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 12, nullptr);
++    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 12, reinterpret_cast<const void*>(8));
++    glEnableVertexAttribArray(0);
++    glEnableVertexAttribArray(1);
++    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, buffers[1]);
++    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
++    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, buffers[2]);
++    glBufferData(GL_DRAW_INDIRECT_BUFFER, 15 * sizeof(GLuint), nullptr, GL_DYNAMIC_DRAW);
++    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffers[2]);
++    const auto command = [](int i) { return reinterpret_cast<const void*>(static_cast<uintptr_t>(i) * 20); };
++    for (int frame = 0; frame < 2; ++frame) {
++        glClearColor(0, 0, 1, 1);
++        glClear(GL_COLOR_BUFFER_BIT);
++        glUseProgram(cp);
++        glDispatchCompute(1, 1, 1);
++        glMemoryBarrier(GL_COMMAND_BARRIER_BIT);
++        glUseProgram(p);
++        glProvokingVertex(GL_LAST_VERTEX_CONVENTION);
++        glMultiDrawElementsIndirect(GL_TRIANGLE_STRIP, GL_UNSIGNED_INT, command(0), 1, 0);
++        glProvokingVertex(GL_FIRST_VERTEX_CONVENTION);
++        glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, command(2), 1, 0);
++        glProvokingVertex(GL_LAST_VERTEX_CONVENTION);
++        glMultiDrawElementsIndirect(GL_LINES, GL_UNSIGNED_INT, command(1), 1, 0);
++        // The second frame draws the corner again, last vertex first.
++        if (frame) glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, command(2), 1, 0);
++        CHECK_GL();
++        const struct { int x, y, id; } probes[4] = {{8, 8, 3}, {24, 24, 0}, {32, 48, 2}, {60, 8, frame ? 1 : 2}};
++        for (const auto& probe : probes) {
++            const uint8_t want[4] = {static_cast<uint8_t>(probe.id * 64), 0, 0, 255};
++            const std::vector<uint8_t> got = gpu::readRGBA8(probe.x, probe.y, 1, 1);
++            if (!gpu::near(got.data(), want, 2))
++                std::fprintf(stderr, "  frame %d: pixel (%d, %d) is %d %d %d (want flat id %d)\n", frame, probe.x, probe.y, got[0],
++                             got[1], got[2], probe.id);
++            CHECK(gpu::near(got.data(), want, 2));
++        }
++    }
++    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
++    glDeleteBuffers(3, buffers);
++    glDeleteVertexArrays(1, &vao);
++    glDeleteProgram(cp);
++    glDeleteProgram(p);
++}

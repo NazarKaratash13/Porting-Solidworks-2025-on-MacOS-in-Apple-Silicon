@@ -1,0 +1,607 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3b1144e..d866af9 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -172,7 +172,7 @@ install(TARGETS winemetalgl_core LIBRARY DESTINATION lib)
+ 
+ # Host tests (no GPU, no Wine).
+ add_executable(wmgl_host_tests tests/host/main.cpp tests/host/shader_tests.cpp tests/host/format_tests.cpp
+-    tests/host/fp64_tests.cpp tests/host/metalfx_tests.cpp tests/host/arb_program_tests.cpp tests/host/line_stipple_tests.cpp tests/host/frame_compare_tests.cpp tests/host/scene_reuse_tests.cpp tests/host/log_tests.cpp tests/host/settings_tests.cpp tests/host/version_tests.cpp)
++    tests/host/fp64_tests.cpp tests/host/metalfx_tests.cpp tests/host/arb_program_tests.cpp tests/host/line_stipple_tests.cpp tests/host/frame_compare_tests.cpp tests/host/scene_reuse_tests.cpp tests/host/covered_area_tests.cpp tests/host/log_tests.cpp tests/host/settings_tests.cpp tests/host/version_tests.cpp)
+ target_link_libraries(wmgl_host_tests PRIVATE wmgl_portable)
+ 
+ # GPU tests: drive the core on pbuffers and headless layers (Metal, no Wine).
+diff --git a/include/winemetalgl/driver.h b/include/winemetalgl/driver.h
+index 57e6a40..cb1db40 100644
+--- a/include/winemetalgl/driver.h
++++ b/include/winemetalgl/driver.h
+@@ -83,6 +83,13 @@ int wmgl_surface_swap(wmgl_surface *surface);
+  * the last sample did not fit the ones before it; and 0 when this one would
+  * not (the next frames are the program's own then). Optional for older cores. */
+ int wmgl_surface_still(wmgl_surface *surface, int sample, int count);
++/* What other windows hide of a window surface's view, each time it changes: count rectangles x, y,
++ * width, height, in pixels from the top left corner of the view, which is width x height now.
++ * SOLIDWORKS fills it with magenta (255, 0, 255) in its frames. From the first call on, those pixels
++ * keep what was shown there before, as they do on Windows, so a window that leaves uncovers a picture.
++ * Returns 0 when the core shows frames as they are drawn, 1 before the first picture, 2 when the last
++ * one has another size, and 3 when it fits. Optional for older cores. */
++int wmgl_surface_covered(wmgl_surface *surface, int width, int height, const int *rects, unsigned int count);
+ /* The size a window surface is shown at, in device pixels (0, 0: its own):
+  * the back buffer is scaled up to it (MetalFX spatial) when it is larger. */
+ void wmgl_surface_set_output(wmgl_surface *surface, int width, int height);
+diff --git a/src/core/driver.mm b/src/core/driver.mm
+index ba8b074..924f51f 100644
+--- a/src/core/driver.mm
++++ b/src/core/driver.mm
+@@ -227,6 +227,11 @@ WMGL_EXPORT int wmgl_surface_still(wmgl_surface* handle, int sample, int count)
+     return surface ? surface->still(sample, count) : 0;
+ }
+ 
++WMGL_EXPORT int wmgl_surface_covered(wmgl_surface* handle, int width, int height, const int* rects, unsigned int count) {
++    Surface* surface = asSurface(handle);
++    return surface ? surface->covered(width, height, rects, count) : 0;
++}
++
+ WMGL_EXPORT void wmgl_surface_set_output(wmgl_surface* handle, int width, int height) {
+     CallPool pool;  // see CallPool (context.h)
+     if (Surface* surface = asSurface(handle)) surface->setOutputSize(width, height);
+diff --git a/src/core/metal/covered_shaders.h b/src/core/metal/covered_shaders.h
+new file mode 100644
+index 0000000..e6c6381
+--- /dev/null
++++ b/src/core/metal/covered_shaders.h
+@@ -0,0 +1,59 @@
++// The picture of a view that other windows hide a part of (Surface::wholePicture).
++// SOLIDWORKS fills with magenta what they hide of it. On Windows nobody sees
++// that: hidden pixels are never shown, and keep what was there.
++#pragma once
++
++namespace wmgl {
++
++inline constexpr const char* kCoveredShaderSource = R"MSL(
++#include <metal_stdlib>
++using namespace metal;
++
++struct CoveredOut {
++    float4 position [[position]];
++};
++
++struct Covered {
++    uint count;   // rectangles
++    uint fresh;   // nothing to keep yet
++    float scale;  // of the source's values
++};
++
++vertex CoveredOut wmgl_covered_vs(uint vid [[vertex_id]]) {
++    CoveredOut out;
++    out.position = float4(float2((vid << 1) & 2, vid & 2) * 2.0 - 1.0, 0.0, 1.0);
++    return out;
++}
++
++static bool wmgl_filled(float3 color) {
++    return color.r > 0.998 && color.g < 0.002 && color.b > 0.998;
++}
++
++// `areas`: left, first row, right, row after the last, in the image's own rows.
++fragment float4 wmgl_covered_fs(CoveredOut in [[stage_in]], texture2d<float> source [[texture(0)]],
++                                constant Covered& covered [[buffer(0)]], constant ushort4* areas [[buffer(1)]]) {
++    uint2 p = uint2(in.position.xy);
++    float3 color = min(source.read(p).rgb * covered.scale, float3(1.0));
++    if (!wmgl_filled(color)) return float4(color, 1.0);
++    bool hidden = false;
++    for (uint i = 0; i < covered.count && !hidden; ++i) {
++        uint4 area = uint4(areas[i]);
++        hidden = p.x >= area.x && p.y >= area.y && p.x < area.z && p.y < area.w;
++    }
++    if (!hidden) return float4(color, 1.0);
++    if (!covered.fresh) {
++        discard_fragment();
++        return float4(color, 1.0);
++    }
++    // Never seen at this size. The background is the same along a row, and nearest to being seen at its ends.
++    uint width = source.get_width();
++    for (uint i = 0; i < 5; ++i) {
++        uint x = i == 0 ? min(2u, width - 1) : i == 1 ? width - min(3u, width) : i == 2 ? width / 4 : i == 3 ? width / 2 : width - 1 - width / 4;
++        float3 beside = min(source.read(uint2(x, p.y)).rgb * covered.scale, float3(1.0));
++        if (!wmgl_filled(beside)) return float4(beside, 1.0);
++    }
++    return float4(0.9, 0.9, 0.9, 1.0);
++}
++)MSL";
++
++}  // namespace wmgl
+diff --git a/src/core/surface.h b/src/core/surface.h
+index f3541d3..4990329 100644
+--- a/src/core/surface.h
++++ b/src/core/surface.h
+@@ -32,6 +32,7 @@
+ #include <vector>
+ 
+ #include "core/gl/types.h"
++#include "core/util/covered_area.h"
+ #include "core/util/ref.h"
+ #include "winemetalgl/driver.h"
+ 
+@@ -74,6 +75,8 @@ public:
+     void setSwapInterval(int interval);
+     // wmgl_surface_still (driver.h).
+     int still(int sample, int count);
++    // wmgl_surface_covered (driver.h).
++    int covered(int width, int height, const int* rects, unsigned count);
+     // A draw, not of a full-screen pass, with a viewport of this size: of the
+     // scene when it takes up most of the window. True: move it by `x`, `y`, in pixels.
+     bool countsScene() const { return stillWanted_ != 0; }
+@@ -124,7 +127,7 @@ private:
+     };
+     unsigned colorIndex(ColorTarget target, unsigned front) const;
+     id<MTLTexture> readColor(CommandStream& stream, ColorImage& image, bool srgb);
+-    bool presentFrontLocked(CommandStream& stream, const char* cause, int sample = 0);
++    bool presentFrontLocked(CommandStream& stream, const char* cause, bool swapped, int sample = 0);
+     void allocate();
+     struct Mailbox;
+     bool mailboxIdle();  // no frame in it, or none any more after a moment
+@@ -185,6 +188,18 @@ private:
+     bool ensureStill(id<MTLTexture> source);
+     // Adds `source` to the sum; false: it does not fit in (the log says why).
+     bool addStill(CommandStream& stream, id<MTLTexture> source, int sample);
++    // The last picture, without what the program filled where other windows hide the view (covered_shaders.h).
++    std::mutex coveredMutex_;              // of the first five: the windows move while a frame is presented
++    CoveredArea covered_;
++    bool coveredKnown_ = false;            // covered() was called: the pictures shown are whole ones
++    bool coveredFailed_ = false;
++    int wholeWidth_ = 0, wholeHeight_ = 0; // of the last whole picture
++    id<MTLTexture> whole_ = nil;
++    int wholeSwaps_ = 0;                   // frames in it
++    id<MTLRenderPipelineState> wholePipeline_ = nil;
++    bool ensureWhole(id<MTLTexture> source);
++    // `source`, its values times `scale`, as it is to be shown; nil: as it is.
++    id<MTLTexture> wholePicture(CommandStream& stream, id<MTLTexture> source, float scale, bool swapped);
+     // Waits until the GPU has at most `serial`, the frame just submitted, to draw.
+     void waitForFrameBefore(CommandStream& stream, uint64_t serial);
+     // The last frame on its way to the screen: its queue (compared only) and serial.
+diff --git a/src/core/surface.mm b/src/core/surface.mm
+index eee2dbb..7706a4f 100644
+--- a/src/core/surface.mm
++++ b/src/core/surface.mm
+@@ -15,6 +15,7 @@
+ #include <system_error>
+ 
+ #include "core/metal/command_stream.h"
++#include "core/metal/covered_shaders.h"
+ #include "core/metal/device.h"
+ #include "core/metal/smaa_shaders.h"
+ #include "core/metal/still_shaders.h"
+@@ -781,6 +782,101 @@ bool Surface::ensureStill(id<MTLTexture> source) {
+     return stillSum_ != nil;
+ }
+ 
++int Surface::covered(int width, int height, const int* rects, unsigned count) {
++    std::lock_guard<std::mutex> lock(coveredMutex_);
++    if (!layer_ || coveredFailed_) return 0;
++    std::vector<CoveredArea::Rect> hidden;
++    for (unsigned i = 0; i < count; ++i, rects += 4)
++        hidden.push_back({std::max(rects[0], 0), std::max(rects[1], 0), std::min(rects[0] + rects[2], width),
++                          std::min(rects[1] + rects[3], height)});
++    covered_.set(hidden);
++    coveredKnown_ = true;
++    if (!wholeWidth_) return 1;
++    return wholeWidth_ == width && wholeHeight_ == height ? 3 : 2;
++}
++
++bool Surface::ensureWhole(id<MTLTexture> source) {
++    if (!wholePipeline_) {
++        NSError* error = nil;
++        MTLCompileOptions* options = [MTLCompileOptions new];
++        options.languageVersion = MTLLanguageVersion3_0;
++        id<MTLLibrary> library = [Device::get().mtl() newLibraryWithSource:[NSString stringWithUTF8String:kCoveredShaderSource]
++                                                                   options:options
++                                                                     error:&error];
++        MTLRenderPipelineDescriptor* desc = [MTLRenderPipelineDescriptor new];
++        desc.vertexFunction = [library newFunctionWithName:@"wmgl_covered_vs"];
++        desc.fragmentFunction = [library newFunctionWithName:@"wmgl_covered_fs"];
++        desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
++        if (desc.vertexFunction && desc.fragmentFunction)
++            wholePipeline_ = [Device::get().mtl() newRenderPipelineStateWithDescriptor:desc error:&error];
++        if (!wholePipeline_) {
++            WMGL_ERR(Pipeline, "covered view: %s", error.localizedDescription.UTF8String ?: "no function");
++            return false;
++        }
++    }
++    if (whole_.width == source.width && whole_.height == source.height) return true;
++    MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
++                                                                                     width:source.width
++                                                                                    height:source.height
++                                                                                 mipmapped:NO];
++    desc.storageMode = MTLStorageModePrivate;
++    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
++    whole_ = [Device::get().mtl() newTextureWithDescriptor:desc];
++    whole_.label = @"whole picture";
++    wholeSwaps_ = 0;
++    return whole_ != nil;
++}
++
++id<MTLTexture> Surface::wholePicture(CommandStream& stream, id<MTLTexture> source, float scale, bool swapped) {
++    std::vector<CoveredArea::Rect> hidden;
++    {
++        std::lock_guard<std::mutex> lock(coveredMutex_);
++        if (!coveredKnown_ || coveredFailed_) return nil;
++        hidden = swapped ? covered_.swapped() : covered_.drawnOver();
++    }
++    if (source.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB)
++        source = [source newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm];  // the stored bytes, as they are shown
++    id<MTLRenderCommandEncoder> encoder = nil;
++    if (source && ensureWhole(source)) {
++        stream.endEncoder();
++        MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
++        pass.colorAttachments[0].texture = whole_;
++        pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
++        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
++        encoder = [stream.commandBuffer() renderCommandEncoderWithDescriptor:pass];
++    }
++    if (!encoder) {
++        // From now on frames are shown as they are drawn, and the window's mask goes by that.
++        WMGL_WARN(Surface, "the picture under other windows cannot be kept");
++        std::lock_guard<std::mutex> lock(coveredMutex_);
++        coveredFailed_ = true;
++        return nil;
++    }
++    const int width = static_cast<int>(source.width), height = static_cast<int>(source.height);
++    struct Area { uint16_t left, first, right, end; } areas[CoveredArea::kMost + 1] = {};
++    // The first frame after a new size can be one drawn at the old size (see resize): what it shows is not kept.
++    struct { uint32_t count, fresh; float scale; } covered = {0, wholeSwaps_ < 2, scale};
++    for (const CoveredArea::Rect& rect : hidden) {
++        const int left = std::clamp(rect.left, 0, width), right = std::clamp(rect.right, 0, width);
++        const int first = std::clamp(height - rect.bottom, 0, height), end = std::clamp(height - rect.top, 0, height);
++        if (left < right && first < end && covered.count < CoveredArea::kMost)
++            areas[covered.count++] = {static_cast<uint16_t>(left), static_cast<uint16_t>(first),
++                                      static_cast<uint16_t>(right), static_cast<uint16_t>(end)};
++    }
++    encoder.label = @"WMGL whole picture";
++    [encoder setRenderPipelineState:wholePipeline_];
++    [encoder setFragmentTexture:source atIndex:0];
++    [encoder setFragmentBytes:&covered length:sizeof(covered) atIndex:0];
++    [encoder setFragmentBytes:areas length:std::max<size_t>(covered.count, 1) * sizeof(Area) atIndex:1];
++    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
++    [encoder endEncoding];
++    if (swapped && wholeSwaps_ < 2) ++wholeSwaps_;
++    std::lock_guard<std::mutex> lock(coveredMutex_);
++    wholeWidth_ = width;
++    wholeHeight_ = height;
++    return whole_;
++}
++
+ bool Surface::addStill(CommandStream& stream, id<MTLTexture> source, int sample) {
+     if (!stillScene_) {
+         // The program put together what it had kept: the same picture again.
+@@ -908,7 +1004,7 @@ bool Surface::encodePresent(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> s
+ 
+ bool Surface::presentFront(CommandStream& stream, const char* cause) {
+     std::lock_guard<std::mutex> lock(mutex_);
+-    const bool presented = presentFrontLocked(stream, cause);
++    const bool presented = presentFrontLocked(stream, cause, false);
+     stats::reportRenderCounts(cause, width_, height_);
+     if (presented) frontDirty_ = false;
+     return presented;
+@@ -927,7 +1023,7 @@ bool Surface::swapBuffers(CommandStream& stream, const char* cause) {
+         front_ ^= 1u;
+     }
+     const int sample = stillSample_;
+-    const bool presented = presentFrontLocked(stream, cause, sample);
++    const bool presented = presentFrontLocked(stream, cause, true, sample);
+     // A frame of the program's own: worth more samples if it has a scene.
+     if (!sample) stillAnswer_ = stillScene_ ? stillWanted_ : 0;
+     if (stillWanted_ && !stillScene_)
+@@ -960,7 +1056,7 @@ bool Surface::mailboxIdle() {
+     });
+ }
+ 
+-bool Surface::presentFrontLocked(CommandStream& stream, const char* cause, int sample) {
++bool Surface::presentFrontLocked(CommandStream& stream, const char* cause, bool swapped, int sample) {
+     compat::reportImmediateDraws(cause, width_, height_);
+     stats::Timer presentTimer(&stats::Frame::presentNanos);
+     id<MTLTexture> source = readColor(stream, colors_[front_], true);
+@@ -989,6 +1085,12 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause, int s
+         tracePresentEvent(traceId, "still-sample");
+         return true;
+     }
++    float stillScale = summed ? static_cast<float>(kStillMost) / static_cast<float>(sample) : 0.0f;
++    if (summed) source = stillSum_;
++    if (id<MTLTexture> whole = wholePicture(stream, source, summed ? stillScale : 1.0f, swapped)) {
++        source = whole;
++        if (summed) stillScale = 1.0f;
++    }
+     if (interval_ == 0 && !summed) {
+         const bool presented = swapMailbox(stream, source, traceId);
+         tracePresentEvent(traceId, presented ? "mailbox-queued" : "mailbox-queue-failed");
+@@ -1017,8 +1119,7 @@ bool Surface::presentFrontLocked(CommandStream& stream, const char* cause, int s
+         tracePresentEvent(traceId, "buffer-unavailable");
+         return false;
+     }
+-    if (!encodePresent(commandBuffer, summed ? stillSum_ : source, drawable,
+-                       summed ? static_cast<float>(kStillMost) / static_cast<float>(sample) : 0.0f)) {
++    if (!encodePresent(commandBuffer, source, drawable, stillScale)) {
+         tracePresentEvent(traceId, "encode-failed");
+         stream.flush();
+         return false;
+diff --git a/src/core/util/covered_area.h b/src/core/util/covered_area.h
+new file mode 100644
+index 0000000..accd804
+--- /dev/null
++++ b/src/core/util/covered_area.h
+@@ -0,0 +1,69 @@
++// What the windows above it hide of a window's view (wmgl_surface_covered in
++// include/winemetalgl/driver.h), as the frame being drawn may have seen it.
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++#include <vector>
++
++namespace wmgl {
++
++class CoveredArea {
++public:
++    // In pixels of the view, from its top left corner.
++    struct Rect {
++        int left, top, right, bottom;
++        bool empty() const { return left >= right || top >= bottom; }
++        bool holds(const Rect& other) const {
++            return left <= other.left && top <= other.top && right >= other.right && bottom >= other.bottom;
++        }
++        bool operator==(const Rect&) const = default;
++    };
++    // Windows of a document dragged over the view for as long as a slow frame takes: more are put together.
++    static constexpr size_t kMost = 255;
++
++    // The windows have moved: this is hidden from now on.
++    void set(const std::vector<Rect>& rects) {
++        now_.clear();
++        for (const Rect& rect : rects) add(now_, rect);
++        for (const Rect& rect : now_) add(since_, rect);
++    }
++    // For the frame just swapped: all that was hidden at one time or another since the one before it,
++    // because nobody knows when the program looked.
++    const std::vector<Rect>& swapped() {
++        frame_ = std::move(since_);
++        since_ = now_;
++        return frame_;
++    }
++    // For the frame on the screen that the program has drawn over: what was hidden from it, and from what is new.
++    std::vector<Rect> drawnOver() const {
++        std::vector<Rect> all = frame_;
++        for (const Rect& rect : since_) add(all, rect);
++        return all;
++    }
++
++private:
++    static void add(std::vector<Rect>& area, const Rect& rect) {
++        if (rect.empty()) return;
++        for (const Rect& other : area)
++            if (other.holds(rect)) return;
++        std::erase_if(area, [&](const Rect& other) { return rect.holds(other); });
++        if (area.size() < kMost) {
++            area.push_back(rect);
++            return;
++        }
++        const auto grown = [&](const Rect& other) {
++            return Rect{std::min(other.left, rect.left), std::min(other.top, rect.top), std::max(other.right, rect.right),
++                        std::max(other.bottom, rect.bottom)};
++        };
++        const auto size = [](const Rect& r) { return static_cast<long long>(r.right - r.left) * (r.bottom - r.top); };
++        Rect& nearest = *std::min_element(area.begin(), area.end(), [&](const Rect& a, const Rect& b) {
++            return size(grown(a)) - size(a) < size(grown(b)) - size(b);
++        });
++        nearest = grown(nearest);
++    }
++
++    std::vector<Rect> now_, since_, frame_;
++};
++
++}  // namespace wmgl
+diff --git a/tests/gpu/surface_failure_tests.mm b/tests/gpu/surface_failure_tests.mm
+index 61e1527..d381350 100644
+--- a/tests/gpu/surface_failure_tests.mm
++++ b/tests/gpu/surface_failure_tests.mm
+@@ -727,7 +727,7 @@ TEST(gpu_window_still_samples_smooth_shadows) {
+ 
+ // WINEMETALGL_STILL_SAMPLES: the samples of a picture that stands still add up to the area each pixel
+ // has covered; full-screen passes stay where they are, and the program's own frames are shown as before.
+-static void stillSamplesAverage(int interval) {
++static void stillSamplesAverage(int interval, bool whole = false) {
+     @autoreleasepool {
+         id<MTLCommandBuffer> buffer = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
+         CHECK(buffer != nil);
+@@ -742,6 +742,8 @@ static void stillSamplesAverage(int interval) {
+         if (!fx.ok) return;
+         wmgl_surface_flush(fx.surface, WMGL_FLUSH_INTERVAL, 0, 0, interval);
+         fx.layer.provideDrawable = true;
++        // Shown by way of the picture that is kept under other windows, all is as without it.
++        if (whole) CHECK_EQ(wmgl_surface_covered(fx.surface, 16, 16, nullptr, 0), 1);
+         const GLuint p = gpu::program(
+             "#version 330\nin vec2 position; uniform vec4 place; void main(){ gl_Position=vec4(position*place.xy+place.zw,0,1); }",
+             "#version 330\nout vec4 color; void main(){ color=vec4(0,0,0,1); }");
+@@ -871,6 +873,108 @@ static void stillSamplesAverage(int interval) {
+ }
+ TEST(gpu_window_still_samples_average) { stillSamplesAverage(1); }
+ TEST(gpu_window_still_samples_average_without_swap_interval) { stillSamplesAverage(0); }
++TEST(gpu_window_still_samples_average_under_other_windows) { stillSamplesAverage(1, true); }
++TEST(gpu_window_still_samples_average_under_other_windows_without_swap_interval) { stillSamplesAverage(0, true); }
++
++// wmgl_surface_covered: what other windows hide of the view keeps the picture it had, whatever the program fills it with.
++static void hiddenPartsKeepTheirPicture(int interval, bool swapCopy) {
++    @autoreleasepool {
++        id<MTLCommandBuffer> buffer = [[MTLCreateSystemDefaultDevice() newCommandQueue] commandBuffer];
++        CHECK(buffer != nil);
++        if (!buffer) return;
++        ReplaceMethod present(buffer, @selector(presentDrawable:), reinterpret_cast<IMP>(recordPresent));
++        CHECK(present.old != nullptr);
++        if (!present.old) return;
++        DoubleBufferedWindow fx(1, false, swapCopy);
++        CHECK(fx.ok);
++        if (!fx.ok) return;
++        wmgl_surface_flush(fx.surface, WMGL_FLUSH_INTERVAL, 0, 0, interval);
++        fx.layer.provideDrawable = true;
++        enum Color { Red = 1, Green = 2, Blue = 4, Magenta = Red | Blue, Yellow = Red | Green };
++        // Rows count from the top, as they do for windows.
++        const auto fill = [&](int x, int y, int width, int height, int color) {
++            glEnable(GL_SCISSOR_TEST);
++            glScissor(x, 16 - y - height, width, height);
++            glClearColor(color & Red ? 1 : 0, color & Green ? 1 : 0, color & Blue ? 1 : 0, 1);
++            glClear(GL_COLOR_BUFFER_BIT);
++        };
++        const int window[4] = {4, 2, 6, 5};
++        const auto frame = [&](int color, bool filled) {
++            chooseColor(GL_BACK);
++            fill(0, 0, 16, 16, color);
++            if (filled) fill(window[0], window[1], window[2], window[3], Magenta);
++        };
++        const auto presented = [&](const auto& show) {
++            const NSUInteger requests = fx.layer.drawableRequests;
++            show();
++            glFinish();
++            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
++            while (fx.layer.drawableRequests <= requests && std::chrono::steady_clock::now() < deadline)
++                std::this_thread::sleep_for(std::chrono::milliseconds(5));
++            if (!interval) std::this_thread::sleep_for(std::chrono::milliseconds(100));
++        };
++        const auto swap = [&] { presented([&] { CHECK_EQ(wmgl_surface_swap(fx.surface), 1); }); };
++        // Inside the window's place the picture is `hidden`, around it `color`.
++        const auto shows = [&](int color, int hidden) {
++            for (int channel = 0; channel < 3; ++channel) {
++                const auto shown = shownChannel(fx.layer, channel);
++                CHECK_EQ(shown.size(), size_t{256});
++                if (shown.size() != 256) return false;
++                for (int y = 0; y < 16; ++y)
++                    for (int x = 0; x < 16; ++x) {
++                        const bool inside = x >= window[0] && x < window[0] + window[2] && y >= window[1] && y < window[1] + window[3];
++                        if (x == 1 && y == 1) continue;  // see below
++                        if (shown[static_cast<size_t>(y * 16 + x)] != ((inside ? hidden : color) >> channel & 1) * 255) return false;
++                    }
++            }
++            return true;
++        };
++        const auto covered = [&](unsigned count, int width = 16) {
++            return wmgl_surface_covered(fx.surface, width, 16, window, count);
++        };
++        frame(Green, true);
++        swap();
++        CHECK(shows(Green, Magenta));  // nobody has asked for more
++        CHECK_EQ(covered(1), 1);
++        frame(Blue, true);
++        swap();
++        CHECK(shows(Blue, Blue));  // never seen: the background beside it
++        CHECK_EQ(covered(0), 3);
++        CHECK_EQ(covered(0, 24), 2);
++        frame(Red, false);
++        swap();
++        CHECK(shows(Red, Red));
++        covered(1);
++        for (int color : {Blue, Green}) {
++            frame(color, true);
++            swap();
++            CHECK(shows(color, Red));
++        }
++        // The program draws over the picture on the screen.
++        chooseColor(GL_FRONT);
++        fill(1, 1, 1, 1, Yellow);
++        presented([] { glFlush(); });
++        CHECK(shows(Green, Red));
++        CHECK_EQ(shownChannel(fx.layer, 0)[17], 255);
++        CHECK_EQ(shownChannel(fx.layer, 1)[17], 255);
++        // The window leaves while the program draws.
++        frame(Blue, true);
++        covered(0);
++        swap();
++        CHECK(shows(Blue, Red));
++        frame(Green, false);
++        swap();
++        CHECK(shows(Green, Green));
++        // Magenta that no window hides is the program's own.
++        frame(Blue, true);
++        swap();
++        CHECK(shows(Blue, Magenta));
++        CHECK_EQ(glGetError(), GL_NO_ERROR);
++    }
++}
++TEST(gpu_window_hidden_parts_keep_their_picture) { hiddenPartsKeepTheirPicture(1, true); }
++TEST(gpu_window_hidden_parts_keep_their_picture_without_swap_interval) { hiddenPartsKeepTheirPicture(0, true); }
++TEST(gpu_window_hidden_parts_keep_their_picture_after_a_flip) { hiddenPartsKeepTheirPicture(1, false); }
+ 
+ // ~/Library/Logs/WineMetalGL/compare-frames (context.h): a scene drawn again with a highlight over it is found the
+ // same, a scene with something else in it is not, and data that changes behind the same calls is seen.
+diff --git a/tests/host/covered_area_tests.cpp b/tests/host/covered_area_tests.cpp
+new file mode 100644
+index 0000000..f1d3b9e
+--- /dev/null
++++ b/tests/host/covered_area_tests.cpp
+@@ -0,0 +1,70 @@
++#include <cstdlib>
++#include <vector>
++
++#include "core/util/covered_area.h"
++#include "test.h"
++
++using wmgl::CoveredArea;
++using Rect = CoveredArea::Rect;
++
++static bool hides(const std::vector<Rect>& area, int x, int y) {
++    for (const Rect& r : area)
++        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return true;
++    return false;
++}
++
++TEST(covered_area_has_all_places_of_a_window_since_the_last_frame) {
++    CoveredArea area;
++    area.set({{10, 10, 20, 20}});
++    area.set({{30, 10, 40, 20}});
++    const std::vector<Rect> first = area.swapped();
++    CHECK(hides(first, 15, 15));
++    CHECK(hides(first, 35, 15));
++    CHECK(!hides(first, 25, 15));
++    // The next frame may have been drawn before the window left its last place, not the one before.
++    area.set({});
++    const std::vector<Rect> second = area.swapped();
++    CHECK(!hides(second, 15, 15));
++    CHECK(hides(second, 35, 15));
++    CHECK(area.swapped().empty());
++}
++
++TEST(covered_area_of_the_frame_on_the_screen) {
++    CoveredArea area;
++    area.set({{10, 10, 20, 20}});
++    area.swapped();
++    area.set({{30, 10, 40, 20}});
++    // Its filled pixels are still there, however often the program draws over it.
++    for (int i = 0; i < 3; ++i) {
++        const std::vector<Rect> over = area.drawnOver();
++        CHECK(hides(over, 15, 15));
++        CHECK(hides(over, 35, 15));
++    }
++}
++
++TEST(covered_area_leaves_out_empty_and_repeated_rectangles) {
++    CoveredArea area;
++    for (int i = 0; i < 1000; ++i) area.set({{0, 0, 0, 50}, {5, 5, 4, 50}, {10, 10, 20, 20}, {12, 12, 15, 15}});
++    CHECK_EQ(area.swapped().size(), size_t{1});
++}
++
++TEST(covered_area_holds_a_long_drag) {
++    CoveredArea area;
++    std::vector<Rect> all;
++    std::srand(1);
++    for (int i = 0; i < 400; ++i) {
++        std::vector<Rect> windows;
++        for (int j = 0; j < 9; ++j) {
++            const int x = i * 3 + std::rand() % 5 + 90 * j, y = std::rand() % 400;
++            windows.push_back({x, y, x + 80, y + 60});
++        }
++        area.set(windows);
++        all.insert(all.end(), windows.begin(), windows.end());
++    }
++    const std::vector<Rect> frame = area.swapped();
++    CHECK(frame.size() <= CoveredArea::kMost);
++    bool whole = true;
++    for (const Rect& r : all)
++        whole &= hides(frame, r.left, r.top) && hides(frame, r.right - 1, r.bottom - 1) && hides(frame, r.left + 40, r.top + 30);
++    CHECK(whole);
++}

@@ -10,6 +10,7 @@ on:
       - experiments/native-arm64-fex/ui-lab/tests/still-samples/**
       - experiments/native-arm64-fex/ui-lab/tests/visible-region/**
       - experiments/native-arm64-fex/ui-lab/tests/moving-view/**
+      - experiments/native-arm64-fex/ui-lab/tests/covered-view/**
       - experiments/native-arm64-fex/try-*.sh
   workflow_dispatch:
 
@@ -32,7 +33,16 @@ jobs:
       - name: Build the core and run its tests
         env:
           TRY_CORE_WORK: ${{ runner.temp }}/core
-        run: sh "$FEX/try-highlight.sh" --build-only
+        run: sh "$FEX/try-covered-view.sh" --build-only
+      - name: Flat colours of the last vertex, by the GPU if it can, and from copies of the indices
+        # Which of the two the first run took is in its log: the runner's virtual GPU may not have the first.
+        run: |
+          for native in 1 0; do
+            WINEMETALGL_NATIVE_LAST_VERTEX=$native WINEMETALGL_LOG=gpu:2 \
+              WINEMETALGL_LOG_FILE="$RUNNER_TEMP/core/last-vertex-$native.log" \
+              "$RUNNER_TEMP/core/core/wmgl_gpu_tests" mdi_flat_last_vertex
+            grep "last vertex" "$RUNNER_TEMP/core/last-vertex-$native.log"
+          done
       - name: Compare failed GPU tests with the released patches
         # The runner's GPU is a virtual one, which fails tests that Apple silicon passes. Only what the
         # unreleased patches break counts.
@@ -113,6 +123,14 @@ jobs:
           if python3 "$test" "$RUNNER_TEMP/fixed"; then exit 1; fi
           git -C "$RUNNER_TEMP/fixed" apply "$GITHUB_WORKSPACE/$FEX/patches/cadmetalgl-moving-view.patch"
           python3 "$test" "$RUNNER_TEMP/fixed"
+      - name: A raised document with a picture is seen at once
+        run: |
+          test="$FEX/ui-lab/tests/covered-view/run.py"
+          if python3 "$test" "$RUNNER_TEMP/fixed"; then exit 1; fi
+          cp -r "$RUNNER_TEMP/fixed" "$RUNNER_TEMP/covered"
+          git -C "$RUNNER_TEMP/covered" apply "$GITHUB_WORKSPACE/$FEX/ui-lab/patches/cadmetalgl-covered-view.patch"
+          python3 "$test" "$RUNNER_TEMP/covered"
+          python3 "$FEX/ui-lab/tests/moving-view/run.py" "$RUNNER_TEMP/covered"
       - name: The mask is Wine's visible region, and window events keep it so
         env:
           WINEDEBUG: -all
@@ -140,7 +158,8 @@ jobs:
           git checkout -q FETCH_HEAD
           for patch in patches/winemetalgl-4.1.0-cadmetalgl patches/cadmetalgl-window-shape-holes \
                        patches/cadmetalgl-swap-copy patches/cadmetalgl-choose-swap-copy \
-                       patches/cadmetalgl-moving-holes patches/cadmetalgl-moving-view; do
+                       patches/cadmetalgl-moving-holes patches/cadmetalgl-moving-view \
+                       ui-lab/patches/cadmetalgl-covered-view; do
             git apply --whitespace=nowarn --include=src/wine/unix/unix_window.m --include=src/wine/unix/wmgl_window.h \
               "$GITHUB_WORKSPACE/$FEX/$patch.patch"
           done
