@@ -146,8 +146,10 @@ class IncidentTests(unittest.TestCase):
         for code, busy in (("while True: pass", 1), ("import time; time.sleep(60)", 0)):
             program = sp.Popen([sys.executable, "-c", code])
             try:
-                time.sleep(5)
-                self.assertEqual(len(incidents.busy_threads(program.pid)), busy, code)
+                end = time.monotonic() + (60 if busy else 5)   # a Mac with other work gives it a core late
+                while time.monotonic() < end and not (found := incidents.busy_threads(program.pid)):
+                    time.sleep(0.5)
+                self.assertEqual(len(found), busy, code)
             finally:
                 program.kill()
                 program.wait()

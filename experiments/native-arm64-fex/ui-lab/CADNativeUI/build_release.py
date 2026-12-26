@@ -149,7 +149,7 @@ def main():
         "wineserver_patches": sorted(server_manifest["patches"]),
         "ntdll_patches": sorted(ntdll_manifest["patches"]),
         "mshtml_patch": "mshtml-document-open-null.patch",
-        "user32_patch": "user32-mdi-children.patch",
+        "user32_patch": "user32-mdi-children.patch + user32-hook-module-cache.patch",
         "opt_in": ["CADNATIVEUI_PARTIAL_FLUSH", "CADNATIVEUI_SW_COMPAT=1", "CADNATIVEUI_NATIVE_MENU=1",
                    "CADNATIVEUI_MAC_KEYS=1", "CADNATIVEUI_MAC_COMMIT=1", "CADNATIVEUI_WINDOW_TREE_CACHE=1"],
     }

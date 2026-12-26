@@ -51,6 +51,8 @@ DOCUMENTS = {
 EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com.solidworks.parasolid": ["x_t", "x_b"],
             "public.standard-tesselated-geometry-format": ["stl"], "com.autodesk.dxf": ["dxf"],
             "com.autodesk.dwg": ["dwg"]}
+# build.sh names an older SDK where the newest one needs the full Xcode.
+SDK = os.environ.get("PORT_SDK", "macosx")
 ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "windows_image.py", "menu_icons.py",
           "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
           "runtime.lock.json", "drawing_pdf.py", "mac_apps.py", "cad-open.sh", "disk_budget.py", "install_sources.py", "warmup.py",
@@ -161,7 +163,7 @@ def build_launcher(output, staging, quicklook, objects, jobs):
     backend = staging / "backend"
     backend.mkdir()
     sources = sorted(source for source in (HERE / "Sources").glob("*.swift") if source.name != "main.swift")
-    sp.run(["xcrun", "--sdk", "macosx", "swiftc", "-O", "-j", str(jobs), "-swift-version", "5",
+    sp.run(["xcrun", "--sdk", SDK, "swiftc", "-O", "-j", str(jobs), "-swift-version", "5",
             "-target", "arm64-apple-macos14.0", "-module-name", "SWPortBackend",
             "-emit-module-path", backend / "SWPortBackend.swiftmodule", "-emit-library", "-static",
             *sources, *objects, "-Xcc", f"-I{quicklook}",
@@ -233,7 +235,7 @@ def main():
             drawing = ["-DSW_DRAWING=1", "-I", crate / "include"]
         for name in ("StoredPreview", "StoredModel", "ModelScene", "ModelView", "DrawingPages", "DrawingView"):
             objects.append(Path(temp) / f"{name}.o")
-            sp.run(["xcrun", "--sdk", "macosx", "clang", "-arch", "arm64", "-mmacosx-version-min=14.0", "-fobjc-arc", "-O2",
+            sp.run(["xcrun", "--sdk", SDK, "clang", "-arch", "arm64", "-mmacosx-version-min=14.0", "-fobjc-arc", "-O2",
                     "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", *drawing, "-c", quicklook / f"{name}.m",
                     "-o", objects[-1]], check=True)
         build_launcher(contents / "MacOS/SOLIDWORKS", Path(temp), quicklook, objects, args.jobs)
@@ -339,7 +341,7 @@ def main():
         helpers = contents / "Helpers"
         helpers.mkdir()
         ansys = helpers / "AnsysRunner"
-        sp.run(["xcrun", "--sdk", "macosx", "clang++", "-arch", "arm64", "-mmacosx-version-min=14.0",
+        sp.run(["xcrun", "--sdk", SDK, "clang++", "-arch", "arm64", "-mmacosx-version-min=14.0",
                 "-std=c++20", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-framework", "Foundation",
                 *sorted((HERE / "AnsysNative").glob("*.mm")), "-o", ansys], check=True)
         sp.run(["codesign", "--force", *signing, ansys], check=True)

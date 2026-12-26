@@ -150,9 +150,9 @@ class LauncherRuntimeTests(unittest.TestCase):
                         self.assertEqual(session_bridge(prefix, lock, "bridge.exe", r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe"), expected)
             self.assertFalse((prefix / SESSION_FILE).exists())
 
-    def exit_of(self, program, bridge_code):
+    def exit_of(self, program, bridge_code, patience=1):
         run = lambda code: subprocess.Popen([sys.executable, "-c", code])
-        return wait_for_exit(run(program), run(f"raise SystemExit({bridge_code})"), patience=1, pause=0.2)
+        return wait_for_exit(run(program), run(f"raise SystemExit({bridge_code})"), patience=patience, pause=0.2)
 
     def test_a_session_waits_for_the_one_before_it(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -170,8 +170,9 @@ class LauncherRuntimeTests(unittest.TestCase):
         self.assertEqual(self.exit_of("import time; time.sleep(60)", SESSION_OVER), 0)
 
     def test_a_program_that_still_works_or_has_lost_only_its_bridge_is_left_alone(self):
-        busy = "import time\nend = time.time() + 4\nwhile time.time() < end: pass\nraise SystemExit(7)"
-        self.assertEqual(self.exit_of(busy, SESSION_OVER), 7)
+        busy = "import time\nend = time.time() + 8\nwhile time.time() < end: pass\nraise SystemExit(7)"
+        # Three seconds: a Mac with other work gives the program less than a core.
+        self.assertEqual(self.exit_of(busy, SESSION_OVER, patience=3), 7)
         self.assertEqual(self.exit_of("import time; time.sleep(3); raise SystemExit(7)", 1), 7)
 
     def steps_of(self, *lines):

@@ -89,6 +89,21 @@ if ! xcrun --sdk macosx --find swiftc >/dev/null 2>&1; then
 fi
 swift=$(xcrun swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\).*/\1/p' | head -1)
 [[ "${swift:-0}" -ge 6 ]] || stop "This needs Swift 6 (Xcode or Command Line Tools 16 or later). Install the update in System Settings > General > Software Update."
+# In the SDK of macOS 27 @State is a macro, and its plugin comes only with the full Xcode. The Command Line Tools
+# usually hold the SDK of macOS 26 as well, which does without.
+swiftui_works() {
+    printf 'import SwiftUI\nstruct Probe: View { @State private var on = false; var body: some View { Toggle("", isOn: $on) } }\n' \
+        | xcrun --sdk "$1" swiftc -swift-version 5 -target arm64-apple-macos14.0 -parse-as-library -typecheck - >/dev/null 2>&1
+}
+export PORT_SDK=macosx
+if ! swiftui_works "$PORT_SDK"; then
+    PORT_SDK=""
+    for sdk in "$(xcode-select -p)"/SDKs/MacOSX2[56].*.sdk; do
+        [[ -d "$sdk" ]] && swiftui_works "$sdk" && PORT_SDK="$sdk"
+    done
+    [[ -n "$PORT_SDK" ]] || stop "These Command Line Tools cannot compile SwiftUI. Install Xcode, open it once, then run: sudo xcode-select -s /Applications/Xcode.app"
+    export SDKROOT="$PORT_SDK"  # for swift build and cargo
+fi
 
 [[ -x /opt/homebrew/bin/brew ]] && PATH="$PATH:/opt/homebrew/bin"
 [[ -d "$HOME/.cargo/bin" ]] && PATH="$PATH:$HOME/.cargo/bin"
