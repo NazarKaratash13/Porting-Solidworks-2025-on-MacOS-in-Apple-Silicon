@@ -3,9 +3,10 @@
 //!   port-cli l10n-check [--swift DIR]      validate every catalog; with --swift also keys used in Swift code
 //!   port-cli call METHOD [JSON]            call any core method (same as the app)
 //!   port-cli feed-sign PAYLOAD.json KEY    sign a test feed with a 32-byte key file (never the release key)
+//!   port-cli document-check FILE...        how a project history would store SOLIDWORKS documents (reads only)
 //!   port-cli catalog-doc-types             CFBundleDocumentTypes for Info.plist, as JSON
 
-use port_core::{api, catalog, i18n, updates};
+use port_core::{api, catalog, i18n, projects, updates};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::process::ExitCode;
@@ -41,6 +42,15 @@ fn main() -> ExitCode {
             let key: [u8; 32] = std::fs::read(&args[2]).expect("key").try_into().expect("32-byte key");
             println!("{}", updates::sign(&payload, &key, 2).unwrap());
             eprintln!("public key: {}", updates::public_key(&key));
+            ExitCode::SUCCESS
+        }
+        Some("document-check") => {
+            for path in &args[1..] {
+                let start = std::time::Instant::now();
+                let data = std::fs::read(path).expect("document");
+                let summary = projects::document::check(&data).expect("summary");
+                println!("{}", json!({"ms": start.elapsed().as_millis() as u64, "summary": summary}));
+            }
             ExitCode::SUCCESS
         }
         Some("catalog-doc-types") => {

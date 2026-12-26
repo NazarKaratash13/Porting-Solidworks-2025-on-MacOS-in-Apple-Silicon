@@ -16,7 +16,8 @@
 ├──────────────────────────────┴───────────────────────────────┤
 │ port-core (Rust, staticlib) — port_core_call(method, json)   │
 │   settings · recents · catalog · i18n · updates · kit ·      │
-│   legacy (миграция 0.7.x) · activity · launchlog · redact    │
+│   projects · legacy (миграция 0.7.x) · activity ·            │
+│   launchlog · redact                                         │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -29,7 +30,7 @@ char *port_core_call(const char *method, const char *json);   // → {"ok": …}
 void  port_core_free(char *);
 ```
 
-Методы перечислены в `core/port-core/src/api.rs`: `core.*`, `catalog.products`, `settings.*`, `programs.*`, `migration.*`, `recents.*`, `activity.grid`, `updates.*`, `kit.inspect`, `fs.disk_usage`, `report.redact`, `launchlog.summarize`.
+Методы перечислены в `core/port-core/src/api.rs`: `core.*`, `catalog.products`, `settings.*`, `programs.*`, `migration.*`, `recents.*`, `autorecover.*`, `projects.*`, `activity.grid`, `updates.*`, `kit.inspect`, `fs.disk_usage`, `report.redact`, `launchlog.summarize`.
 
 Как добавить метод:
 
@@ -45,7 +46,10 @@ void  port_core_free(char *);
 |---|---|---|
 | `settings.json` | папка данных | лаунчер (JSON merge patch, неизвестные ключи сохраняются) |
 | `recents.json` | папка данных | лаунчер; формат 0.7.x сохранён |
+| `projects.json`, `projects/<id>/` | папка данных | лаунчер: список проектов и история каждого ([PROJECTS.md](PROJECTS.md)) |
 | `programs-state.json` | папка данных | лаунчер (статусы, последний запуск) |
+| `autorecover-vault/` | папка данных | лаунчер: свои копии файлов автовосстановления SOLIDWORKS (до 10 на документ, до 2 ГБ, старше 30 дней удаляются, кроме последней) |
+| `autorecover-dismissed.json` | папка данных | лаунчер: что больше не предлагать восстановить |
 | `config.json`, `usage.json`, `session.json` | папка 0.7.x | движок (launch.py) — лаунчер только читает |
 
 Папка данных:
@@ -56,7 +60,7 @@ void  port_core_free(char *);
 
 ## Приложение
 
-- `AppModel` — единственный источник состояния: настройки, программы, страница, модальное окно, уведомление. Контроллеры с побочными действиями (`LaunchController`, `UpdateController`, `InstallerModel`) получают на него слабую ссылку; `FilesModel` хранит только состояние списка.
+- `AppModel` — единственный источник состояния: настройки, программы, страница, модальное окно, уведомление. Контроллеры с побочными действиями (`LaunchController`, `UpdateController`, `RecoveryController`, `InstallerModel`) получают на него слабую ссылку; `FilesModel` хранит только состояние списка.
 - `Router.swift` — `Page` (вкладки и страницы) и `Modal`. Новый экран = case + view в `Features/`.
 - `AppCommands.swift` — реестр сочетаний клавиш. Страница «Клавиатурные сокращения» строится из него, поэтому меню и справка не расходятся.
 - `SnapshotRunner` — `--snapshot DIR` рендерит каждый экран × язык × тему в PNG. Так проверяется вёрстка длинных языков без ручного прокликивания.

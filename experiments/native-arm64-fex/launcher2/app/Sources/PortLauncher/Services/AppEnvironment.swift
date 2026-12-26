@@ -18,6 +18,8 @@ struct AppEnvironment: Sendable {
     /// The product id a feed must name (the bundle id of the production launcher).
     let updateProduct: String
     let repository: String?
+    /// Where failure reports go (a Sentry DSN); nil: this copy sends none.
+    let reportDSN: String?
     /// The 0.7.x launcher, if installed (for the "hand over to installed app" engine and migration notes).
     let legacyApp: URL?
     /// `--snapshot DIR`: render every screen to PNG files and quit (visual checks without screen recording).
@@ -80,6 +82,7 @@ struct AppEnvironment: Sendable {
             updateKeys: testBuild ? [] : (info["SWUpdateKeys"] as? [String] ?? info["PortUpdateKeys"] as? [String] ?? []),
             updateProduct: info["PortUpdateProduct"] as? String ?? legacyDefaultsDomain,
             repository: info["PortRepository"] as? String,
+            reportDSN: preview || testBuild ? nil : (info["PortReportDSN"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             legacyApp: legacyApp,
             snapshotFolder: snapshot,
             arguments: args

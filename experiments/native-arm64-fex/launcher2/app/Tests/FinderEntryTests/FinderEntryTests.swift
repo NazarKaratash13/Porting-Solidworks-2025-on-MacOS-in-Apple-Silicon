@@ -18,7 +18,7 @@ import Testing
         try JSONSerialization.data(withJSONObject: config).write(to: legacy.appendingPathComponent("config.json"))
         let env = AppEnvironment(isPreview: true, bundleID: "test.finder", appVersion: "test", build: "test", coreVersion: Core.version,
             dataFolder: root.appendingPathComponent("data"), legacyFolder: legacy, logsFolder: root.appendingPathComponent("logs"),
-            home: root, updateFeeds: [], updateKeys: [], updateProduct: "test", repository: nil, legacyApp: nil,
+            home: root, updateFeeds: [], updateKeys: [], updateProduct: "test", repository: nil, reportDSN: nil, legacyApp: nil,
             snapshotFolder: nil, arguments: ["--simulate"])
         let model = AppModel(env: env)
         // No migration from real NSUserDefaults; no updates or live SOLIDWORKS. Only temp roots.

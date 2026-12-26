@@ -12,6 +12,7 @@ public final class PortBackend {
     private let engine = Engine()
     private let printing = DrawingPrint()
     private let updates = LauncherUpdates()
+    private let windowCapture = WindowCapture()
 
     public init() {}
 
@@ -28,6 +29,13 @@ public final class PortBackend {
         }
         .removeDuplicates()
         .eraseToAnyPublisher()
+    }
+
+    /// The steps of the start as launch.py wrote them, and whether the documents have reached SOLIDWORKS.
+    public var progress: AnyPublisher<(steps: String, documentsSent: Bool), Never> {
+        engine.$launchSteps.combineLatest(engine.$documentsSent)
+            .map { (steps: $0, documentsSent: $1) }
+            .eraseToAnyPublisher()
     }
 
     public func restore() async {
@@ -137,6 +145,14 @@ public final class PortBackend {
         engine.alert = nil
         await updates.goBack(engine: engine)
         return engine.alert
+    }
+
+    /// A PNG of a window the user picks in the picker of macOS (no permission to record the screen); nil: cancelled.
+    public func pictureOfWindow() async throws -> Data? {
+        let image: CGImage? = try await withCheckedThrowingContinuation { done in
+            windowCapture.capture { done.resume(with: $0) }
+        }
+        return image.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     }
 
     public func printDrawing(savePDF: Bool) async -> String? {

@@ -25,14 +25,37 @@ struct SnapshotRunner {
         Shot(name: "settings") { $0.go(.settings) },
         Shot(name: "log") { $0.go(.log) },
         Shot(name: "shortcuts") { $0.go(.shortcuts) },
-        Shot(name: "activity") { $0.go(.files); $0.modal = .activity(product: "solidworks") },
+        Shot(name: "loading") {
+            $0.go(.files)
+            $0.launches.showExample([LaunchStep(step: "environment", state: "ok"), LaunchStep(step: "start", state: "running")], elapsed: 18)
+        },
+        Shot(name: "loading-slow") { $0.launches.showExample([LaunchStep(step: "start", state: "running")], elapsed: 80) },
+        Shot(name: "loading-ready") { $0.launches.showExample([LaunchStep(step: "ready", state: "ok")], state: .ready, elapsed: 34) },
+        Shot(name: "loading-failed") {
+            $0.launches.showExample([LaunchStep(step: "start", state: "error", code: "crashed")],
+                                    state: .failed(code: "crashed", detail: nil), elapsed: 12)
+        },
+        Shot(name: "activity") { $0.launches.clearExample(); $0.go(.files); $0.modal = .activity(product: "solidworks") },
         Shot(name: "update") { $0.modal = nil; $0.updates.simulateAvailable() },
         Shot(name: "launch-without-file") { $0.modal = .launchWithoutFile },
         Shot(name: "report") { $0.modal = .report },
+        Shot(name: "recovery") { $0.recovery.showExample() },
         Shot(name: "welcome") { m in
             m.modal = (try? CoreAPI.migrationPlan(defaults: SystemServices.legacyDefaults())).map { .welcome($0) }
         },
-        Shot(name: "end") { $0.modal = nil },
+        Shot(name: "projects") { $0.modal = nil; $0.projects.showExample(); $0.go(.files) },
+        Shot(name: "projects-missing") { $0.projects.selectionID = "c" },
+        Shot(name: "project-files") { m in m.projects.open(m.projects.list[0], file: "Body.SLDPRT") },
+        Shot(name: "project-history") { $0.projects.tab = .history; $0.projects.versionID = "v11" },
+        Shot(name: "project-settings") { m in m.modal = .projectSettings(m.projects.list[0]) },
+        Shot(name: "project-new") { $0.modal = .newProject(nil) },
+        Shot(name: "project-restore") { m in
+            m.modal = .restoreVersion(RestoreRequest(project: m.projects.list[0], version: m.projects.versions[6], paths: nil))
+        },
+        Shot(name: "project-open-files") { m in
+            m.modal = .closeFiles(RestoreRequest(project: m.projects.list[0], version: m.projects.versions[6], paths: nil))
+        },
+        Shot(name: "end") { $0.modal = nil; $0.projects.close(); $0.projects.section = .recent },
     ]
 
     func run() async {

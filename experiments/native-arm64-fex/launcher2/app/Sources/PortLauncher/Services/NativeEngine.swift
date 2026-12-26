@@ -15,6 +15,7 @@ final class NativeEngine: PortEngine {
     let backend = PortBackend()
     private var launches: [UUID: AnyCancellable] = [:]
     private var products: [UUID: String] = [:]
+    private var activity: AnyCancellable?
     nonisolated let kind = "python"
     /// `prepare` works, but SOLIDWORKS started no faster after it (33.8 s against 33.7, 25 December 2026), so the
     /// launcher does not offer it.
@@ -78,16 +79,29 @@ final class NativeEngine: PortEngine {
             return
         }
         var active = false
-        // Once its window is up, a failure is a quit of a running program, not a failed start.
+        // Once SOLIDWORKS is ready, a failure is a quit of a running program, not a failed start.
         var running = false
-        launches[request.id] = backend.states.sink { state in
+        var told: [LaunchStep] = []
+        launches[request.id] = backend.states.combineLatest(backend.progress).sink { state, progress in
             switch state {
-            case .starting:
+            case .starting, .running:
                 active = true
-            case .running:
-                active = true
-                running = true
-                events.yield(.ready)
+                guard !running else { return }
+                let steps = CoreAPI.launchSteps(progress.steps)
+                running = StartProgress.isReady(steps, hasWindow: state == .running)
+                // A document for a SOLIDWORKS that was ready before: its start is not part of this launch.
+                if !(running && told.isEmpty) {
+                    var now = steps.isEmpty ? [LaunchStep(step: "environment", state: "running")] : steps
+                    if request.document != nil && progress.documentsSent && !told.contains(where: { $0.step == "document_sent" }) {
+                        now.append(LaunchStep(step: "document_sent", state: "ok"))
+                    }
+                    for step in now where !told.contains(where: { $0.step == step.step && $0.state == step.state }) {
+                        told.removeAll { $0.step == step.step }
+                        told.append(step)
+                        events.yield(.step(step))
+                    }
+                }
+                if running { events.yield(.ready) }
             case .idle:
                 if active {
                     events.yield(.exited)
@@ -110,6 +124,15 @@ final class NativeEngine: PortEngine {
 
     func bringToFront(_ program: Program) async {
         if program.product == "solidworks" { backend.showSolidworks() }
+    }
+
+    func solidworksActivity() async -> AsyncStream<Bool> {
+        let (stream, values) = AsyncStream.makeStream(of: Bool.self)
+        activity = backend.states
+            .map { $0 == .starting || $0 == .running }
+            .removeDuplicates()
+            .sink { values.yield($0) }
+        return stream
     }
 
     nonisolated func prepare(_ program: Program) -> AsyncStream<PrepareEvent> {

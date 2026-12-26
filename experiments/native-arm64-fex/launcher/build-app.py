@@ -54,7 +54,7 @@ EXCHANGE = {"public.step": ["step", "stp"], "public.iges": ["iges", "igs"], "com
 ENGINE = ("launch.py", "launcher_runtime.py", "product.py", "programs.py", "windows_image.py", "menu_icons.py",
           "design_tables.py", "design_table_texts.py", "embedded_table.py", "solidworks_com.py", "workbook.py",
           "ansys_student.py", "native_images.py", "setup_media.py", "setup_webview.py", "runtime.lock.json",
-          "drawing_pdf.py", "mac_apps.py", "cad-open.sh", "disk_budget.py", "install_sources.py", "warmup.py",
+          "drawing_pdf.py", "mac_apps.py", "cad-open.sh", "disk_budget.py", "install_sources.py", "warmup.py", "incidents.py",
           "install_sources.json")
 LANGUAGES = ["en", "ru", "uk", "zh-Hans", "de", "fr", "es", "ja", "pt-BR"]
 RELEASE = json.loads((HERE / "release.json").read_text())
@@ -145,12 +145,13 @@ def info_plist(version, test=False):
         "SWProjectURL": PROJECT,
         "SWUpdateFeeds": [FEED],
         "SWUpdateKeys": RELEASE["update_keys"],
+        "PortReportDSN": RELEASE["report_dsn"],
     }
     if test:
         # Beside the installed launcher: other name and identifier, no updates, and Finder keeps sending
         # documents to the installed one (Engine.swift reads SWTestBuild for its own folders).
         plist.update({"CFBundleDisplayName": "SOLIDWORKS 2025 Test", "CFBundleName": "SOLIDWORKS 2025 Test",
-                      "CFBundleIdentifier": BUNDLE_ID + TEST_SUFFIX, "SWTestBuild": True, "SWUpdateFeeds": [], "SWUpdateKeys": []})
+                      "CFBundleIdentifier": BUNDLE_ID + TEST_SUFFIX, "SWTestBuild": True, "SWUpdateFeeds": [], "SWUpdateKeys": [], "PortReportDSN": ""})
         for kind in plist["CFBundleDocumentTypes"]:
             kind["LSHandlerRank"] = "None"
     return plist
@@ -170,7 +171,7 @@ def build_launcher(output, staging, quicklook, objects, jobs):
     launcher = FEX / "launcher2"
     rust = Path(os.environ.get("CARGO_TARGET_DIR", staging / "rust")).resolve()
     sp.run(["cargo", "build", "--locked", "--release", "--manifest-path", launcher / "core/Cargo.toml",
-            "--target-dir", rust], check=True)
+            "--target-dir", rust], env=os.environ | {"MACOSX_DEPLOYMENT_TARGET": "14.0"}, check=True)
     env = os.environ | {"PORT_RUST_LIBRARY_DIR": str(rust / "release"), "PORT_BACKEND_DIR": str(backend),
                         "PORT_QUICKLOOK_HEADERS": str(quicklook)}
     build = ["swift", "build", "--package-path", launcher / "app", "--scratch-path", staging / "swift",
@@ -299,6 +300,10 @@ def main():
                 "-Wl,--no-insert-timestamp", FEX / "com-bridge/sw_bridge.c", "-o", com_bridge,
                 "-lole32", "-loleaut32", "-luuid", "-luser32"], check=True)
         manifest["com_bridge_sha256"] = digest(com_bridge)
+        watcher = native / "SwWatch.exe"
+        sp.run([args.pe_compiler, "-municode", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-s", "-Wl,--no-insert-timestamp",
+                FEX / "incident-recorder/sw_watch.c", "-o", watcher, "-luser32"], check=True)
+        manifest["watcher_sha256"] = digest(watcher)
         rebuilt = "winemac.so, win32u.so, ntdll.so, wineserver, mshtml.dll, user32.dll" + (
             " and ntdll.dll" if "ntdll_pe_sha256" in manifest else "")
         manifest["layout"] = (f"rebuilt {rebuilt} of the pinned MetalSharp Wine; "
@@ -319,6 +324,8 @@ def main():
             "engine/compat: Wine builds of wbemprox and msvcp140_atomic_wait (LGPL-2.1) and the WPF shutdown "
             "helper (GCC Runtime Library Exception); glu32 (when present): Wine's glu32 (LGPL-2.1) with the NURBS "
             "renderer of Mesa GLU 9.0.3 (SGI Free Software License B 2.0, licenses/SGI-B-2.0.txt).\n"
+            "The launcher contains libgit2 (GPL-2.0 with a linking exception, licenses/libgit2-COPYING.txt) and "
+            "the zlib compressor (licenses/zlib.txt).\n"
             f"Source: {PROJECT}\n")
 
         identity = ["--sign", args.identity] if args.identity else ["--sign", "-"]

@@ -86,6 +86,8 @@ protocol PortEngine: Sendable {
     @MainActor func launch(_ request: LaunchRequest) -> AsyncStream<LaunchEvent>
     func stop(_ request: UUID) async
     func bringToFront(_ program: Program) async
+    /// Whether SOLIDWORKS runs: the state now, then every change, also of a session this launcher did not start.
+    func solidworksActivity() async -> AsyncStream<Bool>
     func prepare(_ program: Program) -> AsyncStream<PrepareEvent>
     func install(_ plan: InstallPlan) -> AsyncStream<InstallEvent>
     func showInstallerWizard() async
@@ -108,4 +110,9 @@ extension PortEngine {
     func keptFolders() async -> [KeptFolder] { [] }
     func restore(_ kept: KeptFolder) async -> String? { nil }
     func discard(_ kept: KeptFolder) async -> String? { nil }
+}
+
+extension PortEngine {
+    /// An engine that does not see SOLIDWORKS.
+    func solidworksActivity() async -> AsyncStream<Bool> { AsyncStream { $0.finish() } }
 }

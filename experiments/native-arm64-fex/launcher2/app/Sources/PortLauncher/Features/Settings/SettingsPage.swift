@@ -86,6 +86,14 @@ struct LauncherColumn: View {
                                          set: { model.update(["launcher": ["check_updates": $0]]) }))
                     .toggleStyle(PortSwitchStyle()).labelsHidden()
             }
+            if model.env.reportDSN != nil {
+                SettingsRow(title: t("settings.reports"), detail: t("settings.reports.detail")) {
+                    PortSegmented(options: ["ask", "always", "never"],
+                                  selection: Binding(get: { launcher.reports ?? "ask" },
+                                                     set: { model.update(["launcher": ["reports": $0]]) }),
+                                  title: { t("settings.reports.\($0)") }, width: 260)
+                }
+            }
             SettingsRow(title: t("settings.finder_thumbnails"), showsDivider: true) {
                 Toggle("", isOn: Binding(get: { launcher.finderIntegration },
                                          set: { model.update(["launcher": ["finder_integration": $0]]) }))
@@ -297,13 +305,10 @@ struct SupportColumn: View {
 
     var body: some View {
         SettingsGroup(title: t("settings.support")) {
-            // In some languages the three do not fit in one row.
+            // In some languages the two do not fit in one row.
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: Space.s) { logs; activity; report }
-                VStack(alignment: .leading, spacing: Space.s) {
-                    HStack(spacing: Space.s) { logs; activity }
-                    report
-                }
+                HStack(spacing: Space.s) { logs; report }
+                VStack(alignment: .leading, spacing: Space.s) { logs; report }
             }
             .buttonStyle(.port(.secondary, .small))
             .padding(.vertical, Space.m)
@@ -312,12 +317,6 @@ struct SupportColumn: View {
 
     private var logs: some View {
         Button { model.openLogs() } label: { IconLabel(title: t("support.logs"), systemImage: "doc.text.magnifyingglass") }
-    }
-
-    private var activity: some View {
-        Button { model.modal = .activity(product: model.focusProduct?.id ?? "solidworks") } label: {
-            IconLabel(title: t("support.activity_short"), systemImage: "square.grid.3x3.fill")
-        }
     }
 
     private var report: some View {

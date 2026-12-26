@@ -12,6 +12,7 @@ struct ReportDialog: View {
     @State private var includeLogs = true
     @State private var includeSystem = true
     @State private var saving = false
+    @State private var picture: URL?
 
     var body: some View {
         Dialog(title: t("report.title"), subtitle: t("report.subtitle"), width: 600) {
@@ -36,6 +37,8 @@ struct ReportDialog: View {
                     check($includeSystem, t("report.include_system"))
                 }
 
+                if model.env.reportDSN != nil { PictureField(picture: $picture) }
+
                 Text(t("report.preview")).font(Typography.caption).foregroundStyle(Palette.sub)
                 ScrollView {
                     Text(report).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Palette.ink)
@@ -50,7 +53,11 @@ struct ReportDialog: View {
             Button(t("action.copy")) { copy() }.buttonStyle(.plainText)
             Button(t("report.save")) { save() }.buttonStyle(.secondary).disabled(saving)
             if model.env.repository != nil {
-                Button(t("report.github")) { openGitHub() }.buttonStyle(.primary)
+                Button(t("report.github")) { openGitHub() }.buttonStyle(model.env.reportDSN == nil ? .primary : .secondary)
+            }
+            if model.env.reportDSN != nil {
+                Button(t("incident.send")) { send() }.buttonStyle(.primary)
+                    .disabled(saving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }
@@ -120,6 +127,16 @@ struct ReportDialog: View {
             } else {
                 model.show(notice: t("error.generic"))
             }
+        }
+    }
+
+    /// What the user wrote comes first: its first line is the title of the report.
+    private func send() {
+        saving = true
+        let words = CoreAPI.redact(text, names: [NSFullUserName(), NSUserName()])
+        Task {
+            if await model.incidents.send(nil, comment: words + "\n\n" + report, picture: picture) { model.modal = nil }
+            saving = false
         }
     }
 

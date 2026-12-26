@@ -41,8 +41,11 @@ final class ThumbnailStore {
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         let request = QLThumbnailGenerator.Request(fileAt: entry.url, size: CGSize(width: size.rawValue, height: size.rawValue * 0.8),
                                                    scale: scale, representationTypes: .thumbnail)
-        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { representation, _ in
-            let image = representation?.nsImage
+        // Quick Look answers on a queue of its own. Without @Sendable, Swift 6 with an older SDK takes the closure
+        // for one of the main actor, and the launcher dies at the first picture.
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { @Sendable representation, _ in
+            // Made here and handed over once; older SDKs do not know that NSImage is Sendable.
+            nonisolated(unsafe) let image = representation?.nsImage
             Task { @MainActor in
                 self.pending.remove(k)
                 if let image {

@@ -72,6 +72,15 @@ jobs:
           swift build --package-path app --arch arm64
           swift test --package-path app --arch arm64
           PORT_TEST_FINDER_ENTRY=1 swift test --package-path app --arch arm64 --filter FinderEntryTests
+      - name: Pictures of the start strip and the Files page
+        run: |
+          scripts/build.sh --debug
+          scripts/screens.sh "$RUNNER_TEMP/screens" files,loading,loading-slow,loading-ready,loading-failed,settings ru,de,en
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-screens
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: error
 
   native-partitions:
     runs-on: macos-15

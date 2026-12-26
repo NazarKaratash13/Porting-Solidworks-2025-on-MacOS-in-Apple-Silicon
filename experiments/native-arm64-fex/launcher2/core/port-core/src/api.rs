@@ -2,7 +2,7 @@
 //! [`dispatch`], add a Swift wrapper in `PortKit/CoreAPI.swift`. Arguments and results are JSON.
 
 use crate::state::{self, Roots};
-use crate::{activity, autorecover, catalog, drawings, fsx, i18n, kit, launchlog, legacy, recents, redact, settings, updates};
+use crate::{activity, autorecover, catalog, drawings, fsx, i18n, incidents, kit, launchlog, legacy, projects, recents, redact, settings, updates};
 use crate::{CoreError, CoreResult, CORE_VERSION};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
@@ -16,6 +16,10 @@ fn arg<T: DeserializeOwned>(args: &Value, key: &str) -> CoreResult<T> {
 
 fn opt<T: DeserializeOwned>(args: &Value, key: &str) -> Option<T> {
     args.get(key).cloned().and_then(|v| serde_json::from_value(v).ok())
+}
+
+fn whole<T: DeserializeOwned>(args: &Value) -> CoreResult<T> {
+    serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))
 }
 
 fn to<T: serde::Serialize>(v: T) -> CoreResult<Value> {
@@ -135,13 +139,17 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             to(true)
         }
 
-        "autorecover.scan" => {
+        "autorecover.scan" | "autorecover.documents" => {
             let roots = state::roots()?;
             let list = legacy::programs(&roots, &settings::load(&roots)?);
             let drives = session_drives(&roots, &list);
             let recent: Vec<String> =
                 recents::list(&roots, &list.programs, &drives, 4 * recents::LIMIT).into_iter().map(|e| e.path).collect();
-            to(autorecover::scan(&roots, &list.programs, &drives, &recent))
+            if method == "autorecover.documents" {
+                to(autorecover::documents(&roots, &list.programs, &drives, &recent))
+            } else {
+                to(autorecover::scan(&roots, &list.programs, &drives, &recent))
+            }
         }
         "autorecover.restore" => {
             let req: autorecover::RestoreRequest = serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?;
@@ -162,6 +170,10 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             }
             to(path)
         }
+        "autorecover.running" => {
+            let roots = state::roots()?;
+            to(autorecover::any_running(&legacy::programs(&roots, &settings::load(&roots)?).programs))
+        }
         "autorecover.dismiss" => {
             autorecover::dismiss(&state::roots()?, &arg::<Vec<String>>(args, "ids")?)?;
             to(true)
@@ -174,13 +186,70 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
             } else {
                 serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?
             };
-            to(autorecover::snapshot(&roots, &list.programs, &session_drives(&roots, &list), &policy)?)
+            let drives = session_drives(&roots, &list);
+            let recent = || recents::list(&roots, &list.programs, &drives, 4 * recents::LIMIT).into_iter().map(|e| e.path).collect();
+            to(autorecover::snapshot(&roots, &list.programs, &drives, &policy, recent)?)
         }
         "autorecover.status" => {
             let roots = state::roots()?;
             let list = legacy::programs(&roots, &settings::load(&roots)?);
             to(autorecover::status(&list.programs, &session_drives(&roots, &list)))
         }
+
+        "projects.list" => to(projects::list(&state::roots()?)?),
+        "projects.inspect" => to(projects::inspect(&state::roots()?, &arg::<String>(args, "path")?)?),
+        "projects.outside_parts" => to(projects::outside_parts(&state::roots()?, &arg::<String>(args, "path")?)?),
+        "projects.create" => to(projects::create(&state::roots()?, &whole(args)?)?),
+        "projects.update" => to(projects::update(&state::roots()?, &arg::<String>(args, "project")?, &whole(args)?)?),
+        "projects.remove" => {
+            projects::remove(&state::roots()?, &arg::<String>(args, "project")?, arg(args, "forget")?)?;
+            to(true)
+        }
+        "projects.status" => to(projects::status(&state::roots()?, &arg::<String>(args, "project")?)?),
+        "projects.save" => to(projects::save(
+            &state::roots()?,
+            &arg::<String>(args, "project")?,
+            &opt::<String>(args, "comment").unwrap_or_default(),
+            &opt::<String>(args, "author").unwrap_or_default(),
+        )?),
+        "projects.autosave" => to(projects::autosave(
+            &state::roots()?,
+            &arg::<String>(args, "project")?,
+            &opt::<String>(args, "author").unwrap_or_default(),
+        )?),
+        "projects.versions" => {
+            to(projects::versions(&state::roots()?, &arg::<String>(args, "project")?, opt::<String>(args, "path").as_deref())?)
+        }
+        "projects.version_files" => to(projects::version_files(
+            &state::roots()?,
+            &arg::<String>(args, "project")?,
+            &arg::<String>(args, "version")?,
+            opt::<String>(args, "against").as_deref(),
+        )?),
+        "projects.annotate" => {
+            to(projects::annotate(&state::roots()?, &arg::<String>(args, "project")?, &arg::<String>(args, "version")?, &whole(args)?)?)
+        }
+        "projects.restore" => to(projects::restore::run(&state::roots()?, &arg::<String>(args, "project")?, &whole(args)?)?),
+        "projects.file" => to(projects::file(
+            &state::roots()?,
+            &arg::<String>(args, "project")?,
+            &arg::<String>(args, "version")?,
+            &arg::<String>(args, "path")?,
+        )?),
+        "projects.export" => {
+            projects::export(
+                &state::roots()?,
+                &arg::<String>(args, "project")?,
+                &arg::<String>(args, "version")?,
+                &arg::<String>(args, "to")?,
+            )?;
+            to(true)
+        }
+        "projects.progress" => to(projects::progress(&arg::<String>(args, "path")?)),
+        "projects.solidworks_running" => to(projects::scan::solidworks_running()),
+        "projects.history_size" => to(projects::history_size(&state::roots()?, &arg::<String>(args, "project")?)?),
+        "projects.compact" => to(projects::compact::run(&state::roots()?, &arg::<String>(args, "project")?, false)?),
+        "projects.free_space" => to(projects::free_space(&state::roots()?, &arg::<String>(args, "project")?)?),
 
         "activity.grid" => {
             let mut req: activity::GridRequest = serde_json::from_value(args.clone()).map_err(|e| CoreError::bad_args(e.to_string()))?;
@@ -211,6 +280,26 @@ pub fn dispatch(method: &str, args: &Value) -> CoreResult<Value> {
         "kit.inspect" => to(kit::inspect(&arg::<String>(args, "path")?)?),
         "fs.disk_usage" => to(fsx::disk_usage(Path::new(&arg::<String>(args, "path")?))),
         "report.redact" => to(redact::redact(&arg::<String>(args, "text")?, &opt::<Vec<String>>(args, "names").unwrap_or_default())),
+        "incidents.list" => to(incidents::list(&state::roots()?)),
+        "incidents.mark" => {
+            incidents::mark(&state::roots()?, &arg::<String>(args, "id")?, &arg::<String>(args, "state")?)?;
+            to(true)
+        }
+        "incidents.preview" => {
+            to(incidents::preview(&state::roots()?, &arg::<String>(args, "id")?, &opt::<Vec<String>>(args, "names").unwrap_or_default())?)
+        }
+        "incidents.report" => to(incidents::report(
+            &state::roots()?,
+            &incidents::Request {
+                dsn: &arg::<String>(args, "dsn")?,
+                id: opt::<String>(args, "id").as_deref(),
+                comment: &opt::<String>(args, "comment").unwrap_or_default(),
+                names: &opt::<Vec<String>>(args, "names").unwrap_or_default(),
+                picture: opt::<String>(args, "picture").as_deref().map(Path::new),
+                language: &opt::<String>(args, "language").unwrap_or_default(),
+                version: &opt::<String>(args, "version").unwrap_or_default(),
+            },
+        )?),
         "launchlog.summarize" => {
             let text = match opt::<String>(args, "path") {
                 Some(p) => std::fs::read_to_string(p).map_err(|e| CoreError::io("log", e))?,

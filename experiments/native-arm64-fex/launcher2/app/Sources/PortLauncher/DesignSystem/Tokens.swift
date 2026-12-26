@@ -29,6 +29,7 @@ enum Metrics {
     static let windowMinimum = CGSize(width: 980, height: 640)
     static let installerSize = CGSize(width: 920, height: 608)
     static let topBarHeight: CGFloat = 62
+    static let launchStripHeight: CGFloat = 52
     static let trafficLightsInset: CGFloat = 78
     /// The files column; the inspector takes the rest.
     static let fileColumn: CGFloat = 546
@@ -103,6 +104,14 @@ enum Palette {
         Color(light: 0xe79a86, dark: 0x8a3226),
         Color(light: 0xd2604a, dark: 0xc23b2a),
         Color(light: 0xa63626, dark: 0xff4a3d),
+    ]
+    /// The same levels for thin bars on a button, where the low ones of `heat` cannot be told from it.
+    static let bars: [Color] = [
+        Color(light: 0xb4b8bc, dark: 0x7a7d82),
+        Color(light: 0xf3c9be, dark: 0xa34a3c),
+        Color(light: 0xe79a86, dark: 0xd2523f),
+        Color(light: 0xd2604a, dark: 0xd2523f),
+        Color(light: 0xa63626, dark: 0xff6a5a),
     ]
 }
 
