@@ -249,7 +249,7 @@ class DesignTableHandlerTests(unittest.TestCase):
             requests.mkdir()
             seen, opened = [], []
             application = object()
-            bridge = type("Bridge", (), {"ready": lambda self: True, "release": lambda self: None,
+            bridge = type("Bridge", (), {"ready": lambda self: True, "release": lambda self: None, "let_go": lambda self: None,
                                          "application": application})()
             tables = dt.DesignTables(lambda: bridge, lambda path: None, dt.Words(), Path(root) / "state",
                                      (requests,), lambda: {},
