@@ -139,6 +139,11 @@ class Bridge:
         if handles:
             self.request("release", 30, handles=handles)
 
+    def let_go(self):
+        """Hold nothing of SOLIDWORKS until the next `ready`, which connects again."""
+        self.handles.clear()
+        self.request("disconnect", 30)
+
     def close(self):
         try:
             # The bridge lets go of SOLIDWORKS and quits at the end of its input, even in the middle of a call.

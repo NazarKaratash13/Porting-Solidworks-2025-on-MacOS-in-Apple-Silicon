@@ -84,6 +84,7 @@ LOOK, LOOK_BLIND, LOOK_AGAIN = 5, 1, 10
 TICK, QUIET = 0.1, 0.12  # how often input is checked while a table is open in Excel, and the pause that ends it
 SLOW, PATIENCE = 5, 3  # a model that takes longer to change waits for this pause in the input
 MOST_TIMEOUTS, AFTER_TIMEOUTS = 2, 60  # answers missed in a row before SOLIDWORKS is let go, and seconds until the next try
+IDLE = 5  # seconds between looks for a model with a known table while none is open
 MARGIN, MOST_CELLS = (20, 5), 20000  # rows and columns read beyond the saved table; a larger one waits for a save
 NOT_FEATURES = re.compile(r"Folder$|Light$|Cabinet$|^(OriginProfileFeature|RefPlane|RefAxis|RefPoint|CoordSys|MateGroup|"
                           r"Reference|ReferencePattern|ProfileFeature|3DProfileFeature|Attribute|AnnotationViewFeat|"
@@ -989,6 +990,10 @@ class DesignTables:
         starting = time.monotonic() < self.documents_due and self.open_documents is None
         tables_enabled = self.options().get("enabled", True) is not False
         if not (self.requested() or tables_enabled and (self.unsaved or self.links and not starting)):
+            if self.bridge:
+                self.disconnect()  # nothing to wait for: SOLIDWORKS is not held for the rest of the session
+            return
+        if not self.requested() and not self.busy and time.monotonic() < self.documents_due:
             return
         if self.bridge is None:
             self.bridge = self.start_bridge()
@@ -1025,7 +1030,17 @@ class DesignTables:
         except BaseException:
             self.bridge.release()
             raise
-        self.bridge.release()
+        if self.busy:
+            self.bridge.release()
+        else:
+            self.documents_due = max(self.documents_due, time.monotonic() + IDLE)
+            self.open_documents = ()  # a model closed and opened again in between counts as opened
+            self.bridge.let_go()
+
+    @property
+    def busy(self):
+        """Whether a table is being followed, or a model waits for its first save."""
+        return bool(self.unsaved or any(link.active for link in self.links.values()))
 
     def requested(self):
         return [path for folder in self.requests if folder.is_dir() for path in sorted(folder.glob("*.request"))]

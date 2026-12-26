@@ -93,6 +93,15 @@ class BridgeTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 7)
         self.expect(RELEASED)
 
+    def test_it_lets_go_and_connects_again(self):
+        bridge = self.bridge()
+        for _ in range(2):
+            bridge.let_go()
+            self.expect(RELEASED)
+            self.assertTrue(bridge.ready())
+            self.assertEqual(bridge.application.call("RevisionNumber"), "33.5.0")
+            self.expect(HELD)
+
     def test_the_end_of_the_session_ends_the_wait(self):
         bridge = self.bridge()
         bridge.wanted = lambda: False

@@ -120,7 +120,8 @@ class ServiceTests(unittest.TestCase):
 
     def start(self):
         bridge = FakeCalls()
-        bridge.application, bridge.release, bridge.close = self.application, lambda: None, lambda: None
+        bridge.application, bridge.release, bridge.close = self.application, lambda: None, lambda: self.held.append("closed")
+        bridge.let_go, self.held = lambda: self.held.append("let go"), []
         self.ready = True
         bridge.ready = lambda: self.ready
         service = dt.DesignTables(lambda: bridge, lambda path: self.folder / path.split("\\")[-1], WORDS,
@@ -532,6 +533,7 @@ class ServiceTests(unittest.TestCase):
         def bridge():
             started.append(FakeCalls())
             started[-1].application, started[-1].release = self.application, lambda: None
+            started[-1].let_go = lambda: None
             started[-1].close = lambda: closed.append(1)
 
             def ready():
@@ -568,6 +570,34 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.step()
         self.assertEqual(released, [1])
+
+    def test_solidworks_is_not_held_after_an_unsaved_model_was_closed(self):
+        self.service.links.clear()
+        self.document.answers.update(GetPathName="", GetTitle="Part1")
+        self.request()
+        self.service.step()
+        self.assertEqual(self.held, [])  # waits for the save
+        self.application.answers["ActiveDoc"] = None  # closed instead
+        self.service.step()
+        self.assertEqual(self.held, ["let go"])
+        self.service.step()
+        self.assertEqual((self.held, self.service.bridge), (["let go", "closed"], None))
+
+    def test_solidworks_is_held_only_for_a_moment_while_no_table_is_open(self):
+        opened = self.application.answers["GetOpenDocumentByName"]
+        self.application.answers.update(GetOpenDocumentByName=None, ActiveDoc=None, GetDocumentCount=0)
+        self.step()
+        self.step()
+        self.assertEqual(self.held, ["let go"])
+        asked = len(self.application.log)
+        self.service.step()  # not yet time to look again
+        self.assertEqual((len(self.application.log), self.held), (asked, ["let go"]))
+        self.service.documents_due = 0
+        self.application.answers.update(GetOpenDocumentByName=opened, ActiveDoc=lambda: self.document, GetDocumentCount=1)
+        self.part["Small", "Width@Sketch1"] = 11.0
+        self.step()
+        self.assertEqual(self.shown()["Small", "Width@Sketch1"], 11.0)
+        self.assertEqual(self.held, ["let go"])
 
     def test_a_drawing_has_no_design_table(self):
         self.document.answers["GetType"] = 3
