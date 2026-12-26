@@ -463,6 +463,12 @@ fn folders_that_cannot_be_projects() {
 }
 
 #[test]
+#[ignore = "the process that open_documents_stop_a_restore starts"]
+fn stands_in_for_solidworks() {
+    std::thread::sleep(std::time::Duration::from_secs(30));
+}
+
+#[test]
 fn open_documents_stop_a_restore() {
     use std::os::unix::process::CommandExt;
     let p = Place::new("open");
@@ -475,10 +481,16 @@ fn open_documents_stop_a_restore() {
     // A process that looks like SOLIDWORKS to `ps`: called "wine", with the program in its arguments.
     let _alone = PROGRAMS.lock().unwrap();
     let program = p.dir.join("wine");
-    fs::copy("/bin/sleep", &program).unwrap();
+    // This test program itself: macOS 27 ends a copy of its own /bin/sleep at once.
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
     let mut fake = std::process::Command::new(&program)
         .arg0(r"C:\Program Files\SOLIDWORKS\SLDWORKS.exe")
-        .arg("30")
+        .args([
+            "--ignored",
+            "--exact",
+            "projects::tests::stands_in_for_solidworks",
+        ])
+        .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
     let blocked = p.restore(&id, &v1, None);
