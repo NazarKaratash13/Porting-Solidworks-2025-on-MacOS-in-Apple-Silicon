@@ -492,7 +492,11 @@ RELEASE_MODULES = {"winemac.so": "winemac", "win32u.so": "win32u", "ntdll.so": "
                    "aarch64-windows/user32.dll": "user32"}
 # Rebuilt only by newer releases; a package whose manifest lacks the module keeps the signed one.
 # ntdll.dll (ui-lab/CADNativeUI/build_pe.py ntdll) keeps FEX's list of executable memory with Wine's.
-OPTIONAL_RELEASE_MODULES = {"aarch64-windows/ntdll.dll": "ntdll_pe"}
+# windowscodecs.dll and kernelbase.dll make opening documents faster (windowscodecs-component-cache.patch,
+# kernelbase-last-locale.patch).
+OPTIONAL_RELEASE_MODULES = {"aarch64-windows/ntdll.dll": "ntdll_pe",
+                            "aarch64-windows/windowscodecs.dll": "windowscodecs",
+                            "aarch64-windows/kernelbase.dll": "kernelbase"}
 
 
 def release_modules(manifest):
@@ -986,6 +990,9 @@ def main():
                         help="Set SOLIDWORKS's Force RenderSystem option for the session (GL4 engine, RealView)")
     parser.add_argument("--gl-stats", action="store_true",
                         help="Log every presented frame's time to ~/Library/Logs/WineMetalGL (FPS measurement)")
+    parser.add_argument("--jit-names", action="store_true",
+                        help="FEX names its translated code in /tmp/perf-PID.map, so that tools/cadperf can tell "
+                             "which SOLIDWORKS function a sample is in (diagnostics; slower)")
     parser.add_argument("--gl-log", metavar="LEVELS",
                         help="WINEMETALGL_LOG levels for the session, such as wine:3,driver:2 (diagnostics)")
     parser.add_argument("--gl-env", metavar="NAME=VALUE", action="append", default=[],
@@ -1098,6 +1105,8 @@ def main():
         if not sep or not name.startswith(("WINEMETALGL_", "CADMETALGL_")):
             parser.error(f"--gl-env takes WINEMETALGL_NAME=VALUE or CADMETALGL_NAME=VALUE, not {item!r}")
         env[name] = value
+    if args.jit_names:
+        env["FEX_BLOCKJITNAMING"] = "1"
     if ui_experiment or native_ui:
         env["XDG_CACHE_HOME"] = str(lock_path.parent.parent / "cache")
     if args.taskpane_candidate:

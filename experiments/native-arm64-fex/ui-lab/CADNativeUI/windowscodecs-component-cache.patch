@@ -1,0 +1,290 @@
+--- a/dlls/windowscodecs/info.c
++++ b/dlls/windowscodecs/info.c
+@@ -39,9 +39,60 @@
+     LONG ref;
+     CLSID clsid;
+     HKEY classkey;
++    struct list values;
+     struct wine_rb_entry entry;
+ } ComponentInfo;
+ 
++/* A GUID or DWORD registry value of a component, read once. Components live as long as the
++ * component_info_cache, so decoding an image does not have to ask the server for them again. */
++struct cached_value
++{
++    struct list entry;
++    const WCHAR *name; /* string literal */
++    BOOL is_guid;
++    union
++    {
++        GUID guid;
++        DWORD dword;
++    } u;
++};
++
++static SRWLOCK cached_values_lock = SRWLOCK_INIT;
++
++static BOOL get_cached_value(ComponentInfo *info, const WCHAR *name, BOOL is_guid, void *result)
++{
++    struct cached_value *value;
++    BOOL found = FALSE;
++
++    AcquireSRWLockShared(&cached_values_lock);
++    LIST_FOR_EACH_ENTRY(value, &info->values, struct cached_value, entry)
++    {
++        if (value->is_guid != is_guid || wcscmp(value->name, name)) continue;
++        if (is_guid) *(GUID *)result = value->u.guid;
++        else *(DWORD *)result = value->u.dword;
++        found = TRUE;
++        break;
++    }
++    ReleaseSRWLockShared(&cached_values_lock);
++    return found;
++}
++
++/* Two threads may both add a value, which is harmless: the first entry is the one used. */
++static void add_cached_value(ComponentInfo *info, const WCHAR *name, BOOL is_guid, const void *data)
++{
++    struct cached_value *value;
++
++    if (!(value = malloc(sizeof(*value)))) return;
++    value->name = name;
++    value->is_guid = is_guid;
++    if (is_guid) value->u.guid = *(const GUID *)data;
++    else value->u.dword = *(const DWORD *)data;
++
++    AcquireSRWLockExclusive(&cached_values_lock);
++    list_add_tail(&info->values, &value->entry);
++    ReleaseSRWLockExclusive(&cached_values_lock);
++}
++
+ static void component_info_init(ComponentInfo *object, HKEY classkey,
+         REFGUID clsid, const IWICComponentInfoVtbl *vtbl)
+ {
+@@ -49,10 +100,15 @@
+     object->ref = 1;
+     object->classkey = classkey;
+     object->clsid = *clsid;
++    list_init(&object->values);
+ }
+ 
+ static void component_info_cleanup(ComponentInfo *info)
+ {
++    struct cached_value *value, *next;
++
++    LIST_FOR_EACH_ENTRY_SAFE(value, next, &info->values, struct cached_value, entry)
++        free(value);
+     RegCloseKey(info->classkey);
+ }
+ 
+@@ -97,6 +153,9 @@
+     if (!result)
+         return E_INVALIDARG;
+ 
++    if (get_cached_value(info, value, TRUE, result))
++        return S_OK;
++
+     ret = RegGetValueW(info->classkey, NULL, value, RRF_RT_REG_SZ|RRF_NOEXPAND, NULL,
+         guid_string, &cbdata);
+ 
+@@ -110,6 +169,7 @@
+     }
+ 
+     hr = CLSIDFromString(guid_string, result);
++    if (hr == S_OK) add_cached_value(info, value, TRUE, result);
+ 
+     return hr;
+ }
+@@ -123,6 +183,9 @@
+     if (!result)
+         return E_INVALIDARG;
+ 
++    if (get_cached_value(info, value, FALSE, result))
++        return S_OK;
++
+     ret = RegGetValueW(info->classkey, NULL, value, RRF_RT_DWORD, NULL,
+         result, &cbdata);
+ 
+@@ -132,6 +195,8 @@
+         return S_OK;
+     }
+ 
++    if (ret == ERROR_SUCCESS) add_cached_value(info, value, FALSE, result);
++
+     return HRESULT_FROM_WIN32(ret);
+ }
+ 
+@@ -2339,11 +2404,77 @@
+     return hr;
+ }
+ 
++/* The components registered in one category. The registry key stays open, so a single query of its
++ * modification time tells whether the list is still valid; enumerating it takes a server request for
++ * each component, for every image decoded and every metadata block in it. */
++struct component_list
++{
++    HKEY key;
++    FILETIME modif;
++    DWORD subkeys;
++    CLSID *clsids;
++    UINT count;
++};
++
++static struct component_list component_lists[ARRAY_SIZE(categories)];
++
++static void component_list_clear(struct component_list *list)
++{
++    if (list->key) RegCloseKey(list->key);
++    free(list->clsids);
++    memset(list, 0, sizeof(*list));
++}
++
++/* component_info_cache_cs must be held */
++static LONG component_list_load(const struct category *category, struct component_list *list)
++{
++    WCHAR path[128], guidstring[39];
++    FILETIME modif;
++    DWORD subkeys, i, size;
++    LONG res;
++
++    if (list->key)
++    {
++        res = RegQueryInfoKeyW(list->key, NULL, NULL, NULL, &subkeys, NULL, NULL, NULL, NULL, NULL, NULL, &modif);
++        if (res == ERROR_SUCCESS && subkeys == list->subkeys && !CompareFileTime(&modif, &list->modif))
++            return ERROR_SUCCESS;
++        component_list_clear(list);
++    }
++
++    StringFromGUID2(category->catid, guidstring, 39);
++    swprintf(path, ARRAY_SIZE(path), L"CLSID\\%s\\Instance", guidstring);
++    res = RegOpenKeyExW(HKEY_CLASSES_ROOT, path, 0, KEY_READ, &list->key);
++    if (res != ERROR_SUCCESS)
++    {
++        list->key = 0;
++        return res;
++    }
++
++    res = RegQueryInfoKeyW(list->key, NULL, NULL, NULL, &list->subkeys, NULL, NULL, NULL, NULL, NULL, NULL,
++                           &list->modif);
++    if (res == ERROR_SUCCESS && list->subkeys && !(list->clsids = malloc(list->subkeys * sizeof(*list->clsids))))
++        res = ERROR_OUTOFMEMORY;
++
++    for (i = 0; res == ERROR_SUCCESS && i < list->subkeys; i++)
++    {
++        size = ARRAY_SIZE(guidstring);
++        res = RegEnumKeyExW(list->key, i, guidstring, &size, NULL, NULL, NULL, NULL);
++        if (res == ERROR_SUCCESS && SUCCEEDED(CLSIDFromString(guidstring, &list->clsids[list->count])))
++            list->count++;
++    }
++    if (res == ERROR_NO_MORE_ITEMS || res == ERROR_MORE_DATA) res = ERROR_SUCCESS;
++    if (res != ERROR_SUCCESS) component_list_clear(list);
++    return res;
++}
++
+ void ReleaseComponentInfos(void)
+ {
++    unsigned int i;
+     ComponentInfo *info, *next_info;
+     WINE_RB_FOR_EACH_ENTRY_DESTRUCTOR(info, next_info, &component_info_cache, ComponentInfo, entry)
+         IWICComponentInfo_Release(&info->IWICComponentInfo_iface);
++    for (i = 0; i < ARRAY_SIZE(component_lists); i++)
++        component_list_clear(&component_lists[i]);
+ }
+ 
+ HRESULT get_decoder_info(REFCLSID clsid, IWICBitmapDecoderInfo **info)
+@@ -2569,25 +2700,15 @@
+     ComponentEnum *This;
+     ComponentEnumItem *item;
+     const struct category *category;
+-    HKEY clsidkey, catidkey, instancekey;
+-    WCHAR guidstring[39];
++    struct component_list *list;
+     LONG res;
+-    int i;
++    UINT i;
+     HRESULT hr=S_OK;
+-    CLSID clsid;
+ 
+     if (options) FIXME("ignoring flags %lx\n", options);
+ 
+-    res = RegOpenKeyExW(HKEY_CLASSES_ROOT, L"CLSID", 0, KEY_READ, &clsidkey);
+-    if (res != ERROR_SUCCESS)
+-        return HRESULT_FROM_WIN32(res);
+-
+     This = malloc(sizeof(ComponentEnum));
+-    if (!This)
+-    {
+-        RegCloseKey(clsidkey);
+-        return E_OUTOFMEMORY;
+-    }
++    if (!This) return E_OUTOFMEMORY;
+ 
+     This->IEnumUnknown_iface.lpVtbl = &ComponentEnumVtbl;
+     This->ref = 1;
+@@ -2595,48 +2716,30 @@
+     InitializeCriticalSectionEx(&This->lock, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO);
+     This->lock.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": ComponentEnum.lock");
+ 
++    EnterCriticalSection(&component_info_cache_cs);
+     for (category=categories; category->type && hr == S_OK; category++)
+     {
+         if ((category->type & componentTypes) == 0) continue;
+-        StringFromGUID2(category->catid, guidstring, 39);
+-        res = RegOpenKeyExW(clsidkey, guidstring, 0, KEY_READ, &catidkey);
+-        if (res == ERROR_SUCCESS)
++        list = &component_lists[category - categories];
++        res = component_list_load(category, list);
++        if (res != ERROR_SUCCESS)
+         {
+-            res = RegOpenKeyExW(catidkey, L"Instance", 0, KEY_READ, &instancekey);
+-            if (res == ERROR_SUCCESS)
+-            {
+-                i=0;
+-                for (;;i++)
+-                {
+-                    DWORD guidstring_size = 39;
+-                    res = RegEnumKeyExW(instancekey, i, guidstring, &guidstring_size, NULL, NULL, NULL, NULL);
+-                    if (res != ERROR_SUCCESS) break;
+-
+-                    item = malloc(sizeof(ComponentEnumItem));
+-                    if (!item) { hr = E_OUTOFMEMORY; break; }
+-
+-                    hr = CLSIDFromString(guidstring, &clsid);
+-                    if (SUCCEEDED(hr))
+-                    {
+-                        hr = CreateComponentInfo(&clsid, (IWICComponentInfo**)&item->unk);
+-                        if (SUCCEEDED(hr))
+-                            list_add_tail(&This->objects, &item->entry);
+-                    }
+-
+-                    if (FAILED(hr))
+-                    {
+-                        free(item);
+-                        hr = S_OK;
+-                    }
+-                }
+-                RegCloseKey(instancekey);
+-            }
+-            RegCloseKey(catidkey);
+-        }
+-        if (res != ERROR_SUCCESS && res != ERROR_NO_MORE_ITEMS)
+             hr = HRESULT_FROM_WIN32(res);
++            break;
++        }
++
++        for (i = 0; i < list->count; i++)
++        {
++            item = malloc(sizeof(ComponentEnumItem));
++            if (!item) { hr = E_OUTOFMEMORY; break; }
++
++            if (SUCCEEDED(CreateComponentInfo(&list->clsids[i], (IWICComponentInfo**)&item->unk)))
++                list_add_tail(&This->objects, &item->entry);
++            else
++                free(item);
++        }
+     }
+-    RegCloseKey(clsidkey);
++    LeaveCriticalSection(&component_info_cache_cs);
+ 
+     if (SUCCEEDED(hr))
+     {

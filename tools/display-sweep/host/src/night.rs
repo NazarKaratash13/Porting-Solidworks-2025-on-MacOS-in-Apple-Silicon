@@ -105,9 +105,9 @@ pub fn containing_window(rect: Rect, windows: &[CocoaWindow]) -> Option<(u32, [f
 }
 
 #[derive(Debug, Deserialize)]
-struct LauncherConfig {
-    runtime_app: PathBuf,
-    prefix: PathBuf,
+pub(crate) struct LauncherConfig {
+    pub runtime_app: PathBuf,
+    pub prefix: PathBuf,
 }
 
 pub struct Options {
@@ -147,7 +147,7 @@ pub struct Options {
     pub max_gb: u64,
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     Command::new("date")
         .arg("+%Y-%m-%d-%H%M%S")
         .output()
@@ -345,7 +345,7 @@ fn previous_report(out: &Path, current: &Path) -> Option<PathBuf> {
 }
 
 /// Every process of this Mac: pid and the full command line (`ps -axww`).
-fn processes() -> Vec<(u32, String)> {
+pub(crate) fn processes() -> Vec<(u32, String)> {
     Command::new("/bin/ps")
         .args(["-axww", "-o", "pid=,command="])
         .output()
@@ -363,7 +363,7 @@ fn processes() -> Vec<(u32, String)> {
         .unwrap_or_default()
 }
 
-const ENGINE: &str = "/Contents/Resources/engine/launch.py";
+pub(crate) const ENGINE: &str = "/Contents/Resources/engine/launch.py";
 
 /// The launcher app that started the running session: launch.py runs from inside its bundle as
 /// `python -E -s -B <app>/Contents/Resources/engine/launch.py --config …` (Engine.swift).
@@ -418,7 +418,7 @@ fn folders_inside(listing: &[u8], root: &Path) -> std::collections::BTreeSet<u32
     found
 }
 
-fn signal(pids: &[u32], name: &str) {
+pub(crate) fn signal(pids: &[u32], name: &str) {
     if !pids.is_empty() {
         let _ = Command::new("/bin/kill").arg(format!("-{name}")).args(pids.iter().map(u32::to_string)).status();
     }
@@ -569,7 +569,7 @@ fn license_window() -> bool {
 
 const LICENSE_NOTE: &str = "SOLIDWORKS открыл мастер активации лицензии; обход остановлен, в окне ничего не нажато, SOLIDWORKS не перезапускается. Закройте окно кнопкой «Отмена»";
 
-fn sldworks_running() -> bool {
+pub(crate) fn sldworks_running() -> bool {
     Command::new("/usr/bin/pgrep").args(["-i", "-f", "sldworks\\.exe"]).output().is_ok_and(|o| !o.stdout.is_empty())
 }
 

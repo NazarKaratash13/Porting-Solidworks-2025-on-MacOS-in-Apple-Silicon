@@ -1,0 +1,74 @@
+--- a/dlls/user32/hook.c
++++ b/dlls/user32/hook.c
+@@ -332,10 +332,62 @@
+  *
+  * Retrieve the hook procedure real value for a module-relative proc
+  */
++/* The modules of hook procedures found so far. Looking a module up for every call took the
++ * loader lock twice (GetModuleHandleExW, then FreeLibrary): a window event hook set in context
++ * for a whole process (CADMetalGL's, for child windows over GL views) ran on every window
++ * create, show and move, and each such call waited for whatever thread was loading a DLL.
++ * A module found once keeps the reference taken then, as Windows keeps the module of an
++ * in-context hook loaded in the process it hooks. The table only grows; a full table falls back
++ * to the lookup for each call. */
++static SRWLOCK hook_modules_lock = SRWLOCK_INIT;
++static struct { WCHAR *path; HMODULE module; } hook_modules[32];
++static unsigned int hook_module_count;
++
++static HMODULE known_hook_module( const WCHAR *module )
++{
++    HMODULE mod = 0;
++    unsigned int i;
++
++    AcquireSRWLockShared( &hook_modules_lock );
++    for (i = 0; i < hook_module_count; i++)
++        if (!wcscmp( hook_modules[i].path, module )) mod = hook_modules[i].module;
++    ReleaseSRWLockShared( &hook_modules_lock );
++    return mod;
++}
++
++/* Keep `mod` (with its reference) for `module`; FALSE when the caller still owns the reference. */
++static BOOL keep_hook_module( const WCHAR *module, HMODULE mod )
++{
++    BOOL kept = FALSE;
++    WCHAR *path;
++
++    if (!(path = HeapAlloc( GetProcessHeap(), 0, (wcslen( module ) + 1) * sizeof(WCHAR) ))) return FALSE;
++    wcscpy( path, module );
++    AcquireSRWLockExclusive( &hook_modules_lock );
++    if (hook_module_count < ARRAY_SIZE(hook_modules))
++    {
++        unsigned int i;
++        for (i = 0; i < hook_module_count; i++) if (!wcscmp( hook_modules[i].path, module )) break;
++        if (i == hook_module_count)
++        {
++            hook_modules[i].path = path;
++            hook_modules[i].module = mod;
++            hook_module_count++;
++            kept = TRUE;
++        }
++    }
++    ReleaseSRWLockExclusive( &hook_modules_lock );
++    if (!kept) HeapFree( GetProcessHeap(), 0, path );
++    return kept;
++}
++
+ void *get_hook_proc( void *proc, const WCHAR *module, HMODULE *free_module )
+ {
+     HMODULE mod;
+ 
++    *free_module = 0;
++    if ((mod = known_hook_module( module ))) return (char *)mod + (ULONG_PTR)proc;
++
+     GetModuleHandleExW( 0, module, &mod );
+     *free_module = mod;
+     if (!mod)
+@@ -344,6 +396,8 @@
+         /* FIXME: the library will never be freed */
+         if (!(mod = LoadLibraryExW(module, NULL, LOAD_WITH_ALTERED_SEARCH_PATH))) return NULL;
+     }
++    /* The reference of either call now belongs to the table. */
++    if (keep_hook_module( module, mod )) *free_module = 0;
+     return (char *)mod + (ULONG_PTR)proc;
+ }
+ 

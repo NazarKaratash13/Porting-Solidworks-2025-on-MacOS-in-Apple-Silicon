@@ -374,3 +374,25 @@ display-sweep reference --zip sw-reference-….zip --run <папка прого�
   при старте), вызовы COM к SOLIDWORKS (`RunCommand`, `SaveBMP`, `FeatureExtrusion2`,
   `GetViewHWndx64`), снимки `screencapture`, сопоставление окон Win32 и Cocoa на настоящем
   экране, сборка через `build.sh`.
+
+## Замер скорости: `display-sweep speed`
+
+Сколько SOLIDWORKS запускается и открывает детали, сборки и чертежи, и куда уходит время.
+SOLIDWORKS должен быть закрыт. Команда сама запускает его как кнопка лаунчера
+(`open -a "SOLIDWORKS 2025 Test.app" --args --launch`), ждёт ответа через COM и
+`StartupProcessCompleted`, открывает каждый файл **только для чтения** дважды (первый раз в сеансе и
+повторно), закрывает без сохранения (`QuitDoc`) и закрывает SOLIDWORKS (`ExitApp`, только если
+документов не открыто). По умолчанию два таких запуска и третий, отдельный, с профилировщиком
+(`sample` кусками до 10 с + `vmmap`): его времена искажены и не считаются, он показывает долю
+x64-кода из кэша FEX, перевода FEX (JIT), DLL Wine, unix-части Wine, графики, ожидания wineserver
+и диска. Пока SOLIDWORKS запускается, каждые 0,1 с читается `ps`: видно, сколько процессов
+`wine reg`, codesign/lipo и служб Wine прошло до старта `sldworks.exe` и после выхода.
+
+```sh
+./target/release/display-sweep speed                       # новейшие .SLDPRT/.SLDASM/.SLDDRW из Документов, Рабочего стола, Загрузок
+./target/release/display-sweep speed --file ~/Детали/Вал.SLDPRT --file ~/Детали/Узел.SLDASM --file ~/Детали/Узел.SLDDRW
+```
+
+Файлы должны лежать в домашней папке (лаунчер даёт ей букву H:). `--launches N` (2), `--opens N` (2),
+`--no-profile`, `--app ПУТЬ` (по умолчанию SOLIDWORKS 2025 Test.app), `--config` (конфиг лаунчера).
+Результат: `~/Library/Logs/SOLIDWORKS-ARM64/speed/<время>/SUMMARY.md` (одна страница) и `speed.json`.

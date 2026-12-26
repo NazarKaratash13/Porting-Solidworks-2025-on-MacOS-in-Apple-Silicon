@@ -15,6 +15,9 @@
 //!   display-sweep reference --zip sw-reference-….zip --run DIR   compare with a Windows reference
 //!   display-sweep stubs --sw DIR [--native DIR] --wine DIR [--wine DIR] [--wine-src DIR] [--risks FILE] --out DIR
 //!   display-sweep compare --reference BMP --screen PNG --out DIR
+//!   display-sweep speed [--file PATH …] [--app APP] [--launches N] [--opens N] [--no-profile] [--profile-only] [--launch-command SH] | speed --analyze RUN_DIR
+//!                       [--config FILE] [--out DIR] [--guest sw-sweep.exe]
+//!                       how fast SOLIDWORKS starts and opens files, and where the time goes
 //!
 //! Exit status: 0 nothing new of high importance, 1 new high or critical findings, 2 error.
 
@@ -26,8 +29,10 @@ mod control;
 mod diag;
 mod knowledge;
 mod night;
+mod profile;
 mod reference;
 mod shots;
+mod speed;
 mod stubs;
 
 use std::ffi::OsString;
@@ -197,6 +202,36 @@ fn night(mut args: Args) -> Result<i32, String> {
     Ok(if failed { 1 } else { 0 })
 }
 
+fn speed(mut args: Args) -> Result<i32, String> {
+    // --profile-only: just the sampled launch (where the time goes), no timing launches.
+    let profile_only = args.flag("--profile-only");
+    if let Some(run) = args.path("--analyze") {
+        args.done()?;
+        let path = speed::analyze(&run)?;
+        println!("{}", std::fs::read_to_string(&path).unwrap_or_default());
+        println!("Отчёт: {}", path.display());
+        return Ok(0);
+    }
+    let default_guest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/x86_64-pc-windows-gnullvm/release/sw-sweep.exe");
+    let options = speed::Options {
+        config: args.path("--config").unwrap_or_else(|| home().join("Library/Application Support/SOLIDWORKS ARM64/config.json")),
+        app: args.path("--app"),
+        files: args.all("--file").into_iter().map(PathBuf::from).collect(),
+        launches: if profile_only { 0 } else { args.number("--launches").unwrap_or(2).clamp(1, 10) },
+        opens: args.number("--opens").unwrap_or(2).clamp(1, 5),
+        profile: !args.flag("--no-profile"),
+        out: args.path("--out").unwrap_or_else(|| home().join("Library/Logs/SOLIDWORKS-ARM64/speed")),
+        guest: args.path("--guest").unwrap_or(default_guest),
+        launch_command: args.take("--launch-command"),
+    };
+    args.done()?;
+    let dir = speed::run(options)?;
+    let summary = dir.join("SUMMARY.md");
+    println!("\n{}", std::fs::read_to_string(&summary).unwrap_or_default());
+    println!("Отчёт: {}", summary.display());
+    Ok(0)
+}
+
 fn analyze_again(mut args: Args) -> Result<i32, String> {
     let dir = args.need("--run")?;
     let baseline: Option<Report> = match args.path("--baseline") {
@@ -291,6 +326,7 @@ fn run(mut all: Vec<OsString>) -> Result<i32, String> {
         Some("analyze") => analyze_again(args),
         Some("stubs") => stubs_only(args),
         Some("compare") => compare(args),
+        Some("speed") => speed(args),
         _ => Err(format!("неизвестная команда {}", action.to_string_lossy())),
     }
 }
