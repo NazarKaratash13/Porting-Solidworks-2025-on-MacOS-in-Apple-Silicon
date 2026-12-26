@@ -37,6 +37,8 @@ int wmain(int argc, WCHAR **argv)
     tabs.lpszClassName = L"Task Pane Tabs Wnd";
     RegisterClassW(&tabs);
     window = CreateWindowW(L"Faulty", L"SECRET.SLDPRT", WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, 50, 50, 600, 400, NULL, NULL, NULL, NULL);
+    /* Like the main window of SOLIDWORKS: its own title bar. CreateWindow adds WS_CAPTION by itself. */
+    SetWindowLongW(window, GWL_STYLE, (GetWindowLongW(window, GWL_STYLE) & ~WS_CAPTION) | WS_BORDER);
     panel = CreateWindowW(L"Static", L"", WS_CHILD | WS_VISIBLE, 0, 0, 200, 200, window, NULL, NULL, NULL);
     CreateWindowW(L"Button", L"fits", WS_CHILD | WS_VISIBLE, 10, 10, 80, 24, panel, (HMENU)11, NULL, NULL);
     if (!wcscmp(mode, L"defects"))

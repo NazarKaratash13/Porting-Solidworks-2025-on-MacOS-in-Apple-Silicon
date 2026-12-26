@@ -15,6 +15,7 @@ then goes over the texts once more. Even so an incident holds no window texts, n
 (document and feature names) and no folder of a module, only its file name.
 """
 from bisect import bisect_right
+import ctypes
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -39,6 +40,8 @@ AEDEBUG = r"Software\Microsoft\Windows NT\CurrentVersion\AeDebug"
 WINE_DEBUGGER = "winedbg --auto %ld %ld"
 WATCHER = "SwWatch.exe"
 JOURNAL_LINES, LOG_LINES = 40, 150
+BUSY_SECONDS = 300   # one thread at full load for this long, with no end before the session's, is a hang too
+BUSY_GAP = 10        # it may pause for this long
 FAR = 0x10000        # an exported function further away than this says nothing about an address
 CODES = {
     0xC0000005: "ACCESS_VIOLATION", 0xC0000006: "IN_PAGE_ERROR", 0xC000001D: "ILLEGAL_INSTRUCTION",
@@ -229,6 +232,56 @@ def debugger_lines(command):
     return [f"[HKEY_LOCAL_MACHINE\\{AEDEBUG}]", f'"Debugger"="{escaped}"', '"Auto"="1"', ""]
 
 
+# ---- Threads of the running program
+
+class ThreadInfo(ctypes.Structure):
+    """proc_threadinfo of <sys/proc_info.h>"""
+    _fields_ = [("user_time", ctypes.c_uint64), ("system_time", ctypes.c_uint64), ("cpu_usage", ctypes.c_int32),
+                ("policy", ctypes.c_int32), ("run_state", ctypes.c_int32), ("flags", ctypes.c_int32),
+                ("sleep_time", ctypes.c_int32), ("current_priority", ctypes.c_int32), ("priority", ctypes.c_int32),
+                ("maximum_priority", ctypes.c_int32), ("name", ctypes.c_char * 64)]
+
+
+def busy_threads(pid):
+    """{thread: name} of the threads of a process that use (nearly) a whole core; None once it has gone."""
+    if platform.system() != "Darwin":
+        return {}
+    PROC_PIDTHREADINFO, PROC_PIDLISTTHREADS, FULL_LOAD = 5, 6, 1000
+    info = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidinfo
+    info.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    threads = (ctypes.c_uint64 * 2048)()
+    size = info(pid, PROC_PIDLISTTHREADS, 0, threads, ctypes.sizeof(threads))
+    if size <= 0:
+        return None
+    found = {}
+    for thread in threads[:size // 8]:
+        one = ThreadInfo()
+        if info(pid, PROC_PIDTHREADINFO, thread, ctypes.byref(one), ctypes.sizeof(one)) == ctypes.sizeof(one) \
+                and one.cpu_usage >= FULL_LOAD * 8 // 10:
+            found[thread] = one.name.decode("utf-8", "replace")
+    return found
+
+
+class Load:
+    """For how long each thread has been busy without a pause."""
+
+    def __init__(self):
+        self.threads = {}  # thread: [name, first seen busy, last seen busy]
+
+    def look(self, busy, now):
+        """`busy` is what busy_threads found. After the end of the program the last state stays."""
+        if busy is None:
+            return
+        for thread, name in busy.items():
+            self.threads.setdefault(thread, [name, now, now])[2] = now
+        self.threads = {t: s for t, s in self.threads.items() if t in busy or now - s[2] <= BUSY_GAP}
+
+    def stuck(self):
+        """(thread, name, seconds) of the one that has been busy for longest, when that is too long."""
+        thread, (name, first, last) = max(self.threads.items(), key=lambda i: i[1][2] - i[1][1], default=(None, ("", 0, 0)))
+        return (thread, name, round(last - first)) if thread is not None and last - first >= BUSY_SECONDS else None
+
+
 # ---- An incident
 
 def exception_text(crash):
@@ -256,6 +309,7 @@ class Recorder:
         self.engine = engine or Path(__file__).resolve().parent
         self.result = None
         self.sample = None
+        self.load = Load()
         self.stopped = Event()
         self.follower = None
 
@@ -308,12 +362,15 @@ class Recorder:
         return found
 
     def follow(self, pid):
-        """Sample SOLIDWORKS from outside each time it stops answering; the last hang is kept."""
-        hangs = 0
+        """Sample SOLIDWORKS from outside each time it stops answering, or one of its threads works on and on while
+        the window still answers (a document that never finishes loading); the last hang is kept."""
+        hangs, sampled = 0, None
         while not self.stopped.wait(2):
             seen = sum(event.get("event") == "hang" for event in self.events())
-            if seen > hangs:
-                hangs = seen
+            self.load.look(busy_threads(pid), time.monotonic())
+            stuck = self.load.stuck()
+            if seen > hangs or (stuck and stuck[0] != sampled):
+                hangs, sampled = seen, stuck[0] if stuck else sampled
                 output = self.guest / "sample.txt"
                 try:
                     sp.run(["/usr/bin/sample", str(pid), "2", "-mayDie", "-file", str(output)],
@@ -355,6 +412,8 @@ class Recorder:
             self.save("crash", common, own[0])
         elif hanging:
             self.save("hang", common)
+        elif stuck := self.load.stuck():
+            self.save("hang", common | {"busy": {"thread": stuck[1], "seconds": stuck[2]}})
         elif self.result:
             self.save("exit", common)
         elif common["display"]:
@@ -420,6 +479,10 @@ class Recorder:
             return f"{program}: display, {', '.join(kinds[:3])}", [kind, *kinds]
         if kind == "hang":
             commands = [re.split(r"[=(]", line.split("= ")[-1])[0].strip() for line in incident["journal"][-1:]]
+            if busy := incident.get("busy"):
+                name = busy["thread"] or "unnamed thread"
+                return (f"{program}: worked for {busy['seconds'] // 60} min without an end ({name}), {incident['phase']}",
+                        [kind, "busy", name, *commands])
             return f"{program}: stopped answering, {incident['phase']}", [kind, incident["phase"], *commands]
         return (f"{program}: ended with status {incident['exit_status']}, {incident['phase']}",
                 [kind, incident["phase"], str(incident["exit_status"])])
