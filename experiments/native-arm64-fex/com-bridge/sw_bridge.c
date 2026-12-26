@@ -46,6 +46,7 @@
 #define JSON_MAX_DEPTH 64
 #define MAX_HANDLES 4000000u
 #define APP_HANDLE 1
+#define LEAVE_MS 2000 /* for a call still running when the host closes its end */
 
 /* ------------------------------------------------------------------------ */
 /* Memory and string buffers                                                */
@@ -728,6 +729,8 @@ static void send_error(const JValue *id, const char *code, HRESULT hr, const cha
 /* ------------------------------------------------------------------------ */
 
 static IDispatch *g_app;
+static CRITICAL_SECTION g_leave_lock;
+static HANDLE g_main_done; /* set once the main thread makes no more calls for the host */
 static volatile LONG g_connected;
 static volatile DWORD g_sw_pid;
 static volatile ULONG_PTR g_sw_frame;
@@ -2916,10 +2919,12 @@ static HRESULT disp_call(IDispatch *obj, const WCHAR *name, WORD flags, VARIANT 
 
 static void disconnect(void)
 {
+    EnterCriticalSection(&g_leave_lock); /* the threads that watch the host and SOLIDWORKS do this too */
     handles_reset();
     if (g_app) IDispatch_Release(g_app);
     g_app = NULL;
     InterlockedExchange(&g_connected, 0);
+    LeaveCriticalSection(&g_leave_lock);
 }
 
 /* The one window without an owner that can be maximized.  WS_THICKFRAME is no sign: a maximized window has
@@ -3306,6 +3311,18 @@ static void handle_line(const char *line, size_t len)
     jfree(req);
 }
 
+/* The host has closed its end. SOLIDWORKS stays open while something outside holds a reference to it, and
+ * Wine does not take back the references of a process that is killed. A call that does not come back must
+ * therefore not keep the main thread from releasing them: after a while this thread does it instead. */
+static void leave(void)
+{
+    queue_push(NULL);
+    if (WaitForSingleObject(g_main_done, LEAVE_MS) != WAIT_TIMEOUT) return; /* the process ends by itself */
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    disconnect();
+    ExitProcess(0);
+}
+
 static DWORD WINAPI reader_main(void *unused)
 {
     (void)unused;
@@ -3332,7 +3349,7 @@ static DWORD WINAPI reader_main(void *unused)
     }
     if (pending.len) handle_line(pending.data, pending.len);
     sb_free(&pending);
-    queue_push(NULL);
+    leave();
     return 0;
 }
 
@@ -3379,7 +3396,9 @@ int wmain(int argc, WCHAR **argv)
     g_out = GetStdHandle(STD_OUTPUT_HANDLE);
     InitializeCriticalSection(&g_out_lock);
     InitializeCriticalSection(&g_queue_lock);
+    InitializeCriticalSection(&g_leave_lock);
     g_queue_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    g_main_done = CreateEventW(NULL, TRUE, FALSE, NULL);
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     StrBuf b = {0};
     sb_fmt(&b, "{\"event\":\"ready\",\"version\":\"%s\",\"arch\":\"%s\",\"pid\":%lu,\"com\":\"0x%08lX\"}",
@@ -3398,6 +3417,7 @@ int wmain(int argc, WCHAR **argv)
         jfree(req);
         if (!keep) break;
     }
+    SetEvent(g_main_done);
     disconnect();
     CoUninitialize();
     return 0;
